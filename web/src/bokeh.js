@@ -30,7 +30,8 @@
   // web/src/backgrounds.js: loaded first in a page; required in node (its tests).
   const shared = root.aotyBg || (typeof require === "function" ? require("./backgrounds.js") : null);
   if (!shared) return;
-  const {PaletteCrossfade, accentPalette, runCanvas, spriteCanvas, DrunkWalk, Pace} = shared;
+  const {PaletteCrossfade, accentPalette, runCanvas, spriteCanvas, DrunkWalk, Pace, blurBasis, blurredStops, rgba,
+         canFilter} = shared;
 
   const TAU = Math.PI * 2;
   const rand = (rng, min, max) => min + rng() * (max - min);
@@ -243,100 +244,6 @@
   const alphaScale = (alpha, peak) => (peak <= 0 ? 0 : Math.max(0, Math.min(1, alpha / peak)));
   // A sprite set's geometry: the pane's short side in backing px, so sub-pixel jitter never re-bakes.
   const bakeKey = (paneShortCss, scale, blurCss) => `${Math.round(paneShortCss * scale)}|${scale}|${blurCss}`;
-
-  // ---- the blur without ctx.filter (new here, for Safari) --------------------------------------
-  // kamp bakes each sprite's blur with ctx.filter = blur(σ). Safari has no ctx.filter, so there the
-  // blurred gradient is computed instead: a radial gradient's alpha (and colour) is piecewise
-  // linear in radius, the 2D Gaussian blur of it is linear in those stop values, so per geometry
-  // each stop's blurred "hat" is computed once (blurBasis) and any colours are a weighted sum. It's
-  // done on premultiplied colour, so a two-colour gradient (the firefly's warm core) blurs right.
-  // Rings of the unit 2D Gaussian, polar: radii in sigmas up to 3, weighted by the density times
-  // the ring's circumference, normalised.
-  const RING_K = 10, RING_M = 20;
-  const RING = (() => {
-    const pts = [];
-    for (let k = 0; k < RING_K; k++) {
-      const u = ((k + 0.5) * 3) / RING_K;
-      const w = Math.exp(-u * u / 2) * u;
-      for (let m = 0; m < RING_M; m++) {
-        const a = ((m + (k % 2) * 0.5) / RING_M) * TAU;
-        pts.push({x: u * Math.cos(a), y: u * Math.sin(a), w});
-      }
-    }
-    const sum = pts.reduce((acc, p) => acc + p.w, 0);
-    for (const p of pts) p.w /= sum;
-    return pts;
-  })();
-  // The hat functions of stops at positions (0..1 of the radius, ascending, the first 0): weights
-  // of each stop at t, the unblurred gradient's own interpolation. Past the last stop, nothing
-  // (the sprite's corners hold the last stop, which is transparent).
-  function hats(positions, t, out) {
-    out.fill(0);
-    const n = positions.length;
-    if (t > positions[n - 1]) return out;
-    for (let i = 0; i < n - 1; i++) {
-      const a = positions[i], b = positions[i + 1];
-      if (t >= a && t <= b) {
-        const k = b > a ? (t - a) / (b - a) : 0;
-        out[i] = 1 - k;
-        out[i + 1] = k;
-        return out;
-      }
-    }
-    out[0] = 1;  // t before the first stop: its colour
-    return out;
-  }
-  const BASIS_SAMPLES = 20, EDGE_SAMPLES = 14;
-  const basisCache = new Map();
-  // Where to sample the blurred gradient (radii, px), and each stop's weight there.
-  function blurBasis(positions, radius, sigma) {
-    const key = `${positions.join(",")}|${radius.toFixed(2)}|${sigma.toFixed(2)}`;
-    if (basisCache.has(key)) return basisCache.get(key);
-    const R = radius + 3 * sigma;
-    const rho = [];
-    for (let j = 0; j <= BASIS_SAMPLES; j++) rho.push((R * j) / BASIS_SAMPLES);
-    // The edge, where the blur does most, gets more samples.
-    const lo = Math.max(0, radius - 2 * sigma), hi = Math.min(R, radius + 2 * sigma);
-    for (let j = 1; j < EDGE_SAMPLES; j++) rho.push(lo + ((hi - lo) * j) / EDGE_SAMPLES);
-    rho.sort((a, b) => a - b);
-    const at = rho.filter((v, i) => i === 0 || v - rho[i - 1] > 1e-6);
-    const n = positions.length, h = new Array(n);
-    const weights = at.map(d => {
-      const w = new Array(n).fill(0);
-      for (const p of RING) {
-        const dx = d + p.x * sigma, dy = p.y * sigma;
-        hats(positions, Math.hypot(dx, dy) / Math.max(radius, 1e-6), h);
-        for (let i = 0; i < n; i++) w[i] += p.w * h[i];
-      }
-      return w;
-    });
-    const basis = {R, at, weights};
-    if (basisCache.size > 256) basisCache.clear();
-    basisCache.set(key, basis);
-    return basis;
-  }
-  // A gradient's stops [{at, c: {r, g, b}, a}] (at 0..1 of radius) blurred by sigma (px): stops of
-  // a gradient of radius R = radius + 3 sigma, as {R, stops}. No blur: the stops as they are.
-  function blurredStops(stops, radius, sigma) {
-    if (!(sigma > 0)) return {R: radius, stops: stops.map(s => ({at: s.at, c: s.c, a: s.a}))};
-    const {R, at, weights} = blurBasis(stops.map(s => s.at), radius, sigma);
-    const last = stops[stops.length - 1].c;
-    return {
-      R,
-      stops: at.map((d, j) => {
-        let pr = 0, pg = 0, pb = 0, pa = 0;
-        weights[j].forEach((w, i) => {
-          const s = stops[i], wa = w * s.a;
-          pa += wa; pr += wa * s.c.r; pg += wa * s.c.g; pb += wa * s.c.b;
-        });
-        const c = pa > 1e-9 ? {r: pr / pa, g: pg / pa, b: pb / pa} : last;
-        return {at: Math.min(1, d / R), c, a: pa};
-      }),
-    };
-  }
-  const rgba = (c, a) => `rgba(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)},${Math.max(0, Math.min(1, a)).toFixed(4)})`;
-  // Whether a 2D context can blur (Chrome, Firefox; not Safari).
-  const canFilter = ctx => !!ctx && "filter" in ctx;
 
   // ---- the renderer's tunables (bokehEngine.ts) -----------------------------------------------
   const RES_SCALE = 0.25, MAX_DPR = 2, FPS = 30;  // kamp's tuning: 0.25 measured 8% GPU busy
