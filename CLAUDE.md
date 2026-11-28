@@ -999,8 +999,10 @@ Notes:
   - the header becomes a solid `--bg` box, drawn by a spread `box-shadow`, so nothing moves and no
     phone scrolls sideways;
   - the labels outside it get the halo.
-- Preview: `tools/serve_shell.py --sample alice --port 8001`. The sample chart, newbies and
-  `group/full-house` start with borealis. Sign in as alice for the picker.
+- Preview: `tools/serve_shell.py --sample alice --port 8001`. The sample chart and
+  `group/full-house` start with borealis. Each `newbieN` gets its own random start, seeded by its
+  name, so it's the same on every poll and reload (`newbie1` sparks, `newbie2` halation, `newbie3`
+  borealis, `newbie4` wintermute, `newbie5` chapel). Sign in as alice for the picker.
 
 ## Chapel (AOTY-103, 2026-11-28)
 
