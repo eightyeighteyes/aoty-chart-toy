@@ -423,3 +423,135 @@ test("the palette uniform is always five full colours", () => {
     assert.ok([...packed].every(v => Number.isFinite(v) && v >= 0 && v <= 1));
   }
 });
+
+// ---- RecolorDips (kamp's recolorDips.test.ts, AOTY-101) ---------------------------------------
+
+const DIP_OPTS = {maxGenerations: 2, spreadS: 1, dipS: 0.8, swapAtDip: 0.05};
+const DIP_N = 50, DIP_DT = 1 / 60;
+const allLive = () => true;
+function mulberry(seed) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function dips() {
+  const d = new bg.RecolorDips(DIP_N, mulberry(3), DIP_OPTS);
+  for (let i = 0; i < DIP_N; i++) d.assign(i);
+  return d;
+}
+function runDips(d, t0, seconds, each) {
+  let t = t0;
+  for (; t < t0 + seconds; t += DIP_DT) {
+    for (let i = 0; i < DIP_N; i++) d.step(i, t);
+    if (each) each(t);
+  }
+  return t;
+}
+// Counts colour changes made while a particle is visible (above the dip's bottom).
+function snapWatch(d) {
+  const prev = Uint32Array.from(d.gen);
+  const w = {snaps: 0, each: t => {
+    for (let i = 0; i < DIP_N; i++) if (d.gen[i] !== prev[i] && d.dip(i, t) > DIP_OPTS.swapAtDip) w.snaps++;
+    prev.set(d.gen);
+  }};
+  return w;
+}
+
+test("recolor: stopped, every live particle moves to the new generation at once, with no dip", () => {
+  const d = dips();
+  const live = i => i % 2 === 0;
+  const gen = d.setPalette(false, 0, live);
+  for (let i = 0; i < DIP_N; i++) {
+    assert.equal(d.gen[i], live(i) ? gen : 0);
+    assert.equal(d.dip(i, 0.4), 1);
+  }
+});
+
+test("recolor: running within the cap, no particle dips", () => {
+  const d = dips();
+  d.setPalette(true, 0, allLive);
+  runDips(d, 0, 3, t => { for (let i = 0; i < DIP_N; i++) assert.equal(d.dip(i, t), 1); });
+  assert.equal(d.oldestInUse(allLive), 0);
+});
+
+test("recolor: past the cap, every particle reaches the newest generation, only at a dip's bottom", () => {
+  const d = dips();
+  d.setPalette(true, 0, allLive);
+  const gen = d.setPalette(true, 0, allLive);
+  const w = snapWatch(d);
+  runDips(d, 0, DIP_OPTS.spreadS + DIP_OPTS.dipS + 0.1, w.each);
+  assert.equal(w.snaps, 0);
+  for (let i = 0; i < DIP_N; i++) assert.equal(d.gen[i], gen);
+  assert.equal(d.oldestInUse(allLive), gen);
+});
+
+test("recolor: dips are staggered across the spread", () => {
+  const d = dips();
+  d.setPalette(true, 0, allLive);
+  d.setPalette(true, 0, allLive);
+  const first = new Float64Array(DIP_N).fill(-1);
+  runDips(d, 0, DIP_OPTS.spreadS + DIP_OPTS.dipS, t => {
+    for (let i = 0; i < DIP_N; i++) if (first[i] < 0 && d.dip(i, t) < 1) first[i] = t;
+  });
+  const starts = [...first].sort((a, b) => a - b);
+  assert.ok(starts[0] >= 0);
+  assert.ok(starts[DIP_N - 1] - starts[0] > DIP_OPTS.spreadS * 0.5, "dips all started together");
+});
+
+test("recolor: a palette after a dip's bottom dips again rather than snapping", () => {
+  const d = dips();
+  d.setPalette(true, 0, allLive);
+  d.setPalette(true, 0, allLive);
+  let t = runDips(d, 0, DIP_OPTS.spreadS * 0.5 + DIP_OPTS.dipS * 0.6);
+  const retargeted = [];
+  for (let i = 0; i < DIP_N; i++) if (d.dip(i, t) < 1 && d.gen[i] === 2) retargeted.push(i);
+  assert.ok(retargeted.length > 0, "positive control: nobody was mid-rise");
+  const gen = d.setPalette(true, t, allLive);
+  const w = snapWatch(d);
+  t = runDips(d, t, DIP_OPTS.spreadS + DIP_OPTS.dipS * 3, w.each);
+  assert.equal(w.snaps, 0);
+  for (const i of retargeted) assert.equal(d.gen[i], gen);
+  for (let i = 0; i < DIP_N; i++) assert.ok(d.gen[i] > gen - DIP_OPTS.maxGenerations);
+});
+
+test("recolor: assign gives a newborn the current generation and cancels its dip", () => {
+  const d = dips();
+  d.setPalette(true, 0, allLive);
+  const gen = d.setPalette(true, 0, allLive);
+  runDips(d, 0, 0.5);
+  d.assign(7);
+  assert.equal(d.gen[7], gen);
+  assert.equal(d.dip(7, 0.6), 1);
+});
+
+test("recolor: all dips every live particle within the cap too, in a staggered wave, never a snap", () => {
+  const d = dips();
+  const live = i => i < 40;
+  const gen = d.setPalette(true, 0, live, true);  // generation 1, within the cap of 2
+  const w = snapWatch(d);
+  let dipped = 0;
+  runDips(d, 0, DIP_OPTS.spreadS + DIP_OPTS.dipS + 0.1, t => {
+    w.each(t);
+    if (Math.abs(t - 0.5) < DIP_DT / 2) for (let i = 0; i < 40; i++) if (d.dip(i, t) < 1) dipped++;
+  });
+  assert.equal(w.snaps, 0);
+  for (let i = 0; i < DIP_N; i++) assert.equal(d.gen[i], live(i) ? gen : 0, `particle ${i}`);
+  assert.ok(dipped > 0 && dipped < 40, `a wave, not all at once: ${dipped} dipping mid-spread`);
+});
+
+test("recolor: all retargets particles already dipping, and they never snap", () => {
+  const d = dips();
+  d.setPalette(true, 0, allLive);
+  d.setPalette(true, 0, allLive);  // generation 0 is past the cap: everyone dips toward 2
+  let t = runDips(d, 0, 0.6);
+  const gen = d.setPalette(true, t, allLive, true);
+  const w = snapWatch(d);
+  t = runDips(d, t, DIP_OPTS.spreadS + DIP_OPTS.dipS * 3, w.each);
+  assert.equal(w.snaps, 0);
+  for (let i = 0; i < DIP_N; i++) assert.equal(d.gen[i], gen);
+  assert.equal(d.oldestInUse(allLive), gen);
+});
