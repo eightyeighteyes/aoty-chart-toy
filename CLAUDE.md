@@ -1598,6 +1598,24 @@ Notes:
 - If the ranking on screen loses its #1 while the preview is open, `renderShare` closes it and
   focuses "share link".
 
+## The status rail (2026-11-28)
+
+- **A message never moves a button** (user, 2026-11-28). Theme's message used to push "background"
+  aside, background's nudged the share buttons on phones, and share's pushed them left.
+- **Every tool-bar message goes in `.tool-rail`**, between the buttons and the choice rows. It has a
+  fixed height: one line, or two on phones (≤560 px), where it sits under the look's buttons and
+  over the choices.
+  - Theme and background share `#style-msg` on the left. Its confirmations say which was saved.
+  - `#share-msg` and the copy-by-hand `#share-url` sit on the right. The link is never cut.
+  - Text past the rail is ellipsized (line-clamped on phones), never wrapped into a taller box.
+- **`railSay(el, text, {fade, onClear})`** (app.js) writes them.
+  - Confirmations ("… saved.", "link copied.") fade after 5 s (0.6 s out; reduced motion just
+    clears).
+  - Errors stay until the next message, because they say why a pick was undone, or hold the link
+    to copy by hand.
+  - Any new message cancels a fade.
+- `tests/test_build_shell.py` keeps the messages inside the rail, and out of `#page-tools`.
+
 ## Monitoring (AOTY-27, 2026-11-23)
 
 - **One SNS topic for everything**, `kamp-aoty-alerts` in `infra/global/`: every env's alarms,

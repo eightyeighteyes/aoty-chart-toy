@@ -92,9 +92,22 @@ def test_app_js_has_no_inline_handlers_or_eval():
 # is empty until it answers something the visitor just did: a form's message (the intro's, and
 # AOTY-52's create, rename and add) or an action's (sign in or out, share or copy a link, leave a
 # group or block adds: AOTY-49's optout-msg; save or share the image from its preview, AOTY-98;
-# an owner's theme or background, AOTY-65 and AOTY-96).
+# an owner's theme or background, AOTY-65 and AOTY-96: one style-msg in the tool bar's status rail).
 LIVE_REGIONS = {"banner-msg", "intro-msg", "account-msg", "share-msg", "create-msg", "rename-msg", "add-msg",
-                "theme-msg", "background-msg", "optout-msg", "preview-msg"}  # fmt: skip
+                "style-msg", "optout-msg", "preview-msg"}  # fmt: skip
+
+
+def test_tool_messages_live_in_the_status_rail_never_beside_a_button(tmp_path):
+  # A message beside a button moves it when it appears; the rail between the buttons and the
+  # choices has a fixed height instead.
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  rail = re.search(r'<div class="tool-rail" id="tool-rail">(.*?)\n      </div>', html, re.S)
+  assert rail, "the status rail is missing"
+  for el in ("style-msg", "share-msg", "share-url"):
+    assert f'id="{el}"' in rail.group(1), f"{el} isn't in the rail"
+  tools = re.search(r'<div class="page-tools" id="page-tools" hidden>(.*?)</div>', html, re.S).group(1)
+  assert "tool-msg" not in tools and "share-url" not in tools
 
 
 def test_the_shell_has_one_live_region_that_speaks_on_its_own(tmp_path):
