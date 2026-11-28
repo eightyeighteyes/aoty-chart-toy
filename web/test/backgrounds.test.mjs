@@ -159,7 +159,8 @@ test("every engine file registers itself with the contract's mount", async () =>
   const {createRequire: cr} = await import("node:module");
   for (const [id, surface] of [["bokeh", () => fake2dCanvas(fake2d())], ["borealis", () => fakeCanvas(fakeGl())],
                                ["chapel", () => fakeCanvas(fakeGl())], ["halation", () => fakeCanvas(fakeGl())],
-                               ["sparks", () => fake2dCanvas(fake2d())]]) {
+                               ["sparks", () => fake2dCanvas(fake2d())],
+                               ["wintermute", () => fake2dCanvas(fake2d())]]) {
     cr(import.meta.url)(`../src/${id}.js`);
     const engine = bg.registered(id);
     assert.ok(engine, `${id}.js didn't register`);

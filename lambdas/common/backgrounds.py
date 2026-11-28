@@ -13,7 +13,7 @@ another; a page with nothing stored (every page from before this) has none.
 import random
 
 NONE = "none"
-ENGINES = ("bokeh", "borealis", "chapel", "halation", "sparks")
+ENGINES = ("bokeh", "borealis", "chapel", "halation", "sparks", "wintermute")
 IDS = frozenset((NONE, *ENGINES))
 
 
