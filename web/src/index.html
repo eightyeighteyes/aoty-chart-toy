@@ -121,13 +121,21 @@
       <div class="display-tools">
         <div class="theme-tools" id="theme-tools" hidden>
           <button type="button" class="pill" id="theme-toggle" aria-expanded="false" aria-controls="theme-row">theme</button>
-          <span class="tool-msg" id="theme-msg" role="status" aria-live="polite"></span>
         </div>
         <div class="theme-tools" id="background-tools" hidden>
           <button type="button" class="pill" id="background-toggle" aria-expanded="false" aria-controls="background-row">background</button>
-          <span class="tool-msg" id="background-msg" role="status" aria-live="polite"></span>
         </div>
         <button type="button" class="pill" id="edit-toggle" aria-expanded="false" aria-controls="edit" hidden>edit group</button>
+      </div>
+      <!-- The status rail: every tool's message goes here, between the buttons and the choices, in a
+           box of fixed height, so a message never moves a button. Theme and background on the left,
+           sharing on the right; confirmations fade after 5 s (app.js railSay). -->
+      <div class="tool-rail" id="tool-rail">
+        <span class="tool-msg rail-style" id="style-msg" role="status" aria-live="polite"></span>
+        <span class="rail-share">
+          <span class="tool-msg" id="share-msg" role="status" aria-live="polite"></span>
+          <span class="share-url" id="share-url" hidden></span>
+        </span>
       </div>
       <div class="theme-row" id="theme-row" role="group" aria-label="Theme" hidden></div>
       <div class="theme-row" id="background-row" role="group" aria-label="Background" hidden></div>
@@ -139,8 +147,6 @@
         <button type="button" class="pill" id="share">share link</button>
         <button type="button" class="pill" id="share-member" hidden></button>
         <button type="button" class="pill" id="share-image" aria-haspopup="dialog" aria-controls="preview" hidden>share image</button>
-        <span class="share-url" id="share-url" hidden></span>
-        <span class="tool-msg" id="share-msg" role="status" aria-live="polite"></span>
       </div>
     </div>
     <section class="edit" id="edit" aria-labelledby="edit-title" hidden>

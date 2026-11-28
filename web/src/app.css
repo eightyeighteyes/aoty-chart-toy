@@ -416,7 +416,22 @@ html.has-aurora .account, html.has-aurora .more h2 {
 .display-tools { order: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .display-tools:not(:has(> :not([hidden]))) { display: none; }
 .page-tools { order: 2; margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.tool-bar .theme-row { order: 3; flex-basis: 100%; margin-top: 0; }
+.tool-bar .theme-row { order: 4; flex-basis: 100%; margin-top: 0; }
+/* The status rail: under both sets of buttons, over the choices. Its height is fixed (one line, two
+   on phones) and its text never wraps past it, so a message never moves a button or a choice. The
+   look's messages sit left, sharing's right. Gone when the bar has no tools at all. */
+.tool-rail {
+  order: 3; flex-basis: 100%; display: flex; align-items: center; gap: 16px;
+  height: 18px; margin: -4px 0; line-height: 18px; overflow: hidden;
+}
+.tool-bar:has(> .page-tools[hidden]):has(> .display-tools:not(:has(> :not([hidden])))) > .tool-rail { display: none; }
+.tool-rail > * { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail-share { margin-left: auto; display: flex; gap: 8px; justify-content: flex-end; }
+.rail-share > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rail-share .share-url { flex: none; }  /* the link to copy by hand is never cut */
+/* A confirmation fades out (app.js railSay); reduced motion just clears it. */
+.tool-msg.fading { opacity: 0; transition: opacity .6s ease; }
+@media (prefers-reduced-motion: reduce) { .tool-msg.fading { transition: none; } }
 .pill, .quiet {
   font: 600 13px "DM Sans", system-ui, sans-serif; color: var(--ink); cursor: pointer;
   background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 8px 16px;
@@ -619,6 +634,11 @@ li:hover > .row { background: color-mix(in srgb, var(--panel) 92%, var(--ink)); 
 /* Phones (AOTY-98): the look, then its theme row right under the toggle, then sharing, all left. */
 @media (max-width: 560px) {
   .tool-bar { flex-direction: column; align-items: flex-start; }
-  .tool-bar .theme-row { order: 2; flex-basis: auto; align-self: stretch; }
-  .page-tools { order: 3; margin-left: 0; }
+  .tool-rail { order: 2; flex-basis: auto; align-self: stretch; height: 36px; align-items: flex-start; }
+  .tool-rail > *, .rail-share > * {
+    white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  }
+  .rail-share { display: flex; }
+  .tool-bar .theme-row { order: 3; flex-basis: auto; align-self: stretch; }
+  .page-tools { order: 4; margin-left: 0; }
 }

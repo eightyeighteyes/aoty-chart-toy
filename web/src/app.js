@@ -593,6 +593,27 @@
 
   // Copy url; with no clipboard (an insecure context, or permission refused), select urlText
   // instead. Says which happened through say(text) (default: the button's own label).
+  // The status rail (index.html .tool-rail): the tool bar's messages, in a box of fixed height, so
+  // none ever moves a button. A confirmation fades RAIL_FADE_MS after it shows; an error stays until
+  // the next message, since it says why a pick was undone (or holds the link to copy by hand).
+  // onClear runs once a faded message is gone. Any new message, "" included, cancels a fade.
+  const RAIL_FADE_MS = 5000, RAIL_FADE_OUT_MS = 600;
+  const railTimers = new Map();
+  function railSay(el, text, {fade = false, onClear = null} = {}) {
+    clearTimeout(railTimers.get(el));
+    el.classList.remove("fading");
+    el.textContent = text;
+    if (!fade || !text) return;
+    railTimers.set(el, setTimeout(() => {
+      el.classList.add("fading");
+      railTimers.set(el, setTimeout(() => {
+        el.textContent = "";
+        el.classList.remove("fading");
+        if (onClear) onClear();
+      }, RAIL_FADE_OUT_MS));
+    }, RAIL_FADE_MS));
+  }
+
   async function copyLink(button, urlText, url, say = null) {
     const label = button.textContent;
     const tell = say || (t => { button.textContent = t; });
@@ -1712,7 +1733,7 @@
     if (sharing || !target) return;  // a second tap while the sheet is open does nothing
     const url = linkFor(target);
     const span = $("share-url"), msg = $("share-msg");
-    msg.textContent = "";
+    railSay(msg, "");
     span.textContent = url.replace(/^https?:\/\//, "");
     span.hidden = true;
     const year = current ? current.year : YEAR;
@@ -1735,8 +1756,10 @@
     }
     track("event", "share_copy");
     copyLink(button, span, url, text => {
-      msg.textContent = text;
-      span.hidden = !shown && !text.startsWith("couldn't");
+      const failed = text.startsWith("couldn't");
+      // "link copied." fades, and the link shown beside it (after a failed share sheet) goes with it.
+      railSay(msg, text, {fade: !failed, onClear: () => { span.hidden = true; }});
+      span.hidden = !shown && !failed;
     });
   }
 
@@ -2447,7 +2470,7 @@
   function pickTheme(id) {
     if (!isThemeOwner()) return;
     pickedTheme = id;
-    $("theme-msg").textContent = "";
+    railSay($("style-msg"), "");
     showTheme(id, true);
     clearTimeout(themeSaveTimer);
     // The target is read when the timer fires, not now: a group renamed in between has moved its
@@ -2479,15 +2502,15 @@
     if (r.status === 200) {
       savedTheme = id;
       rememberTheme(themeTarget, id);
-      $("theme-msg").textContent = "saved. everyone sees it now.";
+      railSay($("style-msg"), "theme saved. everyone sees it now.", {fade: true});
       track("event", "theme_set", {theme: id});
       return;
     }
     pickedTheme = null;
     showTheme(savedTheme, true);
     const word = r.body && typeof r.body.error === "string" ? r.body.error : "";
-    $("theme-msg").textContent = (Object.hasOwn(THEME_ERRORS, word) && THEME_ERRORS[word])
-        || "couldn't save your theme. try again in a minute.";
+    railSay($("style-msg"), (Object.hasOwn(THEME_ERRORS, word) && THEME_ERRORS[word])
+        || "couldn't save your theme. try again in a minute.");
     if (word === "signed_out") { me = null; renderAccount(); }
   }
 
@@ -2544,7 +2567,7 @@
   function pickBackground(id) {
     if (!isThemeOwner() || !bgTarget) return;
     pickedBackground = id;
-    $("background-msg").textContent = "";
+    railSay($("style-msg"), "");
     pageBackdrop(id);
     markBackgroundPills();
     clearTimeout(bgSaveTimer);
@@ -2573,7 +2596,7 @@
       // the restyle lands still names the old one.
       savedBackground = id;
       rememberBackground(bgTarget, id);
-      $("background-msg").textContent = "saved. everyone sees it now.";
+      railSay($("style-msg"), "background saved. everyone sees it now.", {fade: true});
       track("event", "background_set", {background: id});
       markBackgroundPills();
       return;
@@ -2582,8 +2605,8 @@
     pageBackdrop(savedBackground || "none");
     markBackgroundPills();
     const word = r.body && typeof r.body.error === "string" ? r.body.error : "";
-    $("background-msg").textContent = (Object.hasOwn(BACKGROUND_ERRORS, word) && BACKGROUND_ERRORS[word])
-        || "couldn't save the background. try again in a minute.";
+    railSay($("style-msg"), (Object.hasOwn(BACKGROUND_ERRORS, word) && BACKGROUND_ERRORS[word])
+        || "couldn't save the background. try again in a minute.");
     if (word === "signed_out") { me = null; renderAccount(); }
   }
 
