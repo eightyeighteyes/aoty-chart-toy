@@ -29,7 +29,8 @@ export function fakeGl() {
 // canvas's width resets the state, as a real one does (resetOnResize).
 export function fake2d() {
   const fresh = () => ({globalAlpha: 1, globalCompositeOperation: "source-over", fillStyle: "#000000",
-                        transform: [1, 0, 0, 1, 0, 0], filter: "none"});
+                        transform: [1, 0, 0, 1, 0, 0], filter: "none", imageSmoothingEnabled: true,
+                        imageSmoothingQuality: "low"});
   const ctx = {
     ...fresh(),
     ops: [], gradients: [],
@@ -38,7 +39,16 @@ export function fake2d() {
     clearRect(x, y, w, h) { ctx.ops.push({op: "clear", x, y, w, h}); },
     fillRect(x, y, w, h) { ctx.ops.push(ctx.snap({op: "fillRect", x, y, w, h})); },
     beginPath() {}, arc() {}, fill() { ctx.ops.push(ctx.snap({op: "fill"})); },
-    drawImage(img, x, y, w, h) { ctx.ops.push(ctx.snap({op: "drawImage", img, x, y, w, h})); },
+    // Paths and transforms (Wintermute's crystal, AOTY-101): recorded only as strokes and moves.
+    moveTo() {}, lineTo() {}, closePath() {},
+    stroke() { ctx.ops.push(ctx.snap({op: "stroke"})); },
+    save() { ctx.ops.push({op: "save"}); }, restore() { ctx.ops.push({op: "restore"}); },
+    translate(x, y) { ctx.ops.push({op: "translate", x, y}); }, rotate(a) { ctx.ops.push({op: "rotate", a}); },
+    drawImage(img, ...args) {
+      const [x, y, w, h] = args.length >= 8 ? args.slice(4) : args;
+      ctx.ops.push(ctx.snap({op: "drawImage", img, x, y, w, h, smoothing: ctx.imageSmoothingEnabled,
+                             quality: ctx.imageSmoothingQuality}));
+    },
     createRadialGradient(x0, y0, r0, x1, y1, r1) { return ctx.gradient({kind: "radial", x0, y0, r0, x1, y1, r1}); },
     createLinearGradient(x0, y0, x1, y1) { return ctx.gradient({kind: "linear", x0, y0, x1, y1}); },
     gradient(g) {
