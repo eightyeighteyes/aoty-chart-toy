@@ -47,6 +47,7 @@ import calendar
 import subprocess
 import http.server
 import json
+import random
 import sys
 import time
 import urllib.error
@@ -309,8 +310,9 @@ def fake_first_status(kind, started, now, name):
     return fake_caller_status(started, now, name)
   kind, started = _as_newbie(kind, started)
   e, s = now - started, int(started)
-  # A new page's random start (AOTY-96), stored from its first sync on.
-  row = {"username": name, "sync_requested_at": s, "background": "borealis"}
+  # A new page's random start (AOTY-96), stored from its first sync on. Seeded by the name, so each
+  # newbie keeps its engine across polls and different newbies get different ones.
+  row = {"username": name, "sync_requested_at": s, "background": backgrounds.random_engine(random.Random(name))}
   if e < FIRST_S["queued"]:
     row["state"] = "queued"
     return api_core.status(row, now, COOLDOWN, queue_depth=3)

@@ -244,6 +244,78 @@
     }
   }
 
+  // The staggered recolour dip for particles that never die (kamp's recolorDips.ts, KAMP-773:
+  // Wintermute's flakes, and Castalia's grains if it's ever ported; AOTY-101). A particle shows one
+  // palette generation's colours. A long-lived one can't wait for turnover, and a snapped colour
+  // shows, so it dips out (1 -> 0 -> 1, zero slope at both ends) and changes generation only near
+  // the bottom. Dips are staggered, so the field recolours as a wave. Stopped, nothing ticks, so
+  // every particle moves at once and a still lands on the new colours.
+  // opts: {maxGenerations, spreadS, dipS, swapAtDip}.
+  class RecolorDips {
+    constructor(size, rng, opts) {
+      this.gen = new Uint32Array(size);
+      this.generation = 0;  // the generation newborns take
+      this.swapAt = new Float64Array(size).fill(-1);
+      this.swapGen = new Uint32Array(size);
+      this.rng = rng;
+      this.opts = opts;
+      this.floorGen = 0;
+    }
+    // A particle (re)born now: the current generation, no dip in progress.
+    assign(i) {
+      this.gen[i] = this.generation;
+      this.swapAt[i] = -1;
+    }
+    // A new palette; returns its generation. Stopped: every live particle moves to it now. Running:
+    // particles on a generation past the cap get a dip; ones already dipping are retargeted. all
+    // (new here, AOTY-101): every live particle dips to it, as if the cap were 1.
+    setPalette(running, now, isLive, all = false) {
+      this.generation++;
+      const n = this.gen.length;
+      if (!running) {
+        this.floorGen = this.generation;
+        for (let i = 0; i < n; i++) {
+          if (!isLive(i)) continue;
+          this.gen[i] = this.generation;
+          this.swapAt[i] = -1;
+        }
+        return this.generation;
+      }
+      this.floorGen = all ? this.generation
+        : Math.max(this.floorGen, this.generation - this.opts.maxGenerations + 1);
+      for (let i = 0; i < n; i++) {
+        if (!isLive(i)) continue;
+        const dipping = this.swapAt[i] >= 0;
+        if (this.gen[i] >= this.floorGen && !dipping) continue;
+        this.swapGen[i] = this.generation;
+        if (!dipping) this.swapAt[i] = now + this.rng() * this.opts.spreadS;
+      }
+      return this.generation;
+    }
+    // 1, or the dip: 1 -> 0 -> 1 with zero slope at both ends.
+    dip(i, now) {
+      const at = this.swapAt[i];
+      if (at < 0) return 1;
+      const u = (now - at) / this.opts.dipS;
+      if (u <= 0 || u >= 1) return 1;
+      return (Math.cos(2 * Math.PI * u) + 1) / 2;
+    }
+    // Advance particle i's dip; its colour changes only near the bottom.
+    step(i, now) {
+      const at = this.swapAt[i];
+      if (at < 0 || now < at) return;
+      if (this.gen[i] !== this.swapGen[i] && this.dip(i, now) <= this.opts.swapAtDip) this.gen[i] = this.swapGen[i];
+      // A later palette retargeted it after the bottom: dip again rather than snap.
+      if (now - at >= this.opts.dipS) this.swapAt[i] = this.gen[i] !== this.swapGen[i] ? now : -1;
+    }
+    // The lowest generation any live particle still shows; older sheets can go.
+    oldestInUse(isLive) {
+      let min = this.generation;
+      for (let i = 0; i < this.gen.length; i++) if (isLive(i) && this.gen[i] < min) min = this.gen[i];
+      return min;
+    }
+  }
+
   // ---- the loop (shaderEngine.ts and kamp's canvas engines, trimmed; AOTY-103, AOTY-102) ------
   //
   // What every background does the same way, so each engine file is only its scene. There are two
@@ -633,7 +705,7 @@
   const api = {PALETTE_SIZE, extractPalette, accentPalette, paletteChanged, hexToRgb, PaletteCrossfade,
                packPalette, CONTEXT_ATTRS, VERT, createQuad, runShader, runCanvas, isLight, spriteCanvas,
                blurBasis, blurredStops, rgba, canFilter,
-               DrunkWalk, Pace, register, registered, parseMap, readMap, ids, pick,
+               DrunkWalk, Pace, RecolorDips, register, registered, parseMap, readMap, ids, pick,
                load, NONE, pickerOrder, savePath};
   root.aotyBg = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

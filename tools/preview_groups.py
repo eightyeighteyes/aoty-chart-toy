@@ -97,6 +97,9 @@ class FakeGroups:
     # AOTY-100: sparks. Without alice, so her "your groups" preview stays as it was.
     self.groups["campfire"] = {"name": "Campfire", "owner": "carol", "changed_at": t, "background": "sparks",
                                "members": {"carol": t, "bob": t}}  # fmt: skip
+    # AOTY-101: wintermute. Without alice, as campfire.
+    self.groups["snow-day"] = {"name": "Snow Day", "owner": "bob", "changed_at": t, "background": "wintermute",
+                               "members": {"bob": t, "carol": t}}  # fmt: skip
     self.items = _items()
     self.blocked = set()  # users with block_group_adds on (AOTY-49)
 

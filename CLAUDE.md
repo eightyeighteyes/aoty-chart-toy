@@ -62,7 +62,8 @@ see "Background registry"), `borealis.js` (the first aurora, ported from kamp, A
 "Borealis"; loaded only when picked), `chapel.js` (kamp's colour fields, AOTY-103: see "Chapel"),
 `bokeh.js` (kamp's drifting orbs on Canvas 2D, AOTY-102: see "Bokeh"),
 `halation.js` (kamp's film grain, dust and light leaks, AOTY-99: see "Halation"),
-`sparks.js` (kamp's campfire sparks on Canvas 2D, AOTY-100: see "Sparks")
+`sparks.js` (kamp's campfire sparks on Canvas 2D, AOTY-100: see "Sparks"),
+`wintermute.js` (kamp's multihued snowfall on Canvas 2D, AOTY-101: see "Wintermute")
 and `kampstats.js` (analytics, AOTY-38: see "Analytics"), all tested by `node --test web/test/*.test.mjs` in CI. Routes client-side: `<base>user/<name>` is a chart, `<base>group/<id>` a group chart (`?user=` picks a member), anything else the intro. kamp.fm's CSP allows no inline script or handlers: keep code in the JS files, use `addEventListener`. `scripts/build_shell.py --base <base> [--ga-id G-…] [--short-host aoty.kamp.fm]` fills `{{NAME}}`/`{{TITLE}}`/`{{YEAR}}`/`{{GA}}`/`{{SHORT}}` and hashes the assets (and fails on inline script); `tools/serve_shell.py` previews it with kamp.fm's routing and CSP (`--sample alice`, or `--proxy sandbox|staging|prod`; fake sign-in and groups from `tools/preview_groups.py`, or `--proxy sandbox --sign-in-as <name>`). |
 | `lambdas/common/guardrails.py` | AOTY-26 runtime knobs from SSM (`pause_new_users`, `pause_syncs`, `sync_cooldown_seconds`, `new_users_per_ip_hour`, `max_queue_for_new`; AOTY-53's `pause_groups`, `max_groups_per_owner`, `max_group_member_adds_per_hour`), cached ~30 s, and the kamp.fm origin-secret check. Runbook: `infra/README.md`, "Guardrails". |
 | `lambdas/common/session.py` | AOTY-47 sign-in, pure: signed session (`v1`) and state (`s1`) tokens, cookie parsing and `Set-Cookie` values. The api's `auth/start`, `auth/callback/<nonce>`, `me`, `auth/signout` are in `api/handler.py`; `handler.session_user` is what AOTY-48's writes call. Runbook: `infra/README.md`, "Sign-in". |
@@ -998,8 +999,10 @@ Notes:
   - the header becomes a solid `--bg` box, drawn by a spread `box-shadow`, so nothing moves and no
     phone scrolls sideways;
   - the labels outside it get the halo.
-- Preview: `tools/serve_shell.py --sample alice --port 8001`. The sample chart, newbies and
-  `group/full-house` start with borealis. Sign in as alice for the picker.
+- Preview: `tools/serve_shell.py --sample alice --port 8001`. The sample chart and
+  `group/full-house` start with borealis. Each `newbieN` gets its own random start, seeded by its
+  name, so it's the same on every poll and reload (`newbie1` sparks, `newbie2` halation, `newbie3`
+  borealis, `newbie4` wintermute, `newbie5` chapel). Sign in as alice for the picker.
 
 ## Chapel (AOTY-103, 2026-11-28)
 
@@ -1163,6 +1166,63 @@ Notes:
   - Redo it after sprite changes.
 - Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=sparks`. Signed in as carol,
   `group/campfire` starts with sparks.
+
+## Wintermute (AOTY-101, 2026-11-28)
+
+- **`web/src/wintermute.js`** is kamp's Wintermute, ported from kamp commit f02bbca: a subdued,
+  multihued snowfall.
+  - It has three depth layers with their blur baked in, a faint haze from the top in the palette's
+    first colour, and a rare close crystal.
+  - It's a scene on `runCanvas`, at kamp's tuning: 0.5 scale, dpr capped at 2, 30 fps.
+  - Dropped: the cursor's swirl and drag, the art pane and the title's quiet.
+- **Flakes never die.** A flake that leaves the pane is reborn on the inflow boundary: the top, plus
+  the upwind side while a gust blows. So a palette can't wait for turnover.
+  - **`RecolorDips`** (kamp's `recolorDips.ts`, now in `backgrounds.js` beside `Pace`, since kamp
+    shares it with Castalia) dips a flake out and back, changing its generation only near the dip's
+    bottom, in a staggered wave.
+  - New here: its `all` option dips every live flake.
+- **The close crystal has two focus levels:** soft at full strength, sharp over it at the focus
+  amount. It's never a crossfade, which dips to about 75% at its midpoint.
+  - The white masks are baked once per scene, at 256 px. A palette or a scheme flip only re-tints
+    them (`maskBakes` in tests).
+  - There's no idle wait. `aotyWintermute.pop()` in the console brings one now.
+- **The gust** was kamp's track change. Here it's a new palette after the first, at most once per
+  `GUST_PACE_S` (7 s). One inside the window gusts when it ends, and `onStart` drops a waiting gust
+  but keeps a waiting palette.
+- **Palettes reach the field at most once per `GEN_PACE_S` (4 s), gusts included.**
+  - A recolour wave takes up to 2.3 s (a 1.5 s spread plus a 0.8 s dip), so with 3 generations
+    alive, each wave ends before the next forces another.
+  - A gust applies the waiting palette only when that window allows (the new colours then come in
+    from upwind); otherwise they follow within 4 s.
+- **The first palette from the covers** lands on every flake before the first live frame. After
+  live frames (a chart's #1, by a CORS load), it's one `all` dip wave.
+  - Sparks lands it either way, but fallback-coloured flakes would linger until they fell off the
+    pane.
+  - It never gusts, and it starts both windows.
+- **Light pages** (user decision 2026-11-28): kamp pulls each swatch 45% toward white ("snow, not
+  confetti"), which vanishes on white. On a light page it's pulled 25% toward black instead
+  (`snowTint`), still drawn source-over. The crystal and the haze are tinted the same way.
+- **Safari:**
+  - Flakes blur by `blurredStops`.
+  - The crystal's soft level is a resample blur: the sharp mask is drawn down through 64 and 16 px
+    and back up to 256, with `imageSmoothingQuality` "high" at every step, plus its faint disc as a
+    `blurredStops` gradient.
+  - No context gets `filter` set where it has none.
+- **How it was checked by hand** (headless Chrome, a scratch page, the Proxy that hides `filter` as
+  for Bokeh):
+  - Mid and near flakes: within 12 alpha levels (of 255) of the filter, with mean differences of 1
+    or less.
+  - The far flake (radius 1.6 backing px, sigma 0.5) is the loosest: up to 44 on a pixel or two,
+    mean 7, and 12% more total alpha.
+  - The crystal's soft level: within 36 at most, mean 3.6, total alpha within 0.4%, with matching
+    profiles along an arm.
+  - A frozen 1600×1000 frame at 0.5 scale, below the haze: the peak summed-RGB change is 187 on the
+    dark `--bg` and 176 on white (99.9th percentile 111 and 110), with about 2,000 pixels moved on
+    each. So the 25% tone matches the dark page's visibility.
+  - The haze's top band moves the page by 23 on dark and 36 on white.
+  - Redo it after sprite changes.
+- Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=wintermute`. Signed in as bob,
+  `group/snow-day` starts with wintermute.
 
 ## Chart builder and user page (AOTY-21, 2026-11-22)
 
