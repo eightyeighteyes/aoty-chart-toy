@@ -61,7 +61,8 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 see "Background registry"), `borealis.js` (the first aurora, ported from kamp, AOTY-67: see
 "Borealis"; loaded only when picked), `chapel.js` (kamp's colour fields, AOTY-103: see "Chapel"),
 `bokeh.js` (kamp's drifting orbs on Canvas 2D, AOTY-102: see "Bokeh"),
-`halation.js` (kamp's film grain, dust and light leaks, AOTY-99: see "Halation")
+`halation.js` (kamp's film grain, dust and light leaks, AOTY-99: see "Halation"),
+`sparks.js` (kamp's campfire sparks on Canvas 2D, AOTY-100: see "Sparks")
 and `kampstats.js` (analytics, AOTY-38: see "Analytics"), all tested by `node --test web/test/*.test.mjs` in CI. Routes client-side: `<base>user/<name>` is a chart, `<base>group/<id>` a group chart (`?user=` picks a member), anything else the intro. kamp.fm's CSP allows no inline script or handlers: keep code in the JS files, use `addEventListener`. `scripts/build_shell.py --base <base> [--ga-id G-…] [--short-host aoty.kamp.fm]` fills `{{NAME}}`/`{{TITLE}}`/`{{YEAR}}`/`{{GA}}`/`{{SHORT}}` and hashes the assets (and fails on inline script); `tools/serve_shell.py` previews it with kamp.fm's routing and CSP (`--sample alice`, or `--proxy sandbox|staging|prod`; fake sign-in and groups from `tools/preview_groups.py`, or `--proxy sandbox --sign-in-as <name>`). |
 | `lambdas/common/guardrails.py` | AOTY-26 runtime knobs from SSM (`pause_new_users`, `pause_syncs`, `sync_cooldown_seconds`, `new_users_per_ip_hour`, `max_queue_for_new`; AOTY-53's `pause_groups`, `max_groups_per_owner`, `max_group_member_adds_per_hour`), cached ~30 s, and the kamp.fm origin-secret check. Runbook: `infra/README.md`, "Guardrails". |
 | `lambdas/common/session.py` | AOTY-47 sign-in, pure: signed session (`v1`) and state (`s1`) tokens, cookie parsing and `Set-Cookie` values. The api's `auth/start`, `auth/callback/<nonce>`, `me`, `auth/signout` are in `api/handler.py`; `handler.session_user` is what AOTY-48's writes call. Runbook: `infra/README.md`, "Sign-in". |
@@ -1119,6 +1120,49 @@ Notes:
   gabbie-like `--bg`, and samples pixels. Redo it after shader edits.
 - Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=halation`. Signed in as bob,
   `group/paused-crew` starts with halation.
+
+## Sparks (AOTY-100, 2026-11-28)
+
+- **`web/src/sparks.js`** is kamp's Sparks, ported from kamp commit f02bbca: campfire sparks in the
+  covers' colours, rising, curling and winking out over a low ember glow along the bottom.
+  - It's a scene on `runCanvas`, at kamp's tuning: 0.5 scale, dpr capped at 2, 30 fps. It judders
+    at 15.
+  - The model is a fixed struct-of-arrays pool (`SparkField`, 260 sparks, 24 held back for the burst
+    and the pop), so a frame allocates nothing.
+  - Dropped: the pointer's gust, the art pane and the title's quiet.
+- User decisions:
+  - **No WebGL still means no background.** The page never falls back to a Canvas 2D engine.
+  - **Light pages draw `multiply`** (Bokeh's rule), and the warm-white core takes the spark's own
+    colour. The ember is source-over on both.
+- **Bokeh's computed blur is shared now** (`backgrounds.js` `blurredStops`, `blurBasis`, `rgba`,
+  `canFilter`). Engines load lazily per id, so one engine must never reach into another's file.
+- **The burst** was kamp's track change. Here it's a new palette after the first one, at most once
+  per `BURST_PACE_S` (7 s). A palette inside the window bursts when it ends, from the frame tick.
+  `onStart` drops a waiting burst, so a hidden tab never replays one.
+- **Palettes reach the field at most once per `GEN_PACE_S` (2.5 s).**
+  - Each palette is a generation with its own baked sheet, and only `MAX_GENERATIONS` (3) live.
+  - A first visit's wall bursts (every ~400 ms) would otherwise snap live sparks to new colours,
+    and bake a sheet per burst.
+  - 2.5 s × 3 generations covers a spark's 6.5 s life.
+- **The first palette from the covers lands on every spark, with no burst, whenever it arrives**
+  (Halation's rule): a chart's #1 comes from a CORS load after the first live frames. It starts both
+  windows.
+- **Prewarm:** 6 s on the first frame that knows the pane's size, so a page opens on a lit fire. It
+  uses the scene's `rng`, so tests are deterministic. Under reduced motion it's skipped: the still
+  composition (`stillFrame`, 48 fixed sparks) shows instead.
+- Sheets re-bake when the backing pane height moves 5%, the scale changes, or the scheme flips.
+- The rare pop needs no idle wait, since there's no cursor. `aotySparks.pop()` in the console
+  brings one now.
+- **How it was checked by hand** (headless Chrome, `--allow-file-access-from-files --dump-dom`, a
+  scratch page that loads both files):
+  - It bakes each size bucket with `ctx.filter`, then through a Proxy that hides `filter`
+    (Safari). The fallback is within 4–6 alpha levels (of 255), and its total alpha is within 2%.
+  - On a 400×300 frozen frame, the peak summed-RGB change is 452 on the dark `--bg` and 347 on
+    white. The mean change per third, top / middle / bottom, is 0.1 / 2.8 / 23.3 on dark and
+    0.1 / 2.2 / 26.9 on white.
+  - Redo it after sprite changes.
+- Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=sparks`. Signed in as carol,
+  `group/campfire` starts with sparks.
 
 ## Chart builder and user page (AOTY-21, 2026-11-22)
 
