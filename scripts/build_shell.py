@@ -54,6 +54,7 @@ BACKGROUNDS = {
   "borealis": "borealis.js",
   "chapel": "chapel.js",
   "halation": "halation.js",
+  "sparks": "sparks.js",
 }
 HASH_LEN = 12
 # The product name is undecided (AOTY-23, user 2026-11-21): a plain description, not a brand.
