@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.11.0...v1.12.0) (2026-11-29)
+
+
+### Features
+
+* **web:** make sign-in and groups easy to find ([7cda0e6](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7cda0e68bee487ae24851c205c613bd47bcb4e5d))
+* **web:** make sign-in and groups easy to find ([554d31a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/554d31a928c64a79474d1aad8b00b87638e21eef))
+
 ## [1.11.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.10.1...v1.11.0) (2026-11-28)
 
 
