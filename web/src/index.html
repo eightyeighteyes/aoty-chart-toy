@@ -62,11 +62,13 @@
   </nav>
   <p class="inspired">inspired by the community of <a href="https://www.newbandsforoldheads.com/">New Bands for Old Heads</a></p>
 </div>
-<!-- Sign-in state (AOTY-52): its own quiet row under the bar, never between the endorsements
-     (user decision 2026-11-24). app.js fills it from api/me, and leaves it hidden where group
-     writes are off. -->
+<!-- Sign-in state (AOTY-52): its own row under the bar, right-aligned, never between the
+     endorsements (user decision 2026-11-24). Signed out it's a pill with a line saying why; signed
+     in, your name and a "your groups" pill (sign-out is in that sheet). app.js fills it from
+     api/me, and leaves it hidden where group writes are off. -->
 <div class="account" id="account" hidden>
   <p class="account-row" id="account-row"></p>
+  <p class="account-tag" id="account-tag" hidden>sign in to decorate your page, make groups, and be awesome</p>
   <p class="account-msg" id="account-msg" role="status" aria-live="polite"></p>
 </div>
 
@@ -87,8 +89,12 @@
     </div>
     <p class="lookup-msg" id="intro-msg" role="status" aria-live="polite"></p>
   </form>
-  <p class="intro-groups" id="intro-groups" hidden>listening with friends? <button type="button" class="link-button" id="intro-start">start a group</button> and see the albums you all played.</p>
-  <p class="privacy">we read your public last.fm plays. no login needed, nothing sold.</p>
+  <!-- Groups, signed in or not: signing in from here comes back with "start a group" open
+       (?start=group). Hidden only where group writes are off or api/me is unknown. -->
+  <p class="intro-groups" id="intro-groups" hidden>listening with friends?
+    <span id="intro-groups-out"><a class="link-button" id="intro-signin" href="">sign in</a> to start a group</span><span id="intro-groups-in"><button type="button" class="link-button" id="intro-start">start a group</button></span>
+    and see the albums you all played.</p>
+  <p class="privacy">we read your public last.fm plays. no login needed for your chart, nothing sold.</p>
 </main>
 
 <main class="poster" id="poster" data-view="poster" data-rank="listener" data-content="top1" data-shape="square">
@@ -174,6 +180,14 @@
     </section>
   </header>
   <div id="ranking"></div>
+  <!-- Under a user's chart, once it's painted: groups, for anyone who could make one. Signed out,
+       it signs in and comes back with "start a group" open. -->
+  <section class="groups-cta" id="groups-cta" aria-labelledby="groups-cta-title" hidden>
+    <h2 class="groups-cta-title" id="groups-cta-title">compare with friends</h2>
+    <p class="groups-cta-text">start a group and see the albums you all played.</p>
+    <a class="pill groups-cta-go" id="groups-cta-signin" href="">sign in with last.fm</a>
+    <button type="button" class="pill groups-cta-go" id="groups-cta-start" hidden>start a group</button>
+  </section>
 </main>
 
 <!-- Credits on every page (AOTY-29). Static, and deliberately without an id: app.js only fills
@@ -215,6 +229,17 @@
   </section>
   <p class="lookup-msg" id="optout-msg" role="status" aria-live="polite"></p>
   <div class="sheet-actions"><button type="button" class="quiet" id="mygroups-close">close</button></div>
+</dialog>
+<!-- You (opened from your name's pill in the account row): your page and Last.fm profile, and
+     signing out. Escape or a click on the backdrop closes it. -->
+<dialog class="sheet" id="you" aria-labelledby="you-title">
+  <h2 class="sheet-title" id="you-title"></h2>
+  <div class="you-actions">
+    <button type="button" class="quiet" id="signout">sign out</button>
+    <!-- AOTY-57: also revokes the sessions of every other browser or copied cookie. -->
+    <button type="button" class="quiet" id="signout-all">sign out everywhere</button>
+  </div>
+  <p class="lookup-msg" id="you-msg" role="status" aria-live="polite"></p>
 </dialog>
 <!-- Confirmations (remove a member, delete the group): never window.confirm. -->
 <dialog class="sheet" id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">

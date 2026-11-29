@@ -1407,72 +1407,154 @@
       me = undefined;
     }
     renderAccount();
+    if (canWrite()) loadGroupCount();
+  }
+
+  // Where a sign-in starts: back to this page, minus a failed sign-in's mark. startGroup comes
+  // back with "start a group" open (?start=group, read by startGroupOnReturn).
+  function signInHref(startGroup) {
+    const here = new URL(location.href);
+    here.searchParams.delete("signin");
+    here.searchParams.delete("start");
+    if (startGroup) here.searchParams.set("start", "group");
+    return `${BASE}api/auth/start?next=${encodeURIComponent(here.pathname + here.search)}`;
+  }
+  // A sign-in link: counted when api/me says so (kampstats sign_in).
+  function signInLink(a, startGroup) {
+    a.href = signInHref(startGroup);
+    return a;
+  }
+  for (const id of ["intro-signin", "groups-cta-signin"]) {
+    $(id).addEventListener("click", () => track("markSignIn"));
+  }
+  $("intro-signin").addEventListener("click", () => track("event", "groups_prompt", {at: "intro"}));
+  $("groups-cta-signin").addEventListener("click", () => track("event", "groups_prompt", {at: "chart"}));
+
+  // How many groups the signed-in visitor has (owned plus others' they're in), or null until both
+  // lists have answered. Shown on the "your groups" pill.
+  let ownedCount = null, memberOfKnown = false;
+  const groupCount = () => ownedCount === null || !memberOfKnown ? null : ownedCount + memberOf.length;
+  function renderGroupCount() {
+    const pill = $("account-groups");
+    if (!pill) return;
+    const n = groupCount();
+    pill.textContent = n ? `your groups · ${n}` : "your groups";
+  }
+  async function loadGroupCount() {
+    const [r, m] = await Promise.all([apiCall("GET", "me/groups"), apiCall("GET", "me/memberships")]);
+    if (!canWrite()) return;
+    if (r.status === 200 && r.body && Array.isArray(r.body.groups)) ownedCount = r.body.groups.length;
+    if (m.status === 200 && m.body && Array.isArray(m.body.groups)) {
+      memberOf = m.body.groups.filter(g => g && typeof g.id === "string");
+      memberOfKnown = true;
+    }
+    renderGroupCount();
   }
 
   // The row under the top bar. Hidden while api/me is unknown, and where group writes are off
-  // (group_writes): signing in would offer nothing there.
+  // (group_writes): signing in would offer nothing there. Signed out: the sign-in pill and the line
+  // saying why. Signed in: your name and the "your groups" pill.
   function renderAccount() {
     renderThemeTools();  // the theme picker is the page owner's (AOTY-65)
+    renderGroupsPrompts();
     const row = $("account-row");
     $("account").hidden = me === undefined || !writesOn;
-    $("intro-groups").hidden = !canWrite();
+    $("account-tag").hidden = me !== null;
     if (me === undefined) return row.replaceChildren();
     if (!me) {
-      const a = document.createElement("a");
-      a.className = "account-link";
-      const here = new URL(location.href);
-      here.searchParams.delete("signin");
-      a.href = `${BASE}api/auth/start?next=${encodeURIComponent(here.pathname + here.search)}`;
+      const a = signInLink(document.createElement("a"), false);
+      a.className = "pill account-signin";
       a.textContent = "sign in with last.fm";
-      a.addEventListener("click", () => track("markSignIn"));  // counted when api/me says so
+      a.addEventListener("click", () => track("markSignIn"));
       return row.replaceChildren(a);
     }
-    const name = document.createElement("a");
-    name.className = "account-link";
-    name.href = `${BASE}user/${encodeURIComponent(me.username)}`;
+    const name = document.createElement("button");
+    name.type = "button";
+    name.className = "pill";
+    name.id = "account-you";
     name.textContent = me.username;
+    name.setAttribute("aria-haspopup", "dialog");
+    name.addEventListener("click", () => openYou(name));
     const groups = document.createElement("button");
     groups.type = "button";
-    groups.className = "link-button";
-    groups.textContent = "your groups";
+    groups.className = "pill";
+    groups.id = "account-groups";
+    groups.setAttribute("aria-haspopup", "dialog");
     groups.addEventListener("click", () => openMyGroups(groups, false));
-    const out = document.createElement("button");
-    out.type = "button";
-    out.className = "link-button";
-    out.textContent = "sign out";
-    out.addEventListener("click", () => signOut(out, false));
-    // AOTY-57: also revokes the sessions of every other browser or copied cookie.
-    const all = document.createElement("button");
-    all.type = "button";
-    all.className = "link-button";
-    all.textContent = "sign out everywhere";
-    all.addEventListener("click", () => signOut(all, true));
-    row.replaceChildren(name, " · ", groups, " · ", out, " · ", all);
+    row.replaceChildren(name, groups);
+    renderGroupCount();
   }
+
+  // The intro's groups line and the prompt under a user's chart: signed out they sign in (and come
+  // back to "start a group"), signed in they open it. Both need group writes and a known api/me.
+  let chartPrompt = false;  // a user page with a painted chart (pageTools)
+  function renderGroupsPrompts() {
+    const known = me !== undefined && writesOn;
+    $("intro-groups").hidden = !known;
+    $("intro-groups-out").hidden = !!me;
+    $("intro-groups-in").hidden = !me;
+    $("groups-cta").hidden = !known || !chartPrompt;
+    $("groups-cta-signin").hidden = !!me;
+    $("groups-cta-start").hidden = !me;
+    if (!me) {
+      signInLink($("intro-signin"), true);
+      signInLink($("groups-cta-signin"), true);
+    }
+  }
+  $("groups-cta-start").addEventListener("click", () => {
+    track("event", "groups_prompt", {at: "chart"});
+    openMyGroups($("groups-cta-start"), true);
+  });
+
+  // Back from a sign-in started at a groups prompt: open "start a group", and take the mark out of
+  // the address so a reload doesn't open it again.
+  function startGroupOnReturn() {
+    const url = new URL(location.href);
+    if (url.searchParams.get("start") !== "group") return;
+    url.searchParams.delete("start");
+    try { history.replaceState(null, "", url); } catch (_) {}
+    if (canWrite()) openMyGroups($("account-groups"), true);
+  }
+
+  // Your name's dialog: "alice [last.fm]" (your page, your profile), then signing out.
+  function openYou(opener) {
+    if (!me) return;
+    $("you-title").replaceChildren(...userLinks(me.username, me.username, "title-lastfm"));
+    $("you-msg").textContent = "";
+    openDialog($("you"), opener, $("signout"));
+  }
+  // A click on the backdrop closes it. Backdrop clicks target the dialog itself, and so do clicks
+  // on its padding, so it must also fall outside its box. A keyboard click targets the button.
+  $("you").addEventListener("click", e => {
+    if (e.target !== $("you")) return;
+    const box = $("you").getBoundingClientRect();
+    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) {
+      $("you").close();
+    }
+  });
 
   async function signOut(button, everywhere) {
     if (isBusy(button)) return;
     busy(button, true, "signing out…");
     const r = await apiCall("POST", everywhere ? "auth/signout?everywhere=1" : "auth/signout");
-    if (everywhere && r.status === 401) {  // this session was already revoked elsewhere
-      me = null;
-      renderAccount();
-      showGroupTools(false);
-      $("account-msg").textContent = "you were already signed out.";
-      $("account-row").querySelector("a").focus();
-      return;
-    }
-    if (r.status !== 200) {
-      busy(button, false);
-      $("account-msg").textContent = "couldn't sign out just now. try again?";
+    const already = everywhere && r.status === 401;  // this session was already revoked elsewhere
+    busy(button, false);
+    if (r.status !== 200 && !already) {
+      $("you-msg").textContent = "couldn't sign out just now. try again?";
       return;
     }
     me = null;
+    ownedCount = null;
+    memberOfKnown = false;
     renderAccount();
     showGroupTools(false);
-    $("account-msg").textContent = everywhere ? "signed out everywhere." : "signed out.";
+    $("you").close();
+    $("account-msg").textContent = already ? "you were already signed out."
+      : everywhere ? "signed out everywhere." : "signed out.";
     $("account-row").querySelector("a").focus();
   }
+  $("signout").addEventListener("click", () => signOut($("signout"), false));
+  $("signout-all").addEventListener("click", () => signOut($("signout-all"), true));
 
   // Back from Last.fm with ?signin=failed: say so quietly, and take it out of the address. True
   // when it failed.
@@ -1535,6 +1617,8 @@
       $("mygroups-empty").hidden = false;
       return;
     }
+    ownedCount = groups.length;
+    renderGroupCount();
     list.replaceChildren(...groups.map(g => {
       const li = document.createElement("li");
       const a = li.appendChild(document.createElement("a"));
@@ -1548,7 +1632,10 @@
     $("mygroups-empty").hidden = groups.length > 0;
   }
   $("mygroups-close").addEventListener("click", () => $("mygroups").close());
-  $("intro-start").addEventListener("click", () => openMyGroups($("intro-start"), true));
+  $("intro-start").addEventListener("click", () => {
+    track("event", "groups_prompt", {at: "intro"});
+    openMyGroups($("intro-start"), true);
+  });
 
   // ---- opting out (AOTY-49): leave others' groups, block future adds ----------------------------
   //
@@ -1559,6 +1646,8 @@
 
   function signedOutInDialog() {
     me = null;
+    ownedCount = null;
+    memberOfKnown = false;
     renderAccount();
     showGroupTools(false);
     $("mygroups").close();
@@ -1571,6 +1660,7 @@
       return;
     }
     memberOf = r.body.groups.filter(g => g && typeof g.id === "string");
+    memberOfKnown = true;
     $("block-adds").checked = r.body.block_group_adds === true;
     renderMemberOf();
     $("optout").hidden = false;
@@ -1593,6 +1683,7 @@
     }));
     $("memberof-empty").hidden = memberOf.length > 0;
     $("leave-all").hidden = memberOf.length < 2;
+    renderGroupCount();
   }
 
   // Leave one group or several, one request at a time; a refusal stops nothing but itself.
@@ -1685,6 +1776,8 @@
   function pageTools(target) {
     shareTarget = target;
     $("page-tools").hidden = !target;
+    chartPrompt = !!target && target.kind === "user";
+    renderGroupsPrompts();
     if (!target || target.kind !== "group") {
       $("edit").hidden = true;
       $("edit-toggle").hidden = true;
@@ -2616,7 +2709,10 @@
 
   const signinFailed = signinResult();
   const meReady = loadMe();
-  meReady.then(() => track("checkSignIn", me, signinFailed));
+  meReady.then(() => {
+    track("checkSignIn", me, signinFailed);
+    startGroupOnReturn();
+  });
   const routedGroup = routeGroup();
   const name = routedGroup === null ? routeName() : null;
   if (routedGroup !== null) {
