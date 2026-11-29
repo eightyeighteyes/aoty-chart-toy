@@ -690,6 +690,24 @@ Notes:
 - Live regions: only the banner speaks on its own; the rest answer the visitor's own action
   (`tests/test_build_shell.py` lists them).
 
+## Sign-in and groups visibility (2026-11-28)
+
+- A tester never found sign-in or groups. User decisions:
+  - **Sign-in is a pill** at the right of the account row (still under the bar, never between the
+    endorsements), reading "sign in with last.fm", with "sign in to decorate your page, make groups,
+    and be awesome" under it (`#account-tag`).
+  - **Signed in, the row is two pills: your name and "your groups"**, the latter with a count
+    (owned plus others' groups, from `me/groups` and `me/memberships` on load). Your name opens a
+    dialog (`#you`): "alice [last.fm]" (your page, your profile) over "sign out" and "sign out
+    everywhere". Escape or the backdrop closes it.
+  - **The intro's groups line shows signed out too**: "sign in to start a group". The privacy line
+    says "no login needed for your chart".
+  - **A user page's painted chart ends with "compare with friends"** (`#groups-cta`, a panel, so no
+    background shows through). Signed out it signs in; signed in it opens "start a group".
+- Signing in from either prompt comes back with `?start=group`, which opens "start a group" once
+  api/me answers and is then taken out of the address (`startGroupOnReturn`).
+- Analytics: `groups_prompt` with `at` (`intro`, `chart`), on the prompt's sign-in or start.
+
 ## Group visit sync (AOTY-55, also AOTY-60, 2026-11-24)
 
 - **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per page load. It's

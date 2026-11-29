@@ -392,13 +392,19 @@ html.has-aurora .account, html.has-aurora .more h2 {
 .inspired a:hover { text-decoration-color: currentColor; }
 .inspired a:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; border-radius: 4px; }
 
-/* Sign-in state (AOTY-52): a quiet row of its own under the bar, right-aligned, in muted ink.
-   Never between the endorsements, and neither kamp's periwinkle nor New Bands' styling. */
+/* Sign-in state (AOTY-52): a row of its own under the bar, right-aligned. Signed out it's a pill
+   with a line under it saying why; signed in, your name and the "your groups" pill. Never between
+   the endorsements, and neither kamp's periwinkle nor New Bands' styling. */
 .account {
-  max-width: 1080px; margin: 0 auto; padding: 6px 40px 0; text-align: right;
+  max-width: 1080px; margin: 0 auto; padding: 10px 40px 0; text-align: right;
   font: 13px/1.4 "DM Sans", system-ui, sans-serif; color: var(--muted);
 }
 .account p { margin: 0; }
+.account-row { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 14px; }
+.account-row .pill { display: inline-block; text-decoration: none; }
+.account-signin { border-color: var(--accent-2); }
+.account-signin:hover { border-color: var(--ink); }
+.account .account-tag { margin-top: 6px; }
 .account-msg:empty { display: none; }
 .account-msg { color: var(--accent-2); margin-top: 2px; }
 .account-link, .link-button {
@@ -527,6 +533,24 @@ html.has-aurora .account, html.has-aurora .more h2 {
 .optout-block input:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 .optout-hint { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 6px 0 0 28px; }
 #optout-msg:empty { min-height: 0; margin: 0; }
+/* Your name's dialog: "alice [last.fm]", then the two sign-outs side by side. */
+#you { width: min(400px, calc(100vw - 32px)); }
+#you .sheet-title { overflow-wrap: anywhere; }
+.you-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+#you-msg:empty { min-height: 0; margin: 0; }
+
+/* Under a user's chart: groups, as a panel, so a page background never shows through it. */
+.groups-cta {
+  background: var(--panel); border-radius: 24px; padding: 28px 32px; margin-top: 48px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px;
+}
+.groups-cta-title {
+  flex-basis: 100%; margin: 0; font-family: var(--font-display); font-weight: var(--display-weight);
+  font-size: 24px; letter-spacing: calc(-.01em + var(--display-track));
+}
+.groups-cta-text { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; flex: 1 1 24ch; }
+.groups-cta-go { display: inline-block; text-decoration: none; border-color: var(--accent-2); }
+.groups-cta-go:hover { border-color: var(--ink); }
 
 /* The intro (AOTY-23). */
 .intro { max-width: 720px; margin: 0 auto; padding: 64px 40px 72px; }
@@ -627,6 +651,7 @@ li:hover > .row { background: color-mix(in srgb, var(--panel) 92%, var(--ink)); 
   .row .artist { font-size: 13px; }
   .row-numbers { grid-column: 2 / -1; width: auto; text-align: left; }
   .state { padding: 28px 20px; }
+  .groups-cta { padding: 22px 20px; margin-top: 32px; }
   .wall { --tile: 64px; --sway: 20px; gap: 6px; }
   .wall-row { gap: 6px; }
 }

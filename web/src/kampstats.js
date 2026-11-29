@@ -68,6 +68,9 @@
     // tests/test_backgrounds.py keeps the list equal to common/backgrounds.py IDS.
     background_set: {background: ["none", "bokeh", "borealis", "chapel", "halation", "sparks", "wintermute"]},
     sign_in: {},
+    // A groups prompt was followed, signing in or opening "start a group": the intro's line or the
+    // one under a user's chart. Never whose chart.
+    groups_prompt: {at: ["intro", "chart"]},
     group_create: {},
     member_add: {},
     member_remove: {},

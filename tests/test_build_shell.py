@@ -92,9 +92,10 @@ def test_app_js_has_no_inline_handlers_or_eval():
 # is empty until it answers something the visitor just did: a form's message (the intro's, and
 # AOTY-52's create, rename and add) or an action's (sign in or out, share or copy a link, leave a
 # group or block adds: AOTY-49's optout-msg; save or share the image from its preview, AOTY-98;
-# an owner's theme or background, AOTY-65 and AOTY-96: one style-msg in the tool bar's status rail).
+# an owner's theme or background, AOTY-65 and AOTY-96: one style-msg in the tool bar's status rail;
+# a sign-out that failed, in your name's dialog: you-msg).
 LIVE_REGIONS = {"banner-msg", "intro-msg", "account-msg", "share-msg", "create-msg", "rename-msg", "add-msg",
-                "style-msg", "optout-msg", "preview-msg"}  # fmt: skip
+                "style-msg", "optout-msg", "preview-msg", "you-msg"}  # fmt: skip
 
 
 def test_tool_messages_live_in_the_status_rail_never_beside_a_button(tmp_path):
