@@ -15,7 +15,7 @@ BASE = "/toys/aoty-test/"
 def src(tmp_path):
   d = tmp_path / "src"
   d.mkdir()
-  for name in [*bs.ASSETS, *bs.BACKGROUNDS.values()]:
+  for name in [*bs.ASSETS, *bs.BACKGROUNDS.values(), bs.OG_IMAGE]:
     (d / name).write_bytes((bs.SRC / name).read_bytes())
   (d / "index.html").write_text((bs.SRC / "index.html").read_text())
   return d
@@ -28,7 +28,8 @@ def test_the_real_shell_builds_with_absolute_hashed_urls(tmp_path):
   for name, path in published.items():
     assert re.fullmatch(rf"assets/{name.split('.')[0]}\.[0-9a-f]{{12}}\.{name.split('.')[1]}", path)
     assert (out / path).read_bytes() == (bs.SRC / name).read_bytes()
-    assert f'"{BASE}{path}"' in html
+    # The default preview image is named with the origin: crawlers need an absolute URL (AOTY-90).
+    assert f'"{BASE}{path}"' in html or f'"{bs.ORIGIN}{BASE}{path}"' in html
   assert f'<meta name="aoty-base" content="{BASE}">' in html
   assert "{{" not in html
 
@@ -46,7 +47,7 @@ def test_a_rebuild_leaves_no_stale_assets(src, tmp_path):
   bs.build(BASE, src=src, out=out)
   (src / "app.css").write_text("body{}")
   bs.build(BASE, src=src, out=out)
-  assert len(list((out / "assets").iterdir())) == len(bs.ASSETS) + len(bs.BACKGROUNDS)
+  assert len(list((out / "assets").iterdir())) == len(bs.ASSETS) + len(bs.BACKGROUNDS) + 1  # + og image
 
 
 @pytest.mark.parametrize("base", ["toys/aoty/", "/toys/aoty", ""])
@@ -260,15 +261,45 @@ def test_the_shell_has_generic_link_preview_tags(tmp_path):
   assert f'<meta property="og:title" content="{bs.TITLE}">' in html
   assert '<meta property="og:site_name" content="a kamp toy">' in html
   assert f"the {bs.TARGET_YEAR} albums you actually lived with" in html
-  assert '<meta name="twitter:card" content="summary">' in html
-  assert "og:image" not in html  # no default image yet
+  # AOTY-90: the default image, by an absolute URL (crawlers need one), large.
+  from common.config import OG_DEFAULT
+
+  assert f'<meta property="og:image" content="https://kamp.fm{BASE}assets/{OG_DEFAULT}">' in html
+  assert '<meta property="og:image:width" content="1200">' in html
+  assert f'<meta property="og:image:alt" content="{bs.OG_ALT}">' in html
+  assert '<meta name="twitter:card" content="summary_large_image">' in html
+
+
+def test_the_default_preview_image_is_published_under_the_lambdas_name(tmp_path):
+  # og.html names it too, by config.OG_DEFAULT: the committed file's hash, so a changed image fails
+  # here until the constant is updated, and never keeps an old URL (assets are cached immutable).
+  from common.config import OG_DEFAULT
+
+  published = bs.build(BASE, out=tmp_path / "web")
+  assert published[bs.OG_IMAGE] == f"assets/{OG_DEFAULT}"
+  src = (bs.SRC / bs.OG_IMAGE).read_bytes()
+  assert (tmp_path / "web" / "assets" / OG_DEFAULT).read_bytes() == src
+  assert (
+    src[:8] == b"\x89PNG\r\n\x1a\n"
+    and int.from_bytes(src[16:20]) == 1200
+    and int.from_bytes(src[20:24]) == 630
+  )
+
+
+def test_the_origin_is_checked_and_used(tmp_path):
+  html = (lambda: (bs.build(BASE, out=tmp_path / "web", origin="https://example.org"),
+                   (tmp_path / "web" / "index.html").read_text())[1])()  # fmt: skip
+  assert f'content="https://example.org{BASE}assets/og-default.' in html
+  with pytest.raises(SystemExit, match="origin"):
+    bs.build(BASE, out=tmp_path / "web", origin="http://kamp.fm/")
 
 
 def test_the_year_and_name_match_the_lambdas():
-  from common.config import NAME, TARGET_YEAR
+  from common.config import NAME, OG_DEFAULT_ALT, TARGET_YEAR
 
   assert bs.TARGET_YEAR == TARGET_YEAR
   assert bs.NAME == NAME  # the chart builder's link preview titles (AOTY-85)
+  assert bs.OG_ALT == OG_DEFAULT_ALT  # the default image's alt text (AOTY-90)
 
 
 def test_the_placeholder_name_avoids_other_brands():

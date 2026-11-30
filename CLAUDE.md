@@ -1423,6 +1423,31 @@ Notes:
   throwaway query (`?x=1`): kamp.fm ignores it, Discord treats it as new (found on staging,
   2026-11-27).
 
+## Default preview image (AOTY-90, 2026-11-30)
+
+- **`web/src/og-default.png`**, 1200x630, from the Brand Guardian's layout. It's drawn by
+  `tools/make_og_default.mjs` with the card Lambda's `@napi-rs/canvas` and fonts.
+  - The generator is manual only, never CI: canvas output varies by version and platform.
+  - The layout:
+    - kamp's mark and "a kamp toy", share-card size, top-left: an endorsement.
+    - "albums of the year 2026".
+    - "your 2026, / pressed to wax", the second line coral→gold.
+    - A poster-coloured record off the right edge, never kamp's rim or label colours.
+- **Where it shows:**
+  - The shell's generic tags (the intro, and bots kamp-site's list misses), as `summary_large_image`.
+  - og.html, when there's no card and no https #1 cover. That's nothing ranked yet, or a cover-less #1
+    the card Lambda didn't draw. **The order is card, then cover, then default.**
+- **The name is content-hashed**, as every asset is: `common/config.OG_DEFAULT`
+  (`og-default.<sha256[:12]>.png`). The chart builder can't see the shell build's hashes, so it's a
+  constant, and `test_build_shell` fails until it matches the committed file. A changed image always
+  gets a new URL (assets are immutable for a year). After re-running the generator, update the constant.
+- **Only on kamp.fm** (`OG_DEFAULT_ORIGIN`): sandbox's `PUBLIC_ORIGIN` is its API endpoint, which
+  serves no `assets/`, so sandbox's og.html stays text-only. `build_shell --origin` (default kamp.fm)
+  makes the shell's URL absolute, which crawlers need.
+- **deploy.yml uploads the shell's assets before the Lambda code** (`shell assets`), and `index.html`
+  still last. An og.html written in between would name a missing image, and Discord caches the miss.
+- Existing og.html files pick it up when they rebuild: run `tools/rebuild_charts.py` per env.
+
 ## Preview cards (AOTY-91, 2026-11-27)
 
 - User decisions:

@@ -15,15 +15,24 @@ Rules:
     Never a progress word: Discord and others cache an embed for days.
   - og:url is always the canonical kamp.fm page, in the display name's casing, whatever was pasted
     (a short link, other casing).
-  - og:image only when the #1 has an https cover (a Last.fm or Cover Art Archive URL, 250 px or
-    more); otherwise the card is text-only.
+  - og:image, in order: the drawn card (AOTY-91), else the #1's https cover (a Last.fm or Cover
+    Art Archive URL, 250 px or more), else the default image (AOTY-90: nothing ranked yet, or a
+    cover-less #1 the card Lambda didn't draw). The default only on kamp.fm, the one origin that
+    serves <base>assets/ (sandbox's is its API endpoint): elsewhere the card is text-only.
   - Every value is HTML-escaped: group names are user-written.
 """
 
 from html import escape
 from urllib.parse import quote
 
-from common.config import NAME
+from common.config import (
+  NAME,
+  OG_DEFAULT,
+  OG_DEFAULT_ALT,
+  OG_DEFAULT_HEIGHT,
+  OG_DEFAULT_ORIGIN,
+  OG_DEFAULT_WIDTH,
+)
 
 SITE_NAME = "a kamp toy"
 DESCRIPTION_MAX = 200
@@ -41,7 +50,7 @@ def user_page(chart, origin, base, card=None):
   url = f"{origin}{base}user/{quote(name, safe='')}"
   top = _top(chart, ("album",))
   empty = f"the {year} albums {name} actually lived with, pressed into a chart. {SITE_NAME}."
-  return _page(title, _description(top, empty), url, top, card)
+  return _page(title, _description(top, empty), url, top, card, default_image(origin, base))
 
 
 def group_page(chart, origin, base, card=None):
@@ -52,7 +61,12 @@ def group_page(chart, origin, base, card=None):
   url = f"{origin}{base}group/{quote(slug, safe='')}"
   top = _top(chart, GROUP_MODES)
   empty = f"the {year} albums {name} played together, pressed into a chart. {SITE_NAME}."
-  return _page(title, _description(top, empty), url, top, card)
+  return _page(title, _description(top, empty), url, top, card, default_image(origin, base))
+
+
+def default_image(origin, base):
+  """The default preview image's URL (AOTY-90), or None off kamp.fm, which alone serves assets/."""
+  return f"{origin}{base}assets/{OG_DEFAULT}" if origin == OG_DEFAULT_ORIGIN else None
 
 
 def _top(chart, modes):
@@ -80,7 +94,7 @@ def _cut(text, limit=DESCRIPTION_MAX):
   return (head[:space] if space > limit // 2 else head).rstrip() + "…"
 
 
-def _page(title, description, url, top, card=None):
+def _page(title, description, url, top, card=None, default=None):
   art = (top or {}).get("art") or ""
   e = lambda s: escape(str(s), quote=True)  # noqa: E731
   tags = [
@@ -90,14 +104,19 @@ def _page(title, description, url, top, card=None):
     ("og:description", description),
     ("og:url", url),
   ]
+  twitter = "summary"
   if card and card.startswith("https://"):
     # The share card, drawn large: 1.91:1, which X, Facebook and LinkedIn show uncropped and Discord
     # and iMessage whole (AOTY-95; AOTY-91's square was cropped).
     tags += [("og:image", card), ("og:image:type", "image/png"), ("og:image:width", CARD_WIDTH),
              ("og:image:height", CARD_HEIGHT)]  # fmt: skip
+    twitter = "summary_large_image"
   elif art.startswith("https://"):
     tags.append(("og:image", art))
-  twitter = "summary_large_image" if card and card.startswith("https://") else "summary"
+  elif default:
+    tags += [("og:image", default), ("og:image:type", "image/png"), ("og:image:width", OG_DEFAULT_WIDTH),
+             ("og:image:height", OG_DEFAULT_HEIGHT), ("og:image:alt", OG_DEFAULT_ALT)]  # fmt: skip
+    twitter = "summary_large_image"
   meta = "\n".join(f'<meta property="{p}" content="{e(v)}">' for p, v in tags)
   return (
     "<!doctype html>\n"

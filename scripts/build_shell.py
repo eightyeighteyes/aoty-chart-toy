@@ -13,7 +13,8 @@ index.html has either (a JSON data block, type="application/json", is fine).
 index.html placeholders: {{BASE}}, {{NAME}} (the placeholder product name), {{TITLE}}, {{YEAR}},
 {{GA}} (the GA4 measurement id, --ga-id, empty unless prod: AOTY-38), {{SHORT}} (the share links'
 short host, --short-host, empty unless prod: AOTY-84), {{BGMAP}} (the backgrounds' URLs as JSON,
-AOTY-77), and one per asset in ASSETS. They're filled here, not by JavaScript, so nothing flashes.
+AOTY-77), {{OGIMAGE}} and {{OGALT}} (the default link preview image's absolute URL and alt text,
+AOTY-90), and one per asset in ASSETS. They're filled here, not by JavaScript, so nothing flashes.
 """
 
 import argparse
@@ -58,11 +59,17 @@ BACKGROUNDS = {
   "wintermute": "wintermute.js",
 }
 HASH_LEN = 12
+# The default link preview image (AOTY-90), published like ASSETS but named in the shell's og tags by
+# an absolute URL ({{OGIMAGE}}), which crawlers need. The chart builder names the same file:
+# lambdas/common/config.py OG_DEFAULT, which test_build_shell keeps equal to its hashed name here.
+OG_IMAGE = "og-default.png"
+ORIGIN = "https://kamp.fm"
 # The product name is undecided (AOTY-23, user 2026-11-21): a plain description, not a brand.
 # Avoid "AOTY" alone (albumoftheyear.org) and "Wrapped".
 NAME = "albums of the year"  # lambdas/common/config.py NAME; test_build_shell keeps them equal
 TITLE = f"{NAME} · a kamp toy"
 TARGET_YEAR = 2026  # lambdas/common/config.py TARGET_YEAR; test_build_shell keeps them equal
+OG_ALT = f"{NAME}: your {TARGET_YEAR}, pressed to wax · a kamp toy"  # config.OG_DEFAULT_ALT, likewise
 
 _SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _HANDLER = re.compile(r"<[^>]*\son[a-z]+\s*=", re.IGNORECASE)
@@ -97,13 +104,16 @@ def check_csp(html):
     raise ShellError("inline event handlers (on*=) are blocked by the CSP: use addEventListener")
 
 
-def build(base, src=SRC, out=OUT, ga_id="", short_host=""):
+def build(base, src=SRC, out=OUT, ga_id="", short_host="", origin=ORIGIN):
   """Write out/index.html and out/assets/<hashed names>; returns {asset: published path}.
 
   ga_id is kamp.fm's GA4 measurement id, given for prod only (deploy.yml). Without one,
   kampstats.js loads nothing and sends nothing. short_host is the share links' short host, also
-  prod only; without one, share.js shares the page's own address.
+  prod only; without one, share.js shares the page's own address. origin is where the page is
+  served, for the absolute og:image URL.
   """
+  if not re.fullmatch(r"https://[a-z0-9.-]+", origin):
+    raise ShellError(f"--origin must look like https://host, got {origin!r}")
   if not (base.startswith("/") and base.endswith("/")):
     raise ShellError(f"--base must start and end with a slash, got {base!r}")
   if not _GA_ID.fullmatch(ga_id):
@@ -122,7 +132,13 @@ def build(base, src=SRC, out=OUT, ga_id="", short_host=""):
     "YEAR": str(TARGET_YEAR),
     "GA": ga_id,
     "SHORT": short_host,
+    "OGALT": OG_ALT,
   }
+  data = (src / OG_IMAGE).read_bytes()
+  hashed = hashed_name(OG_IMAGE, data)
+  (out / "assets" / hashed).write_bytes(data)
+  published[OG_IMAGE] = f"assets/{hashed}"
+  values["OGIMAGE"] = f"{origin}{base}{published[OG_IMAGE]}"
   for name, placeholder in ASSETS.items():
     data = (src / name).read_bytes()
     hashed = hashed_name(name, data)
@@ -157,8 +173,10 @@ def main():
   p.add_argument(
     "--short-host", default="", help="share links' short host (prod only, aoty.kamp.fm); empty for none"
   )
+  p.add_argument("--origin", default=ORIGIN, help="where the page is served, for og:image (default kamp.fm)")
   args = p.parse_args()
-  for name, path in build(args.base, out=args.out, ga_id=args.ga_id, short_host=args.short_host).items():
+  built = build(args.base, out=args.out, ga_id=args.ga_id, short_host=args.short_host, origin=args.origin)
+  for name, path in built.items():
     print(f"{name} -> {args.base}{path}")
   print(f"wrote {args.out / 'index.html'}")
 

@@ -16,7 +16,13 @@
 <meta property="og:site_name" content="a kamp toy">
 <meta property="og:title" content="{{TITLE}}">
 <meta property="og:description" content="the {{YEAR}} albums you actually lived with, pressed into a chart you can share.">
-<meta name="twitter:card" content="summary">
+<!-- The default preview image (AOTY-90), 1.91:1 so X, Facebook and LinkedIn show it uncropped. -->
+<meta property="og:image" content="{{OGIMAGE}}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{OGALT}}">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="{{ICON}}">
 <link rel="apple-touch-icon" href="{{TOUCH}}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
