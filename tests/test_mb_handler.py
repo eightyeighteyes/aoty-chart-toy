@@ -111,7 +111,7 @@ class FakeLambda:
 
 
 class FakeMB:
-  """Every album is a 1999 album unless named in `years` (None = MusicBrainz fails)."""
+  """Every album is a 1999 album unless named in `years` (None = MusicBrainz fails, "" = no match)."""
 
   def __init__(self, clock, years=None, cost=1.0):
     self.clock, self.years, self.cost = clock, years or {}, cost
@@ -130,6 +130,8 @@ class FakeMB:
       year = self.years.get(title, "1999")
       if year is None:
         return None
+      if year == "":
+        continue  # MusicBrainz has no match: a confirmed miss
       results.append({"id": f"rg-{title}", "title": title, "first-release-date": year,
                       "primary-type": "Album", "artist-credit": [{"name": "Artist"}]})  # fmt: skip
     if entity == "release":
@@ -375,6 +377,20 @@ def test_untrusted_hits_and_misses_go_live(h):
   out = h.handler({}, Context(clock, 900), deps)
   assert (out["index_untrusted"], out["index_misses"], out["index_hits"]) == (1, 1, 0)
   assert deps.ddb.items[("artist", "lead")]["year"] == {"N": "2026"}
+
+
+def test_a_live_miss_stores_the_untrusted_index_answer(h, capsys):
+  # AOTY-108: no live match for "Lead", but the index has the single.
+  s3 = FakeS3([dump_rg("Lead", "2025-09-01", "Single")])
+  deps, sqs, clock = world(h, s3=s3, years={"Lead": ""})
+  sqs.send("q/cold", msg("Lead"))
+  out = h.handler({}, Context(clock, 900), deps)
+  item = deps.ddb.items[("artist", "lead")]
+  assert item["year"] == {"N": "2025"} and item["year_source"] == {"S": "index_fallback"}
+  assert out["index_fallbacks"] == 1 and out["missed"] == 0
+  line = emf(capsys)
+  assert line["index_fallbacks"] == 1
+  assert "index_fallbacks" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
 
 
 def test_shards_are_cached_across_runs(h):

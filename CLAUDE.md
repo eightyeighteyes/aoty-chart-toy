@@ -341,7 +341,24 @@ Output goes to `data/mb_index/`.
     dump has. Otherwise a newer live answer would be undone by every build.
   - (b) A null year looked up more than 30 days ago, for a live retry. The rewrite resets
     `looked_up_at`, so it's monthly per item. Capped at 5,000 per build.
+  - (c) `dump_match` (AOTY-108, 2026-11-30): a null year the index now has an *untrusted* hit for
+    (an EP, a single, an edition-stripped title MusicBrainz gained after the lookup). A null with a
+    *trusted* hit was already (a), so an exact-title Album like R.AGGS "Tape 2" resolves at the
+    first build after it reaches a dump. The lane's fallback (below) ends the loop: an item comes
+    back only if the lane couldn't use the index.
+  - **Queued in priority order under the cap:** (a), then (c), then (b). The prewarm's ~11k nulls
+    (2026-11-23/24) all reach 30 days together and would otherwise crowd the targeted ones out,
+    build after build. `RechecksQueued` counts all three.
+  - Measured in prod (2026-11-30): 11,772 nulls, ~120 new a day after the prewarm. Against the
+    2026-11-21 dump, 65 had a trusted hit (AOTY-107's "The" cases) and 68 an untrusted one the
+    live search can't reach ("Rosé, Bruno Mars — APT.": the phrase misses joined credits).
 - **mb lane:**
+  - **Fallback to an untrusted index hit** (AOTY-108, user decision): when the live search confirms
+    a miss, the index's untrusted answer is stored instead of null, with `year_source:
+    "index_fallback"` (only on those items), so they can be found or undone. Untrusted only means "a
+    newer same-named release could beat it", and the live search just found nothing newer.
+    Target-year fallbacks get the usual track lookup, so `is_single` still decides. Counted in the
+    lane's EMF line as the plain field `index_fallbacks`, not a metric.
   - A re-check overwrites the item, decided per key: any message for an album that's a re-check
     counts.
   - It keeps the stored track count when `rg_mbid` is unchanged.
