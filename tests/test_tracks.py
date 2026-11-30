@@ -44,7 +44,19 @@ def test_unrelated_title_from_the_same_search_is_not_a_match(mb_fixture):
   assert build_page.pick_release("Sleep", "Holy Mountain", mb_fixture("rel_sleep_dopesmoker")) is None
 
 
+def test_life_slime_track_count_is_found_under_the_pictish_trail(mb_fixture):
+  # AOTY-107: the release search has the same "The" credit as the release group.
+  info = build_page.pick_release("Pictish Trail", "Life Slime", mb_fixture("rel_pictish_trail_life_slime"))
+  assert info == {"tracks": 10, "type": "Album"}
+
+
 # --- pick_release preference rules ---------------------------------------------------------
+
+
+def test_an_exact_credit_beats_a_the_credit():
+  releases = [rel("X", 3, "2001-01-01", artist="The Band"), rel("X", 9, "2026-01-01", artist="Band")]
+  assert build_page.pick_release("Band", "X", releases) == {"tracks": 9, "type": "Album"}
+  assert build_page.pick_release("The Band", "X", releases) == {"tracks": 3, "type": "Album"}
 
 
 def test_official_beats_an_earlier_bootleg():

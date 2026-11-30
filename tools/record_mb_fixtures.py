@@ -1,6 +1,6 @@
 """Record the MusicBrainz responses the matching tests run against (AOTY-16).
 
-  .venv/bin/python tools/record_mb_fixtures.py
+  .venv/bin/python tools/record_mb_fixtures.py [--all | <fixture name> ...]
 
 Uses the scripts' own query builders (aoty._clause, build_page._release_clause) and
 mb_search, so the fixtures contain the same false hits a real run sees ("1989 [nightcore]",
@@ -28,7 +28,12 @@ CASES = [
   ("rg_ratboys_singin", "release-group", "Ratboys", "Singin’ to an Empty Chair"),
   ("rel_gladie_i_want_that_for_you", "release", "gladie", "I Want That For You"),
   ("rel_sleep_dopesmoker", "release", "Sleep", "Dopesmoker"),
+  # AOTY-107: Last.fm's "Pictish Trail" is credited "The Pictish Trail" on MusicBrainz.
+  ("rg_pictish_trail_life_slime", "release-group", "Pictish Trail", "Life Slime"),
+  ("rel_pictish_trail_life_slime", "release", "Pictish Trail", "Life Slime"),
 ]
+# Fixture names on the command line record just those (a new case without churning the rest).
+ONLY = sys.argv[1:] if len(sys.argv) > 1 and sys.argv[1] != "--all" else None
 
 
 def trim_credit(credits):
@@ -59,6 +64,8 @@ def trim_release(rel):
 def main():
   OUT.mkdir(parents=True, exist_ok=True)
   for name, entity, artist, album in CASES:
+    if ONLY and name not in ONLY:
+      continue
     if entity == "release-group":
       query, trim = aoty._clause(artist, album), trim_release_group
     else:

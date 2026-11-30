@@ -133,6 +133,56 @@ def test_collaboration_credit_matches_either_artist_or_the_full_credit():
   assert aoty.pick_year("C", "Duets", [group]) is None
 
 
+# --- a leading "The" (AOTY-107) -------------------------------------------------------------
+
+
+def credited(title, date, artist, primary_type="Album"):
+  return rg(title, date, primary_type, artist=artist)
+
+
+def test_life_slime_is_found_under_the_pictish_trail(mb_fixture):
+  # Last.fm has "Pictish Trail"; MusicBrainz credits "The Pictish Trail". The phrase search found
+  # it and the pick threw it away, so a #2 album went undated.
+  assert aoty.pick_year("Pictish Trail", "Life Slime", mb_fixture("rg_pictish_trail_life_slime")) == "2026"
+
+
+@pytest.mark.parametrize("lastfm, credit", [("Pictish Trail", "The Pictish Trail"), ("The Church", "Church")])
+def test_a_leading_the_on_either_side_still_matches(lastfm, credit):
+  assert aoty.pick_year(lastfm, "X", [credited("X", "2026-01-01", credit)]) == "2026"
+
+
+def test_an_exact_credit_beats_a_the_credit_with_the_same_title():
+  groups = [credited("Church", "1981-01-01", "The Church"), credited("Church", "2026-01-01", "Church")]
+  assert aoty.pick_year("Church", "Church", groups) == "2026"
+  assert aoty.pick_year("The Church", "Church", groups) == "1981"
+
+
+def test_the_artist_counts_before_the_title():
+  # Another band is a worse mistake than an edition: an exact credit with the edition-stripped
+  # title beats a "The" credit with the exact one.
+  groups = [credited("X (Deluxe)", "2020-01-01", "The Band"), credited("X", "2026-01-01", "Band")]
+  assert aoty.pick_year("Band", "X (Deluxe)", groups) == "2026"
+
+
+def test_a_lone_the_never_matches_loosely():
+  assert aoty.pick_year("The", "X", [credited("X", "2026-01-01", "The The")]) is None
+  assert aoty.pick_year("The The", "X", [credited("X", "2026-01-01", "The")]) is None
+  assert aoty.pick_year("The The", "X", [credited("X", "2026-01-01", "The The")]) == "2026"
+
+
+def test_a_joined_the_credit_matches_last_fms_joined_name():
+  group = {**credited("Duets", "2026-02-02", ""), "artist-credit": [
+    {"name": "The X", "joinphrase": " & "}, {"name": "The Y", "joinphrase": ""}]}  # fmt: skip
+  assert aoty.pick_year("X & the Y", "Duets", [group]) == "2026"
+  assert aoty.pick_year("X", "Duets", [group]) == "2026"
+
+
+def test_the_rule_never_matches_other_names():
+  assert aoty.pick_year("Pictish", "X", [credited("X", "2026-01-01", "The Pictish Trail")]) is None
+  assert aoty.pick_year("Thermals", "X", [credited("X", "2026-01-01", "The Thermals")]) == "2026"
+  assert aoty.pick_year("Thermals", "X", [credited("X", "2026-01-01", "Them")]) is None
+
+
 # --- pick_release_group: what the mb Lambda stores (AOTY-19) -------------------------------
 
 

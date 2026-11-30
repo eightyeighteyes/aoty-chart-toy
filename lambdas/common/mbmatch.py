@@ -40,6 +40,33 @@ def credit_names(entity):
   return {norm(joined)} | {norm(c.get("name", "")) for c in credits}
 
 
+def _drop_the(name):
+  """A normalized name without a leading "the ", or None when nothing would be left but "the"."""
+  if name.startswith("the "):
+    rest = name[4:]
+    return rest if rest and rest != "the" else None
+  return name or None
+
+
+def artist_tier(artist, entity):
+  """How a MusicBrainz credit matches a Last.fm artist: 0 exactly, 1 but for a leading "The" (on
+  either side), None not at all.
+
+  MusicBrainz credits "The Pictish Trail" where Last.fm has "Pictish Trail" (AOTY-107), and the
+  phrase search finds it. Callers sort on this before the title, so an exact credit always beats a
+  "The" one: picking another band is a worse error than picking an edition. Aliases aren't matched:
+  search results don't carry them.
+  """
+  want = norm(artist)
+  names = credit_names(entity)
+  if want in names:
+    return 0
+  loose = _drop_the(want)
+  if loose and loose in {_drop_the(n) for n in names}:
+    return 1
+  return None
+
+
 def title_tier(album, title):
   """How a MusicBrainz title matches a Last.fm one: 0 exactly, 1 edition-stripped, None not at all.
 
@@ -60,11 +87,10 @@ def pick_release_group(artist, album, release_groups):
   """{"year", "id", "type"} of the release group matching this artist + title, or None.
 
   A search hit is not a match: the phrase "1989" also hits "1989 [nightcore]", so compare
-  the titles ourselves. An exact title beats an edition-stripped one (title_tier); then, when
-  several match (an album and a same-named single, say), prefer Album, then EP, then the
-  earliest date.
+  the titles ourselves. An exact credit beats a "The" one (artist_tier), then an exact title
+  beats an edition-stripped one (title_tier); then, when several match (an album and a
+  same-named single, say), prefer Album, then EP, then the earliest date.
   """
-  want_artist = norm(artist)
   matches = []
   for i, rg in enumerate(release_groups):
     date = rg.get("first-release-date", "")
@@ -73,10 +99,11 @@ def pick_release_group(artist, album, release_groups):
     tier = title_tier(album, rg.get("title", ""))
     if tier is None:
       continue
-    if want_artist not in credit_names(rg):
+    who = artist_tier(artist, rg)
+    if who is None:
       continue
     # i breaks exact ties in search order, so the dicts below never get compared.
-    matches.append((tier, TYPE_RANK.get(rg.get("primary-type"), 2), date, i, rg))
+    matches.append((who, tier, TYPE_RANK.get(rg.get("primary-type"), 2), date, i, rg))
   if not matches:
     return None
   *_, date, _, rg = min(matches)
@@ -92,11 +119,10 @@ def pick_year(artist, album, release_groups):
 def pick_release(artist, album, releases):
   """{"tracks", "type"} of the release matching this artist + title, or None.
 
-  Same matching rule as pick_release_group. Among matches, prefer Official, then a release
-  group typed Album > EP > other, then the earliest date, which is usually the standard
-  edition rather than a later deluxe.
+  Same matching rule as pick_release_group (artist tier, then title tier). Among matches,
+  prefer Official, then a release group typed Album > EP > other, then the earliest date,
+  which is usually the standard edition rather than a later deluxe.
   """
-  want_artist = norm(artist)
   matches = []
   for rel in releases:
     count = rel.get("track-count")
@@ -105,11 +131,13 @@ def pick_release(artist, album, releases):
     tier = title_tier(album, rel.get("title", ""))
     if tier is None:
       continue
-    if want_artist not in credit_names(rel):
+    who = artist_tier(artist, rel)
+    if who is None:
       continue
     rg_type = rel.get("release-group", {}).get("primary-type")
     matches.append(
       (
+        who,
         tier,
         STATUS_RANK.get(rel.get("status"), 1),
         TYPE_RANK.get(rg_type, 2),

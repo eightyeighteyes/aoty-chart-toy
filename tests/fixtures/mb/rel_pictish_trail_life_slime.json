@@ -1,0 +1,23 @@
+{
+ "recorded": "2026-11-30",
+ "entity": "release",
+ "query": "(artist:\"Pictish Trail\" AND release:\"Life Slime\")",
+ "limit": 100,
+ "results": [
+  {
+   "title": "Life Slime",
+   "status": "Official",
+   "date": "2026-04-10",
+   "track-count": 10,
+   "release-group": {
+    "primary-type": "Album"
+   },
+   "artist-credit": [
+    {
+     "name": "The Pictish Trail",
+     "joinphrase": ""
+    }
+   ]
+  }
+ ]
+}

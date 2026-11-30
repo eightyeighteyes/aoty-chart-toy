@@ -11,6 +11,7 @@ import pytest
 import build
 import dump
 from common import releaseindex as ri
+from common.albumkey import norm
 
 NOW = 1_795_000_000
 DAY = 86400
@@ -261,6 +262,18 @@ def test_build_queues_rechecks_to_mb_cold(env):
   assert {m["album"] for _, m in deps.sqs.sent} == {"Fixed Date", "Late Add", "Gone"}
   assert all(q == "cold" and m["recheck"] is True for q, m in deps.sqs.sent)
   assert deps.sqs.sent[0][1]["artist_key"] == "artist" and deps.sqs.sent[0][1]["mbid"] == ""
+
+
+def test_a_null_the_index_now_answers_with_a_the_credit_is_requeued(env):
+  # AOTY-107: Life Slime was stored as a miss because the dump credits "The Pictish Trail". With
+  # the "The" rule its trusted hit differs from the stored null, so the build sends it to the lane.
+  record = ri.record({"id": "d0e6faf1", "title": "Life Slime", "first-release-date": "2026-04-10",
+                      "primary-type": "Album", "artist-credit": [{"name": "The Pictish Trail"}]})  # fmt: skip
+  shards = {ri.shard_of(norm("Life Slime")): {norm("Life Slime"): [record]}}
+  deps = env(items=[item("Life Slime", None, None, artist="Pictish Trail")])
+  out = build.recheck(deps, lambda shard: shards.get(shard, {}), NOW)
+  assert out["rechecks_changed"] == 1
+  assert [m["album"] for _, m in deps.sqs.sent] == ["Life Slime"]
 
 
 def test_rechecks_are_capped(env, monkeypatch):

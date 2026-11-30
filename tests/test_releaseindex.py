@@ -105,6 +105,19 @@ def test_all_years_decide_the_self_titled_album():
   assert (hit.year, hit.trusted) == ("1994", True)
 
 
+def test_a_the_credit_is_found_and_trusted():
+  # AOTY-107: the dump credits "The Pictish Trail"; Last.fm says "Pictish Trail".
+  load = loader(rg("Life Slime", "2026-04-10", artist="The Pictish Trail", id_="d0e6faf1"))
+  hit = ri.lookup("Pictish Trail", "Life Slime", load)
+  assert (hit.year, hit.id, hit.trusted) == ("2026", "d0e6faf1", True)
+
+
+def test_the_exact_credit_wins_when_both_bands_are_indexed():
+  load = loader(rg("Church", "1981-01-01", artist="The Church"), rg("Church", "2026-01-01", artist="Church"))
+  assert ri.lookup("Church", "Church", load).year == "2026"
+  assert ri.lookup("The Church", "Church", load).year == "1981"
+
+
 def test_a_different_artist_is_no_match():
   assert ri.lookup("Someone Else", "Old", loader(rg("Old", "1994"))) is None
 
