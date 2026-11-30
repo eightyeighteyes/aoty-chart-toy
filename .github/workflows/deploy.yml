@@ -110,6 +110,29 @@ jobs:
             echo "API_ENDPOINT=$(jq -r .api_endpoint "$RUNNER_TEMP/stack.json")"
           } >> "$GITHUB_ENV"
 
+      # The user page shell (web/src, AOTY-21), built per env: its asset URLs are absolute and include
+      # the base. Its assets go up before the Lambda code: the chart builder's og.html names the
+      # default preview image (AOTY-90), and one written before the image exists would be a 404 that
+      # Discord caches. Hashed names, so nothing old is replaced. index.html goes up last, below.
+      # Never for sandbox, which kamp.fm doesn't serve (and whose role has no CloudFront access);
+      # preview it with tools/serve_shell.py instead.
+      - name: shell assets
+        if: env.AOTY_ENV != 'sandbox'
+        run: |
+          set -euo pipefail
+          # Analytics (AOTY-38) is prod's alone: kamp.fm's GA4 property, whose measurement id is
+          # public (kamp.fm's own page carries it). Staging builds with none and sends nothing.
+          # Share links (AOTY-84) use kamp-site's aoty.kamp.fm, which redirects into prod alone.
+          ga_id=""
+          short_host=""
+          if [ "$AOTY_ENV" = "prod" ]; then ga_id="G-QNJVBYWDYN"; short_host="aoty.kamp.fm"; fi
+          python scripts/build_shell.py --base "$BASE_PATH" --out dist/web --ga-id "$ga_id" --short-host "$short_host"
+          # Content-hashed assets, cached for a year. Never --delete: an open tab, or an index.html
+          # still cached at the edge for a few seconds, asks for the previous build's names. data/
+          # belongs to the chart builder and is never touched here.
+          aws s3 cp dist/web/assets/ "s3://$SITE_BUCKET/${S3_PREFIX}assets/" --recursive --only-show-errors \
+            --cache-control "public, max-age=31536000, immutable"
+
       - name: lambda code
         env:
           ACTOR: ${{ github.triggering_actor }}
@@ -151,29 +174,15 @@ jobs:
           aws s3 cp dist/index.zip "s3://$bucket/$key" --only-show-errors
           echo "dist/index.zip -> s3://$bucket/$key"
 
-      # The user page shell (web/src, AOTY-21). Never for sandbox, which kamp.fm doesn't serve
-      # (and whose role has no CloudFront access); preview it with tools/serve_shell.py instead.
+      # The shell's index.html (its assets went up before the Lambda code, above), last, so it never
+      # points at assets that aren't uploaded yet.
       - name: static shell
         id: shell
         if: env.AOTY_ENV != 'sandbox'
         run: |
           set -euo pipefail
-          # The shell (AOTY-21) is built per env: its asset URLs are absolute and include the base.
-          # Analytics (AOTY-38) is prod's alone: kamp.fm's GA4 property, whose measurement id is
-          # public (kamp.fm's own page carries it). Staging builds with none and sends nothing.
-          # Share links (AOTY-84) use kamp-site's aoty.kamp.fm, which redirects into prod alone.
-          ga_id=""
-          short_host=""
-          if [ "$AOTY_ENV" = "prod" ]; then ga_id="G-QNJVBYWDYN"; short_host="aoty.kamp.fm"; fi
-          python scripts/build_shell.py --base "$BASE_PATH" --out dist/web --ga-id "$ga_id" --short-host "$short_host"
-          dest="s3://$SITE_BUCKET/$S3_PREFIX"
-          # 1. Content-hashed assets, cached for a year. Never --delete: an open tab, or an
-          #    index.html still cached at the edge for a few seconds, asks for the previous build's
-          #    names. data/ belongs to the chart builder and is never touched here.
-          aws s3 cp dist/web/assets/ "${dest}assets/" --recursive --only-show-errors \
-            --cache-control "public, max-age=31536000, immutable"
-          # 2. index.html last, so it never points at assets that aren't uploaded yet.
-          aws s3 cp dist/web/index.html "${dest}index.html" --cache-control "no-cache" --only-show-errors
+          aws s3 cp dist/web/index.html "s3://$SITE_BUCKET/${S3_PREFIX}index.html" --cache-control "no-cache" \
+            --only-show-errors
           id=$(aws cloudfront create-invalidation --distribution-id EU1A3HSUCEQS9 \
             --paths "${BASE_PATH}*" --query Invalidation.Id --output text)
           aws cloudfront wait invalidation-completed --distribution-id EU1A3HSUCEQS9 --id "$id"

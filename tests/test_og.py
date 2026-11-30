@@ -94,16 +94,38 @@ def test_before_anything_ranks_it_says_what_the_chart_is_never_a_progress_word(o
   for page in (og.user_page(user_chart(ranked=False), ORIGIN, BASE),
                og.group_page(group_chart(ranked=False), ORIGIN, BASE)):  # fmt: skip
     t = tags(page)
-    assert "og:image" not in t.meta and "#1" not in t.meta["og:description"]
+    assert "/assets/og-default." in t.meta["og:image"] and "#1" not in t.meta["og:description"]  # AOTY-90
     assert not re.search(r"still|pressing…|checking|loading|wait", t.meta["og:description"])
   assert tags(og.user_page(user_chart(ranked=False), ORIGIN, BASE)).meta["og:description"] == (
     "the 2026 albums Alice actually lived with, pressed into a chart. a kamp toy."
   )
 
 
-def test_no_image_without_an_https_cover(og):
-  for art in ("", None, "http://example.com/a.jpg", "javascript:alert(1)"):
-    assert "og:image" not in tags(og.user_page(user_chart(art=art), ORIGIN, BASE)).meta
+def test_without_an_https_cover_or_a_card_the_default_image_shows(og):
+  # AOTY-90: a cover-less #1 the card Lambda didn't draw ("glyphs", a failure), and nothing ranked.
+  from common.config import OG_DEFAULT
+
+  default = f"{ORIGIN}{BASE}assets/{OG_DEFAULT}"
+  for chart in [user_chart(art=a) for a in ("", None, "http://example.com/a.jpg", "javascript:alert(1)")] + [
+    user_chart(ranked=False)
+  ]:
+    t = tags(og.user_page(chart, ORIGIN, BASE))
+    assert t.meta["og:image"] == default and t.meta["twitter:card"] == "summary_large_image"
+    assert (t.meta["og:image:width"], t.meta["og:image:height"]) == ("1200", "630")
+    assert t.meta["og:image:alt"] == "albums of the year: your 2026, pressed to wax · a kamp toy"
+  g = tags(og.group_page(group_chart(ranked=False), ORIGIN, "/toys/aoty-staging/"))
+  assert g.meta["og:image"] == f"{ORIGIN}/toys/aoty-staging/assets/{OG_DEFAULT}"
+
+
+def test_a_cover_and_a_card_both_beat_the_default(og):
+  assert tags(og.user_page(user_chart(), ORIGIN, BASE)).meta["og:image"] == COVER  # "glyphs" with a cover
+  assert tags(og.user_page(user_chart(art=""), ORIGIN, BASE, card=CARD)).meta["og:image"] == CARD
+
+
+def test_no_default_image_off_kamp_fm(og):
+  # Sandbox's PUBLIC_ORIGIN is its API endpoint, which doesn't serve <base>assets/.
+  t = tags(og.user_page(user_chart(art=""), "https://abc123.execute-api.us-east-1.amazonaws.com", BASE))
+  assert "og:image" not in t.meta and t.meta["twitter:card"] == "summary"
 
 
 def test_everything_is_escaped(og):
