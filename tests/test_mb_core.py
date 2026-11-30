@@ -3,6 +3,7 @@
 import pytest
 
 import mb_core as core
+from common.mbmatch import is_single
 from common.releaseindex import Hit
 
 NOW = 1_795_000_000
@@ -219,6 +220,60 @@ def test_an_untrusted_index_hit_goes_to_the_live_search():
   )
   assert out.items[("artist", "x")]["year"] == 2026 and out.items[("artist", "x")]["rg_mbid"] == "rg-album"
   assert (out.stats["index_hits"], out.stats["index_untrusted"]) == (0, 1)
+
+
+def test_a_live_miss_falls_back_to_the_untrusted_index_hit():
+  # AOTY-108: the phrase search can't find "APT." under "Rosé, Bruno Mars"; the index can. A
+  # confirmed live miss means nothing newer turned up, so the index's answer is stored.
+  mb = FakeMB(("release-group", has("APT"), []))
+  out = resolve([msg("Rosé, Bruno Mars", "APT.")], mb,
+                year_from_index=lambda a: hit("2024", trusted=False, id_="rg-apt", type_="Single"))  # fmt: skip
+  item = next(iter(out.items.values()))
+  assert (item["year"], item["rg_mbid"], item["primary_type"]) == (2024, "rg-apt", "Single")
+  assert item["year_source"] == "index_fallback"
+  assert "tracks" not in item  # not the target year
+  assert (out.stats["index_fallbacks"], out.stats["missed"]) == (1, 0)
+
+
+def test_a_live_match_beats_the_untrusted_hit_and_isnt_a_fallback():
+  mb = FakeMB(
+    ("release-group", has("X"), [rg("X", "2026-03-01", id_="rg-live")]), ("release", has("X"), [rel("X", 9)])
+  )
+  out = resolve(
+    [msg("Artist", "X")], mb, year_from_index=lambda a: hit("2025", trusted=False, type_="Single")
+  )
+  item = out.items[("artist", "x")]
+  assert item["rg_mbid"] == "rg-live" and "year_source" not in item
+  assert out.stats["index_fallbacks"] == 0
+
+
+def test_a_failed_live_search_stays_failed_with_no_fallback():
+  mb = FakeMB(("release-group", has("X"), None))
+  out = resolve([msg("Artist", "X")], mb, year_from_index=lambda a: hit("2025", trusted=False, type_="EP"))
+  assert out.failed == {("artist", "x")} and not out.items
+  assert out.stats["index_fallbacks"] == 0
+
+
+def test_a_target_year_fallback_gets_tracks_and_the_singles_rule_decides():
+  # Typed Single in the index: it still gets a track lookup, and is_single keeps it off the chart.
+  mb = FakeMB(("release-group", has("X"), []), ("release", has("X"), [rel("X", 2, type_="Single")]))
+  out = resolve(
+    [msg("Artist", "X")], mb, year_from_index=lambda a: hit("2026", trusted=False, type_="Single")
+  )
+  item = out.items[("artist", "x")]
+  assert (item["year"], item["tracks"], item["tracks_type"], item["year_source"]) == (
+    2026,
+    2,
+    "Single",
+    "index_fallback",
+  )
+  assert is_single({"tracks": item["tracks"], "type": item["tracks_type"]})
+
+
+def test_trusted_hits_carry_no_year_source():
+  mb = FakeMB(("release", has("X"), [rel("X", 11)]))
+  item = resolve([msg("Artist", "X")], mb, year_from_index=lambda a: hit("2026")).items[("artist", "x")]
+  assert "year_source" not in item
 
 
 def test_index_misses_and_errors_go_live_and_are_counted():

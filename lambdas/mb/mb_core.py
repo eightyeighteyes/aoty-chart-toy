@@ -13,8 +13,11 @@ confirmed miss is resolved, with year None, exactly like M0's null cache entries
 
 Lookups follow M0 (aoty.lookup_years, build_page.lookup_releases), so the M0 cold-run set
 gets the same answers:
-  0. The release index, when there is one. Only a trusted hit is used: an untrusted one, a
-     miss or an error goes on to the live search, because the dump lags (releaseindex).
+  0. The release index, when there is one. A trusted hit is used: an untrusted one, a
+     miss or an error goes on to the live search, because the dump lags (releaseindex). If
+     the live search then confirms a miss, an untrusted hit is used after all, and the item
+     gets year_source "index_fallback" (AOTY-108): nothing newer turned up, and the phrase
+     search misses some joined credits and editions the index matches.
   1. Year: one release-group search per MB_BATCH_SIZE albums, then one search per miss.
   2. Track count, only for albums of the target year (as M0): one release search per
      MB_TRACK_BATCH_SIZE albums, one per miss, then Last.fm's tracklist. A re-check
@@ -59,10 +62,10 @@ def resolve(albums, *, search, lastfm_tracks, target_year, now, year_from_index=
   albums = list(unique.values())
   previous = previous or {}
   stats = {"albums": len(albums), "index_hits": 0, "index_untrusted": 0, "index_misses": 0,
-           "index_errors": 0, "year_wasted": 0, "tracks_reused": 0}  # fmt: skip
+           "index_errors": 0, "index_fallbacks": 0, "year_wasted": 0, "tracks_reused": 0}  # fmt: skip
   years, failed = {}, set()
 
-  todo = []
+  todo, untrusted = [], {}
   for a in albums:
     hit = None
     if year_from_index:
@@ -76,7 +79,17 @@ def resolve(albums, *, search, lastfm_tracks, target_year, now, year_from_index=
       years[key_of(a)] = hit.as_match()
     else:
       todo.append(a)
+      if hit:
+        untrusted[key_of(a)] = hit
   _lookup_years(todo, search, years, failed)
+  # A live search that confirms a miss can't beat the index's untrusted hit: nothing newer turned
+  # up, and the phrase query misses some credits and titles the index matches (AOTY-108).
+  fallbacks = set()
+  for k, hit in untrusted.items():
+    if years.get(k) == {}:
+      years[k] = hit.as_match()
+      fallbacks.add(k)
+  stats["index_fallbacks"] = len(fallbacks)
 
   tracks = {}
   want_tracks = [a for a in albums if (years.get(key_of(a)) or {}).get("year") == str(target_year)]
@@ -96,6 +109,8 @@ def resolve(albums, *, search, lastfm_tracks, target_year, now, year_from_index=
     if k in failed or k not in years:
       continue
     result.items[k] = build_item(a, years[k], tracks.get(k), now)
+    if k in fallbacks:
+      result.items[k]["year_source"] = "index_fallback"  # findable, should one prove wrong
   stats.update(
     resolved=len(result.items),
     missed=sum(1 for i in result.items.values() if i["year"] is None),

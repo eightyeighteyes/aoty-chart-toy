@@ -174,8 +174,8 @@ def run(deps, context):
   deadline = started + remaining - DEADLINE_MARGIN_S
   totals = {"messages": 0, "already_resolved": 0, "resolved": 0, "missed": 0, "failed": 0,
             "year_wasted": 0, "invalid": 0, "batches": 0, "rechecks": 0, "index_hits": 0,
-            "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "tracks_reused": 0,
-            "written": 0, "chart_pokes": 0}  # fmt: skip
+            "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "index_fallbacks": 0,
+            "tracks_reused": 0, "written": 0, "chart_pokes": 0}  # fmt: skip
   queues = [("hot", deps.env["MB_HOT_URL"]), ("cold", deps.env["MB_COLD_URL"])]
   out_of_time = False
   year_from_index, index_age = _open_index(deps, totals)
@@ -379,7 +379,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
   if deps.mono() + MIN_BATCH_S > deadline:
     _release(deps, [h for k in result.failed for h in handles[k]])
   for name in ("resolved", "missed", "failed", "year_wasted", "index_hits", "index_untrusted", "index_misses",
-               "index_errors", "tracks_reused"):  # fmt: skip
+               "index_errors", "index_fallbacks", "tracks_reused"):  # fmt: skip
     totals[name] += result.stats.get(name, 0)
 
 
@@ -483,6 +483,8 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     "out_of_time": out_of_time,
     "work_left": work_left,
     "chart_pokes": totals["chart_pokes"],
+    # Untrusted index answers stored after a live miss (AOTY-108): a plain field, not a metric.
+    "index_fallbacks": totals["index_fallbacks"],
     "slept_s": round(mb["slept_s"], 1),
     "server_s": round(mb["server_s"], 1),
   }
