@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.13.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.12.0...v1.13.0) (2026-11-30)
+
+
+### Features
+
+* **previews:** a default link preview image for the intro and cover-less charts ([6fb12e3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/6fb12e30902445122db2999b7f8a9a685f1ac9f4))
+* **previews:** a default link preview image for the intro and cover-less charts ([d02152a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/d02152ac9b7d4df0fde5df860f8b1520456b9523))
+* **web:** a "make your own chart" form under charts for visitors without one ([4eb84da](https://github.com/eightyeighteyes/aoty-chart-toy/commit/4eb84dade2f23ae67408e4cc3359610619a54a1a))
+* **web:** a "make your own chart" form under charts for visitors without one ([cf8dd90](https://github.com/eightyeighteyes/aoty-chart-toy/commit/cf8dd90ccf999c032ae2bd3ebe9513a49ab377a1))
+* **web:** plainer front-page copy and a redrawn default preview (AOTY-113) ([977cb2d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/977cb2d6e5fb2dcc7c08d61454d3226e62e4b3a0))
+* **web:** plainer front-page copy and a redrawn default preview (AOTY-113) ([790bffc](https://github.com/eightyeighteyes/aoty-chart-toy/commit/790bffc44518272d642a2c475ce237f5848c7bc7))
+* **web:** the eyebrow on chart pages links to the intro ([1c4d75d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/1c4d75d3a3a3162b95bf0dc4df305e14ddae3b52))
+* **web:** the eyebrow on chart pages links to the intro ([ebd04e1](https://github.com/eightyeighteyes/aoty-chart-toy/commit/ebd04e1625eaba85efcf9f4cfbd7c0493b52fbf2))
+
+
+### Bug Fixes
+
+* **index:** re-check a null when a new dump has any match for it ([7745ccd](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7745ccd6765f94b10fdaf0a6b7c9ee453ecea98b))
+* **mb:** match an artist credited with or without a leading "The" ([ddd80d4](https://github.com/eightyeighteyes/aoty-chart-toy/commit/ddd80d4ee2979a31d4e2f8790c72c74a01e4b817))
+* **mb:** match an artist credited with or without a leading "The" ([fe23834](https://github.com/eightyeighteyes/aoty-chart-toy/commit/fe238341be6b34e32c0b3d03e4a74572d0e86c2f))
+* **mb:** retry nulls when a dump gains a match, and fall back to the index on a live miss ([624c64f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/624c64f0fe24f3b831a82c53fbb12364ccd83a62))
+* **mb:** store the index's untrusted answer when the live search misses ([85b102b](https://github.com/eightyeighteyes/aoty-chart-toy/commit/85b102b20834e97aee0c7927b22c185b42c09be6))
+* **web:** the default preview's subtitle breaks into two lines, no comma (AOTY-113) ([af43eda](https://github.com/eightyeighteyes/aoty-chart-toy/commit/af43edaf50aedac9acc097ab7f9627b4f7844eab))
+* **web:** the intro's "in records" always gets its own line (AOTY-113) ([2a3ce28](https://github.com/eightyeighteyes/aoty-chart-toy/commit/2a3ce28ad47d036efaa2c4564c5a7a0fae1ee0c9))
+* **web:** the intro's "in records" always gets its own line (AOTY-113) ([28dcb92](https://github.com/eightyeighteyes/aoty-chart-toy/commit/28dcb923b2a6f0dda816d33f8b30d966ffe15bec))
+* **web:** the shell's description is two sentences, no comma (AOTY-113) ([faed9bf](https://github.com/eightyeighteyes/aoty-chart-toy/commit/faed9bf9803631a5b557e308d03bff90c47313c1))
+* **web:** the shell's description is two sentences, no comma (AOTY-113) ([890549b](https://github.com/eightyeighteyes/aoty-chart-toy/commit/890549be09e06b86522326a159fbdd293ed466c1))
+
 ## [1.12.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.11.0...v1.12.0) (2026-11-29)
 
 
