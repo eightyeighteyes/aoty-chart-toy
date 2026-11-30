@@ -2,7 +2,7 @@
 // @napi-rs/canvas with stand-in S3 and fetch. Needs `npm ci --prefix lambdas/card` first.
 // Run with: node --test web/test/*.test.mjs
 import assert from "node:assert/strict";
-import {existsSync} from "node:fs";
+import {existsSync, readFileSync} from "node:fs";
 import test from "node:test";
 
 const CANVAS = existsSync(new URL("../../lambdas/card/node_modules/@napi-rs/canvas", import.meta.url));
@@ -70,6 +70,16 @@ test("render refuses a bad key, an empty chart and uncovered text without drawin
                    {ok: false, reason: "empty"});
   const cjk = userChart({display_name: "アリス"});
   assert.deepEqual(await card.render({chart: cjk, key: "toys/aoty/data/users/alice/og.png"}, deps), {ok: false, reason: "glyphs"});
+});
+
+// CD's smoke test (deploy.yml, AOTY-105) invokes each deploy's card function with this chart. It must
+// answer "empty" without drawing or writing: the name is valid, so a regression would write its og.png.
+test("CD's smoke chart answers empty and writes nothing", async () => {
+  const smoke = JSON.parse(readFileSync(new URL("fixtures/card_smoke.json", import.meta.url), "utf8"));
+  const deps = {env: ENV, canvas: {}, fetch: () => { throw new Error("no fetch"); }, put: () => { throw new Error("no put"); }};
+  const key = `${ENV.SITE_PREFIX}data/users/${smoke.username}/og.png`;
+  assert.ok(card.validKey(key, ENV.SITE_PREFIX));  // past the key check, so "empty" is the chart's answer
+  assert.deepEqual(await card.render({chart: smoke, key}, deps), {ok: false, reason: "empty"});
 });
 
 test("a real render: a 1200x630 PNG (AOTY-95), the cover drawn, or its tile when the cover fails", {skip: !CANVAS && "npm ci --prefix lambdas/card"}, async () => {

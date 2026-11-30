@@ -207,6 +207,7 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["sqs:*"]
     resources = ["arn:aws:sqs:${local.region}:${local.account}:kamp-aoty-${each.key}-*"]
   }
+  # Includes lambda:InvokeFunction: CD's smoke test invokes this env's card function (AOTY-105).
   statement {
     sid       = "Functions"
     actions   = ["lambda:*"]
