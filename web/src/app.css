@@ -574,6 +574,10 @@ html.has-aurora .account, html.has-aurora .more h2 {
   font-size: clamp(40px, 7.5vw, 84px); line-height: .95; letter-spacing: calc(-.03em + var(--display-track));
   margin: 12px 0 0; overflow-wrap: anywhere;
 }
+/* "your 2026 / in records" (AOTY-113): the gradient half always gets its own line. Short enough to sit
+   beside "your 2026" on a wide screen, it would otherwise break mid-phrase. fit-content keeps the
+   gradient's span to the words, so it still ends in gold. */
+.intro-title .year { display: block; width: fit-content; }
 .intro-sub { color: var(--muted); font-size: 17px; line-height: 1.55; max-width: 56ch; margin: 20px 0 0; }
 .intro-form { margin-top: 36px; }
 .privacy { font: 13px "DM Sans", system-ui, sans-serif; color: var(--muted); margin: 24px 0 0; }
