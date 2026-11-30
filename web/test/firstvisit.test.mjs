@@ -84,7 +84,7 @@ test("a first visit whose chart stopped rebuilding, or that ran out of time, is 
   assert.equal(firstVisitEnd(dating(10, 40), true), "stalled");
   assert.equal(endMessage("stalled", 2026)[0], "still checking release years");
   assert.equal(endMessage("stalled", 2026)[1],
-               "this one's taking longer than usual. it keeps pressing, and this page will catch up on its own.");
+               "this one's taking longer than usual. it's still going, and this page will catch up on its own.");
 });
 
 test("no waiting copy tells people to leave (AOTY-79)", () => {
@@ -130,7 +130,7 @@ test("the request line's words", () => {
   const lines = queueLines(1234, "https://kamp.fm/toys/aoty/user/AliCe", 0);
   assert.equal(lines.caller, "you're caller #1,234. the dj is spinning other people's years first.");
   assert.equal(lines.link, "this page is yours: kamp.fm/toys/aoty/user/AliCe. "
-      + "stay put: it starts pressing the moment you're up.");
+      + "stay put: it starts the moment you're up.");
   // app.js splits the line on the shown address to make it its own element: it appears once.
   assert.equal(lines.link.split("kamp.fm/toys/aoty/user/AliCe").length, 2);
   assert.equal(lines.wait, "");
@@ -162,9 +162,9 @@ test("progress reports a forward-only percent while reading", () => {
 
 test("capacity refusals have their own words, and anything else is null", () => {
   assert.equal(refusal(503, {error: "paused"})[0], "we're at capacity right now");
-  assert.equal(refusal(503, {error: "busy"})[0], "lots of charts are pressing right now");
+  assert.equal(refusal(503, {error: "busy"})[0], "lots of charts are being made right now");
   assert.equal(refusal(429, {error: "too_many_new"})[0], "that's a lot of new names from here");
-  assert.equal(refusal(429, {message: "Too Many Requests"})[0], "lots of people are pressing charts right now");
+  assert.equal(refusal(429, {message: "Too Many Requests"})[0], "lots of people are making charts right now");
   assert.equal(refusal(503, {error: "lastfm_unavailable"})[0], "last.fm isn't answering right now");  // AOTY-81
   assert.equal(refusal(503, {error: "unavailable"}), null);
   assert.equal(refusal(500, null), null);

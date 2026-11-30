@@ -144,7 +144,7 @@
     return {
       caller: `you're caller #${num(position)}. the dj is spinning other people's years first.`,
       link: `this page is yours: ${String(url).replace(/^https?:\/\//, "")}. `
-          + "stay put: it starts pressing the moment you're up.",
+          + "stay put: it starts the moment you're up.",
       wait: waitText(waitSeconds),
     };
   }
@@ -161,10 +161,10 @@
   function refusal(status, body) {
     const error = body && body.error;
     if (status === 503 && error === "paused") {
-      return ["we're at capacity right now", "come back soon. charts already pressed still work."];
+      return ["we're at capacity right now", "come back soon. charts already made still work."];
     }
     if (status === 503 && error === "busy") {
-      return ["lots of charts are pressing right now", "try again in a few minutes."];
+      return ["lots of charts are being made right now", "try again in a few minutes."];
     }
     // A new user is checked with Last.fm first (AOTY-81): it timed out or failed.
     if (status === 503 && error === "lastfm_unavailable") {
@@ -174,7 +174,7 @@
       return ["that's a lot of new names from here", "try again in an hour."];
     }
     if (status === 429) {
-      return ["lots of people are pressing charts right now", "try again in a minute."];
+      return ["lots of people are making charts right now", "try again in a minute."];
     }
     return null;
   }
@@ -209,7 +209,7 @@
               + "play a few of this year's records and your chart fills in on your next visit."];
     }
     return ["still checking release years",
-            "this one's taking longer than usual. it keeps pressing, and this page will catch up on its own."];
+            "this one's taking longer than usual. it's still going, and this page will catch up on its own."];
   }
 
   // The cover wall's sources (AOTY-66): for each wall entry with art, the URLs to try in order (its

@@ -125,7 +125,7 @@ def test_placeholders_name_year_title_and_icon_are_filled(tmp_path):
   published = bs.build(BASE, out=tmp_path / "web")
   html = (tmp_path / "web" / "index.html").read_text()
   assert f"<title>{bs.NAME} · a kamp toy</title>" in html
-  assert f"your {bs.TARGET_YEAR}, " in html
+  assert f"your {bs.TARGET_YEAR} <span" in html
   assert f'<meta name="aoty-name" content="{bs.NAME}">' in html
   assert f'<link rel="icon" type="image/svg+xml" href="{BASE}{published["favicon.svg"]}">' in html
   # intro.js and firstvisit.js load before app.js, which reads their globals.
@@ -260,7 +260,7 @@ def test_the_shell_has_generic_link_preview_tags(tmp_path):
   html = (tmp_path / "web" / "index.html").read_text()
   assert f'<meta property="og:title" content="{bs.TITLE}">' in html
   assert '<meta property="og:site_name" content="a kamp toy">' in html
-  assert f"the {bs.TARGET_YEAR} albums you actually lived with" in html
+  assert f"the {bs.TARGET_YEAR} albums you adored" in html
   # AOTY-90: the default image, by an absolute URL (crawlers need one), large.
   from common.config import OG_DEFAULT
 

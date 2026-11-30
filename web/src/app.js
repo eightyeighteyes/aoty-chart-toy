@@ -293,7 +293,7 @@
   // A message panel, optionally with the username box. The footer's profile line goes: the
   // panel may be saying this Last.fm user doesn't exist.
   function state(title, text, withLookup) {
-    // The page's background stays (AOTY-96): a group's "pressing" panel is redrawn on every poll,
+    // The page's background stays (AOTY-96): a group's "making" panel is redrawn on every poll,
     // and a stalled first visit is still the page. Pages that don't exist clear it themselves.
     clearTheme();
     $("controls").hidden = true;
@@ -561,7 +561,7 @@
   function showFirstVisit(name) {
     clearTheme();
     $("controls").hidden = true;
-    $("sub").textContent = `pressing ${name}'s first chart. it takes a few minutes: we read the year's `
+    $("sub").textContent = `making ${name}'s first chart. it takes a few minutes: we read the year's `
         + "scrobbles, then check every album's release year with musicbrainz.";
     const box = document.createElement("section");
     box.className = "firstvisit";
@@ -758,7 +758,7 @@
   // WebGL), another fades the old one out and mounts the new, null fades it out. backdropGen is
   // bumped by every change, so an engine file that arrives after the page wanted something else
   // never mounts. Each page decides: the intro and pages that don't exist set null; state() leaves
-  // it alone (a group's "pressing" panel is redrawn on every poll).
+  // it alone (a group's "making" panel is redrawn on every poll).
   //
   // The canvas sits at z-index -1, under body's in-flow content but over the root's background,
   // and html.has-aurora makes body's own background transparent so it shows. That class stays until
@@ -1295,7 +1295,7 @@
         state("we couldn't load this chart", "try again in a minute.", false);
       } else {
         groupHeading(groupInfo.name, YEAR);
-        state("pressing this group's chart…", "it takes a few minutes for new members: we read each one's "
+        state("making this group's chart…", "it takes a few minutes for new members: we read each one's "
             + "year of scrobbles, then check every album's release year.", false);
         themeForPage({kind: "group", id: groupId}, null);  // the owner can pick before the first chart
         if (!watch) startWatch(false);
@@ -1541,7 +1541,7 @@
 
   // "ready to see your chart?" under a painted chart (AOTY-110), for a visitor with no chart of
   // their own: intro.makePromptShown has the rule. Worked out from the page as it is now, never
-  // cached: a group's "pressing" panel has a share target but no chart (current is null).
+  // cached: a group's "making" panel has a share target but no chart (current is null).
   let makeTouched = false;  // the visitor typed in the form: never prefill over it
   function renderMakePrompt() {
     const group = !!shareTarget && shareTarget.kind === "group";

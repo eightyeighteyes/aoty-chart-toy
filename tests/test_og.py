@@ -95,9 +95,14 @@ def test_before_anything_ranks_it_says_what_the_chart_is_never_a_progress_word(o
                og.group_page(group_chart(ranked=False), ORIGIN, BASE)):  # fmt: skip
     t = tags(page)
     assert "/assets/og-default." in t.meta["og:image"] and "#1" not in t.meta["og:description"]  # AOTY-90
-    assert not re.search(r"still|pressing…|checking|loading|wait", t.meta["og:description"])
+    assert not re.search(r"still|pressing|making|checking|loading|wait", t.meta["og:description"])
   assert tags(og.user_page(user_chart(ranked=False), ORIGIN, BASE)).meta["og:description"] == (
-    "the 2026 albums Alice actually lived with, pressed into a chart. a kamp toy."
+    "the 2026 albums Alice adored. a kamp toy."
+  )
+  assert (
+    tags(og.group_page(group_chart(ranked=False), ORIGIN, BASE))
+    .meta["og:description"]
+    .endswith("played together. a kamp toy.")
   )
 
 
@@ -112,7 +117,7 @@ def test_without_an_https_cover_or_a_card_the_default_image_shows(og):
     t = tags(og.user_page(chart, ORIGIN, BASE))
     assert t.meta["og:image"] == default and t.meta["twitter:card"] == "summary_large_image"
     assert (t.meta["og:image:width"], t.meta["og:image:height"]) == ("1200", "630")
-    assert t.meta["og:image:alt"] == "albums of the year: your 2026, pressed to wax · a kamp toy"
+    assert t.meta["og:image:alt"] == "albums of the year: your year in records · a kamp toy"
   g = tags(og.group_page(group_chart(ranked=False), ORIGIN, "/toys/aoty-staging/"))
   assert g.meta["og:image"] == f"{ORIGIN}/toys/aoty-staging/assets/{OG_DEFAULT}"
 

@@ -484,6 +484,10 @@ not daily totals from paging scrobbles (the story text was revised to match).
     (7.1), and its brand-guidelines page is a 404, so the credit is text. Open questions on
     artwork, commercial use and publicity are AOTY-44; album links to Last.fm are AOTY-43.
 - Voice: lowercase, short, warm; explain waits plainly; never snarky about taste; no hype.
+  - **No "gen AI" flourishes** (user, AOTY-113, 2026-11-30). "your 2026, pressed to wax", "the albums
+    you actually lived with, pressed into a chart" and "charts are pressing right now" were cut. The
+    headline is "your 2026 in records". Waits say "making" or "being made". "press my chart" and its
+    "pressing…" button state are the one vinyl nod left.
 - **The chart pages' eyebrow links to the intro** (AOTY-109): a static `#home-link` inside
   `#eyebrow`, same tab, underlined only on hover. `heading()` sets the link's text, never the
   eyebrow's, so a repaint can't drop it. The intro's own eyebrow stays plain. Counted as `home_click`.
@@ -516,7 +520,7 @@ not daily totals from paging scrobbles (the story text was revised to match).
 - Ends: every album checked and none from the year ("none"); the chart stopped rebuilding with
   albums unchecked, or 10 minutes passed ("stalled").
 - **Never send people away to come back** (user, 2026-11-25: "they'll never come back"; AOTY-79).
-  The queue line says "stay put: it starts pressing the moment you're up." "stalled" isn't a real
+  The queue line says "stay put: it starts the moment you're up." "stalled" isn't a real
   end: its panel says "this page will catch up on its own", and the page keeps polling every 30 s
   for 30 minutes (`STALLED_WATCH_MS`), painting a chart that ranks something over it, or turning to
   "none". Capacity refusals still say "come back soon": they're refusals, not waits.
@@ -759,7 +763,7 @@ Notes:
     any form's successful submit), nor a group with one of them as a member. Most people press
     their chart signed out, so without it they'd be asked to make the chart they're looking at.
 - `painted` is worked out at render time (`shareTarget && current !== null`): a group's
-  "pressing" panel has a share target but no chart.
+  "making" panel has a share target but no chart.
 - Analytics: `intro_submit` gains `at` (`intro`, `chart`, `state`).
 - Preview: signed in as alice (has a chart), any unknown name (no chart, prefilled), `syncing-1`
   (mid first sync), or `me-down` (`api/me` answers 503).
@@ -1058,7 +1062,7 @@ Notes:
 - **The page's backdrop controller** (`app.js` "the page's background"):
   - `setBackdrop(id)` keeps a matching id, so polls never remount WebGL. Any other id fades the old
     out and mounts the new; null fades it out.
-  - **`state()` leaves it alone** (a group's "pressing" panel is redrawn on every poll). The intro
+  - **`state()` leaves it alone** (a group's "making" panel is redrawn on every poll). The intro
     and pages that don't exist (not found, private, a refusal, no group) call `clearBackground()`.
   - **Whose background** mirrors the theme's:
     - `backgroundForPage` (from `themeForPage`) and `backgroundFromStatus`;
@@ -1431,7 +1435,7 @@ Notes:
   - The layout:
     - kamp's mark and "a kamp toy", share-card size, top-left: an endorsement.
     - "albums of the year 2026".
-    - "your 2026, / pressed to wax", the second line coral→gold.
+    - "your year / in records" (AOTY-113; the year is in the line above), the second line coral→gold.
     - A poster-coloured record off the right edge, never kamp's rim or label colours.
 - **Where it shows:**
   - The shell's generic tags (the intro, and bots kamp-site's list misses), as `summary_large_image`.

@@ -69,7 +69,7 @@ ORIGIN = "https://kamp.fm"
 NAME = "albums of the year"  # lambdas/common/config.py NAME; test_build_shell keeps them equal
 TITLE = f"{NAME} · a kamp toy"
 TARGET_YEAR = 2026  # lambdas/common/config.py TARGET_YEAR; test_build_shell keeps them equal
-OG_ALT = f"{NAME}: your {TARGET_YEAR}, pressed to wax · a kamp toy"  # config.OG_DEFAULT_ALT, likewise
+OG_ALT = f"{NAME}: your year in records · a kamp toy"  # config.OG_DEFAULT_ALT, likewise
 
 _SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _HANDLER = re.compile(r"<[^>]*\son[a-z]+\s*=", re.IGNORECASE)
