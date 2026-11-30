@@ -521,6 +521,17 @@ def handler_for(base, out, data, proxy=None):
         return self.send(202 if fresh else 200, json.dumps(body).encode(), "application/json")
       if action == "status" and method == "GET":
         if name not in syncs:
+          # AOTY-110's own-chart check for whoever is signed in: a sample user has a chart, and
+          # syncing-* is mid first sync, without either having been visited in this session.
+          row = None
+          if name.startswith("syncing-"):
+            row = {"username": name, "state": "queued", "sync_requested_at": int(now)}
+          elif (data / "users" / name / "chart.json").is_file():
+            row = {"username": name, "state": "done", "last_synced_at": int(now) - 7200,
+                   "sync_finished_at": int(now) - 7000, "chart_built_at": int(now) - 6900}  # fmt: skip
+          if row:
+            return self.send(200, json.dumps(api_core.status(row, now, COOLDOWN, queue_depth=1)).encode(),
+                             "application/json")  # fmt: skip
           return self.send(404, b'{"error":"unknown user"}', "application/json")
         polls[name] = polls.get(name, 0) + 1
         if first_visit_kind(name) == "crowded" and polls[name] <= CROWDED_429S:

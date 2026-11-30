@@ -181,6 +181,23 @@
     </section>
   </header>
   <div id="ranking"></div>
+  <!-- Under a painted user or group chart, for a visitor without a chart of their own (AOTY-110):
+       the intro's form, so making one is right here. Before "compare with friends", whose sign-in
+       comes back to this page with no chart started. -->
+  <section class="groups-cta make-cta" id="make-cta" aria-labelledby="make-cta-title" hidden>
+    <h2 class="groups-cta-title" id="make-cta-title">ready to see your chart?</h2>
+    <p class="groups-cta-text">enter your last.fm username below.</p>
+    <form class="lookup make-form" id="make-form" novalidate>
+      <label class="lookup-label" for="make-name">last.fm username</label>
+      <div class="lookup-row">
+        <input id="make-name" name="user" type="text" maxlength="128" autocomplete="username"
+               autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go"
+               aria-describedby="make-msg">
+        <button type="submit">press my chart</button>
+      </div>
+      <p class="lookup-msg" id="make-msg" role="status" aria-live="polite"></p>
+    </form>
+  </section>
   <!-- Under a user's chart, once it's painted: groups, for anyone who could make one. Signed out,
        it signs in and comes back with "start a group" open. -->
   <section class="groups-cta" id="groups-cta" aria-labelledby="groups-cta-title" hidden>

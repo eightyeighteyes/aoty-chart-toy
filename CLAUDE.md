@@ -711,6 +711,27 @@ Notes:
   api/me answers and is then taken out of the address (`startGroupOnReturn`).
 - Analytics: `groups_prompt` with `at` (`intro`, `chart`), on the prompt's sign-in or start.
 
+## "Ready to see your chart?" (AOTY-110, 2026-11-30)
+
+- Under a painted user or group chart (member views included), `#make-cta`: "ready to see your
+  chart?" and the intro's form (`#make-form`, bound once, `bindLookup(form, "chart")`). On user pages
+  it sits above "compare with friends", whose sign-in only comes back to the page being viewed.
+- **Who sees it** (`intro.makePromptShown`, user decisions):
+  - Signed out, or `api/me` unknown (503, network): shown. Hidden until `api/me` has answered, so
+    it never flashes.
+  - Signed in: one `GET api/users/<me>/status` (`intro.ownChart`). A built chart **or a first sync
+    that's queued, reading or building** hides it; a 404 or a bare row shows it, prefilled with
+    their name (never over typing). A failed check shows it.
+  - **Never under the visitor's own chart**: not on their signed-in name's page, and not on a page
+    for a name this browser pressed a chart for (`localStorage` `aoty-mine`, newest 5, written on
+    any form's successful submit), nor a group with one of them as a member. Most people press
+    their chart signed out, so without it they'd be asked to make the chart they're looking at.
+- `painted` is worked out at render time (`shareTarget && current !== null`): a group's
+  "pressing" panel has a share target but no chart.
+- Analytics: `intro_submit` gains `at` (`intro`, `chart`, `state`).
+- Preview: signed in as alice (has a chart), any unknown name (no chart, prefilled), `syncing-1`
+  (mid first sync), or `me-down` (`api/me` answers 503).
+
 ## Group visit sync (AOTY-55, also AOTY-60, 2026-11-24)
 
 - **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per page load. It's

@@ -95,7 +95,7 @@ def test_app_js_has_no_inline_handlers_or_eval():
 # an owner's theme or background, AOTY-65 and AOTY-96: one style-msg in the tool bar's status rail;
 # a sign-out that failed, in your name's dialog: you-msg).
 LIVE_REGIONS = {"banner-msg", "intro-msg", "account-msg", "share-msg", "create-msg", "rename-msg", "add-msg",
-                "style-msg", "optout-msg", "preview-msg", "you-msg"}  # fmt: skip
+                "style-msg", "optout-msg", "preview-msg", "you-msg", "make-msg"}  # fmt: skip
 
 
 def test_tool_messages_live_in_the_status_rail_never_beside_a_button(tmp_path):
@@ -216,6 +216,22 @@ def test_the_chart_pages_eyebrow_links_to_the_intro_and_the_intros_does_not(tmp_
   # A repaint sets the link's text, never the eyebrow's, which would drop the link.
   js = (bs.SRC / "app.js").read_text()
   assert '$("eyebrow")' not in js and '$("home-link").textContent = NAME' in js
+
+
+def test_the_make_your_own_form_sits_under_the_chart_before_the_groups_prompt(tmp_path):
+  # AOTY-110: in the poster's main, after the ranking and before "compare with friends", hidden
+  # until app.js decides. Bound once: bindLookup adds listeners, so a re-render must never bind it.
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  poster = html.split('<main class="poster" id="poster"')[1].split("</main>")[0]
+  ranking, make, groups = (poster.index(s) for s in ('id="ranking"', 'id="make-cta"', 'id="groups-cta"'))
+  assert ranking < make < groups
+  assert re.search(r'<section [^>]*id="make-cta"[^>]*hidden>', poster)
+  for el in ('id="make-form"', 'id="make-name"', 'aria-describedby="make-msg"', 'for="make-name"'):
+    assert el in poster, el
+  js = (bs.SRC / "app.js").read_text()
+  assert js.count('bindLookup($("make-form")') == 1
+  assert js.count("bindLookup(") == 4  # the definition, the intro's, the error states', and this one
 
 
 def test_app_js_never_needs_the_analytics_script():
