@@ -452,6 +452,9 @@ not daily totals from paging scrobbles (the story text was revised to match).
     (7.1), and its brand-guidelines page is a 404, so the credit is text. Open questions on
     artwork, commercial use and publicity are AOTY-44; album links to Last.fm are AOTY-43.
 - Voice: lowercase, short, warm; explain waits plainly; never snarky about taste; no hype.
+- **The chart pages' eyebrow links to the intro** (AOTY-109): a static `#home-link` inside
+  `#eyebrow`, same tab, underlined only on hover. `heading()` sets the link's text, never the
+  eyebrow's, so a repaint can't drop it. The intro's own eyebrow stays plain. Counted as `home_click`.
 - **Product name undecided** (user): the placeholder is `build_shell.NAME` = "albums of the
   year" (header), title "albums of the year · a kamp toy". Avoid "AOTY" alone and "Wrapped".
 - The intro validates through `POST sync` (it checks `user.getInfo` and starts the sync the

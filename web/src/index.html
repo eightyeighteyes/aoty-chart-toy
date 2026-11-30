@@ -99,7 +99,8 @@
 
 <main class="poster" id="poster" data-view="poster" data-rank="listener" data-content="top1" data-shape="square">
   <header>
-    <div class="eyebrow" id="eyebrow">{{NAME}}</div>
+    <!-- The way back to the intro from a shared page (AOTY-109): same tab, it's this site. -->
+    <div class="eyebrow" id="eyebrow"><a class="home-link" id="home-link" href="{{BASE}}">{{NAME}}</a></div>
     <h1 id="title">{{NAME}}</h1>
     <div class="sub" id="sub"></div>
     <div class="banner" id="banner"><span id="banner-msg" role="status" aria-live="polite"></span><span id="banner-detail" aria-hidden="true"></span></div>

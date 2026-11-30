@@ -204,6 +204,20 @@ def test_the_kamp_link_sends_only_the_origin_as_referrer(tmp_path):
   assert re.search(r'<a [^>]*href="https://kamp\.fm/"[^>]*referrerpolicy="origin"', html)
 
 
+def test_the_chart_pages_eyebrow_links_to_the_intro_and_the_intros_does_not(tmp_path):
+  # AOTY-109: the way back from a shared page, in the same tab. The base isn't prod's, so a
+  # hard-coded /toys/aoty/ can't pass.
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  eyebrow = re.search(r'<div class="eyebrow" id="eyebrow">(.*?)</div>', html).group(1)
+  assert eyebrow == f'<a class="home-link" id="home-link" href="{BASE}">{bs.NAME}</a>'
+  intro = re.search(r'<div class="eyebrow intro-eyebrow">(.*?)</div>', html).group(1)
+  assert intro == bs.NAME
+  # A repaint sets the link's text, never the eyebrow's, which would drop the link.
+  js = (bs.SRC / "app.js").read_text()
+  assert '$("eyebrow")' not in js and '$("home-link").textContent = NAME' in js
+
+
 def test_app_js_never_needs_the_analytics_script():
   # An ad blocker can drop kampstats.js: app.js falls back to a no-op, never a TypeError.
   js = (bs.SRC / "app.js").read_text()

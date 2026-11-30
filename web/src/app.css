@@ -94,6 +94,17 @@ h1 .year {
 .user-link:focus-visible, .title-lastfm a:focus-visible, .sub-lastfm a:focus-visible {
   outline: 2px solid var(--accent-2); outline-offset: 3px; border-radius: 4px;
 }
+/* The eyebrow's link to the intro (AOTY-109) reads as the eyebrow until hovered or focused. The
+   last letter carries .22em of tracking after it, so the box gets the same on the left (pulled back
+   by the margin, so the text doesn't move): the focus ring sits evenly. The underline is a
+   background, so it can stop where the letters do. */
+.home-link {
+  color: inherit; text-decoration: none;
+  padding-left: .22em; margin-left: -.22em;
+  background: linear-gradient(currentColor, currentColor) .22em 100% / 0 1px no-repeat;
+}
+.home-link:hover { background-size: calc(100% - .44em) 1px; }
+.home-link:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; border-radius: 4px; }
 .title-lastfm {
   font: 500 15px/1 Inter, system-ui, sans-serif; letter-spacing: 0; color: var(--muted);
   white-space: nowrap; vertical-align: .35em;
