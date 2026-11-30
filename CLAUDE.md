@@ -45,7 +45,7 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 | `.env` | `LASTFM_API_KEY`, `LASTFM_USERS`, `MB_CONTACT` — git-ignored. `.env.example` documents it. |
 | `infra/` | Terraform for M1 (AOTY-14): `global/` (GitHub OIDC provider, CI roles, admin-only), `envs/{staging,prod,sandbox}/` (thin roots), `modules/stack/` (one environment). `infra/README.md` has the layout, ownership rules and bootstrap. `envs/sandbox/` (AOTY-33) is where an unmerged branch is tested: not on kamp.fm, its own data and Last.fm key; see "Testing a branch in sandbox". |
 | `tests/` | pytest (AOTY-16): matching rules against recorded MusicBrainz searches in `tests/fixtures/mb/`, track counts and singles, ranking orders. `conftest.py` blanks the `.env` keys before `aoty` is imported. |
-| `tools/record_mb_fixtures.py` | Re-records the MusicBrainz fixtures with the scripts' own query builders (4 requests). Only to refresh them; never during a benchmark. |
+| `tools/record_mb_fixtures.py` | Re-records the MusicBrainz fixtures with the scripts' own query builders (one request per case; name fixtures to record only those). Only to refresh them; never during a benchmark. |
 | `.github/workflows/ci.yml` | CI (AOTY-16): `lint`, `test`, `terraform` (fmt + validate), `terraform-plan` (staging + prod via the OIDC plan role, one PR comment edited in place). All four are required on `main`. |
 | `.github/workflows/cd.yml`, `deploy.yml` | CD (AOTY-17): after CI passes on `main`, deploy staging, then release-please; a `v*` tag deploys prod; `workflow_dispatch` for rollback, or to deploy any branch to sandbox (`-f environment=sandbox -f skip_terraform=false`, needs a reviewer). Flow, rollback and the release App setup are in `infra/README.md`, "Deploys and releases". |
 | `scripts/sandbox_reset.py` | AOTY-33: wipes sandbox data (queues, bucket versions, table items; `--keep-albums`), keeping its infrastructure. Dry run unless `--yes`; refuses anything that isn't a `kamp-aoty-sandbox-*` name in the expected account. Admin credentials. |
@@ -177,6 +177,16 @@ failed page aborts the run rather than silently truncating. fmbot's per-album br
 - **The search URL must name the entity**: `https://musicbrainz.org/ws/2/release-group/`. Bare `/ws/2/` returns a 301 and the original script silently treated every album as "no year".
 - **Rate limit is 1 req/s per client and is the bottleneck.** The only real speedup is fewer requests: lookups are batched as one Lucene query `(artist:"A" AND releasegroup:"B") OR ...` of `MB_BATCH_SIZE` (20) albums, `limit=100`. Misses get one individual retry each.
 - **A search hit is not a match.** The phrase `"1989"` also returns `1989 [nightcore]`, `1989 (Taylor's Version)`, live bootlegs. `pick_year` compares normalized title *and* artist credit itself, prefers primary type Album > EP > other, then earliest date.
+- **A leading "The" doesn't stop a match** (`mbmatch.artist_tier`, AOTY-107, 2026-11-30). MusicBrainz
+  credits "The Pictish Trail" where Last.fm says "Pictish Trail", and "Goo Goo Dolls" where Last.fm says
+  "The Goo Goo Dolls"; both were stored as misses.
+  - The pick sorts on the artist tier first (exact credit 0, "The" either side 1), then the title tier, so
+    an exact credit always wins, even over an exact title: another band is a worse error than an edition.
+  - A name that is only "the" never matches loosely.
+  - **Aliases aren't matched** (くるり for Quruli): search results carry no aliases, and `artist:"Quruli"`
+    doesn't find the release group. That's its own ticket, with release-group title aliases.
+  - Live, only Last.fm's shorter name finds the hit (the phrase "Pictish Trail" is inside "The Pictish
+    Trail"); the reverse ("The X" vs a credit of "X") is answered by the index.
 - **An exact title beats an edition-stripped one** (`title_tier`, fixed 2026-11-21). `base_title` strips any bracket mentioning "version", so `1989 (Taylor's Version)` used to take the 2014 `1989` release group's year. Both `pick_year` and `pick_release` sort on the tier first. Deluxe editions still resolve to the original, because MusicBrainz keeps them in the original release group.
 - **No big "albums being checked" numbers** (user decision 2026-11-23). Charts carry `pending_top`, the undated albums in the top 150 by plays (`chart_core.HOT_N` = sync's, the ones sent to mb-hot); a group counts any member's top 150. While it's > 0 the page says "still checking…" (a user page: "still checking your top albums…"). After that, a user page says nothing, because the cold tail can't move it. A group page says **"still counting deep cuts…"**, because a lightly played album many members share can still surface, since listeners rank first. The cold work still fills the shared `albums` table. `chart_pending` on the users row (the status API, first visit) is unchanged.
 - **Charts show the root title** (user decision 2026-11-23): `chart_core` and `group_core` display `base_title(album)`, so "(Deluxe)", "(Remastered)", "(Expanded)" and the like never show. Editions already share the root's store key (`albumkey.album_key`). Side effect: "1989 (Taylor's Version)" also displays as "1989", because `base_title` strips any bracket mentioning "version".
@@ -301,6 +311,11 @@ Output goes to `data/mb_index/`.
   The dump lags days behind, so last year's single "X" would otherwise stand in for this year's
   album "X" that the dump doesn't have yet. EPs are untrusted too: a new same-named album would
   beat them. Everything else goes to the live search, and an index miss means "unknown".
+  - **A "The" credit match is trusted too** (user decision, AOTY-107), though a newer exact-credit album
+    with the same title could beat it. It needs two bands, X and The X, with same-titled albums. Trusting
+    it is what lets each build's re-check (a) fix existing nulls: on the 2026-11-21 dump it newly answers 5
+    of M0's nulls (Pictish Trail, Goo Goo Dolls, The Cursed, Downtown Boys, The Buggles), all correct, with
+    0 trusted disagreements.
 - **Accuracy** (`tools/mb_index_eval.py shards`, dump 2026-11-21, all 1,530 albums M0 looked up):
   - No trusted answer disagrees with M0.
   - 519/568 of M0's 2026 albums (91%) and 1,183/1,530 overall (77%) need no live year search.

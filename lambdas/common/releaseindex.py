@@ -22,6 +22,10 @@ Two safety rules:
     with last year's single "X" but not this year's album "X" returns the single. `lookup`
     marks a hit trusted only when nothing newer could beat it under pick_release_group's
     order: an exact title (tier 0) of type Album. Anything else goes to a live search.
+    One accepted exception (AOTY-107, user decision 2026-11-30): a hit credited "The X" for
+    Last.fm's "X" (or the reverse) is trusted too, though an exact-credit "X" album with the
+    same title, too new for the dump, would beat it. That needs two bands, X and The X, with
+    same-titled albums; trusting it lets the next build's re-check fix the existing nulls.
 """
 
 import hashlib

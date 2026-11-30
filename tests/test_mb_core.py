@@ -90,6 +90,22 @@ def test_target_year_album_gets_year_ids_and_tracks_in_two_batched_searches():
   assert [c[0] for c in mb.calls] == ["release-group", "release"]
 
 
+def test_a_the_credit_is_dated_with_its_tracks(mb_fixture):
+  # AOTY-107: both searches come back credited "The Pictish Trail" for Last.fm's "Pictish Trail".
+  groups = [{**g, "id": "d0e6faf1"} for g in mb_fixture("rg_pictish_trail_life_slime")]
+  mb = FakeMB(
+    ("release-group", has("Life Slime"), groups),
+    ("release", has("Life Slime"), mb_fixture("rel_pictish_trail_life_slime")),
+  )
+  item = resolve([msg("Pictish Trail", "Life Slime")], mb).items[("pictish trail", "life slime")]
+  assert (item["year"], item["rg_mbid"], item["tracks"], item["tracks_source"]) == (
+    2026,
+    "d0e6faf1",
+    10,
+    "musicbrainz",
+  )
+
+
 def test_other_years_get_no_track_lookup():
   mb = FakeMB(("release-group", has("Old"), [rg("Old", "1994-05-10")]))
   out = resolve([msg("Artist", "Old")], mb)
