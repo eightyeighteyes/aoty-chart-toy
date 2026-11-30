@@ -102,10 +102,13 @@ ctx.fillText(LINES[1], COL_X, 385);
 // The sub, wrapped to the column.
 ctx.font = "500 30px Inter";
 ctx.fillStyle = C.muted;
-const sub = sc.wrap("the albums you adored this year, in a chart that updates every time you visit.", COL_W,
-                    s => ctx.measureText(s).width);
-// Two lines fit above the bottom edge: never drop a third silently.
-if (sub.length > 2) throw new Error(`the sub wraps to ${sub.length} lines: ${JSON.stringify(sub)}`);
+// Broken by hand where the sentence breathes (user, AOTY-113), not wrapped. Each line must fit the
+// column: never let one run under the record.
+const sub = ["the albums you adored this year", "in a chart that updates every time you visit."];
+for (const line of sub) {
+  const w = ctx.measureText(line).width;
+  if (w > COL_W) throw new Error(`"${line}" is ${Math.ceil(w)} px, wider than the ${COL_W} px column`);
+}
 sub.forEach((line, i) => ctx.fillText(line, COL_X, 455 + i * 42));
 
 const out = `${REPO}web/src/og-default.png`;

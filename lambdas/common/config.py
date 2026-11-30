@@ -13,7 +13,7 @@ NAME = "albums of the year"
 # content hash, as build_shell names every asset, because the chart builder's og.html can't see the
 # build's hashes; tests/test_build_shell.py fails until it matches the committed file, so a changed
 # image always gets a new URL (assets are cached immutable for a year).
-OG_DEFAULT = "og-default.a5c3bfd503d9.png"
+OG_DEFAULT = "og-default.90011624302b.png"
 OG_DEFAULT_WIDTH, OG_DEFAULT_HEIGHT = 1200, 630
 OG_DEFAULT_ALT = f"{NAME}: your year in records · a kamp toy"
 # Only kamp.fm serves <base>assets/: sandbox's PUBLIC_ORIGIN is its API Gateway endpoint.
