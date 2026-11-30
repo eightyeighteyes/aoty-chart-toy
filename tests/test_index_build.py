@@ -243,7 +243,9 @@ def test_recheck_rules():
   # Misses without a trusted answer wait 30 days for a live retry.
   assert reason(item("X", None, None, looked_up_at=NOW - 29 * DAY), None, NOW) is None
   assert reason(item("X", None, None, looked_up_at=NOW - 31 * DAY), None, NOW) == "stale_miss"
-  assert reason(item("X", None, None, looked_up_at=NOW - 31 * DAY), untrusted, NOW) == "stale_miss"
+  # A miss the index now has an untrusted hit for: MusicBrainz gained it (AOTY-108), whatever its age.
+  assert reason(item("X", None, None), untrusted, NOW) == "dump_match"
+  assert reason(item("X", None, None, looked_up_at=NOW - 31 * DAY), untrusted, NOW) == "dump_match"
   # An untrusted hit never overrides a stored answer.
   assert reason(item("X", 2026, "rg-new"), untrusted, NOW) is None
 
@@ -281,6 +283,31 @@ def test_rechecks_are_capped(env, monkeypatch):
   items = [item(f"Gone {i}", None, None, looked_up_at=0) for i in range(3)]
   out = build.run(env(items=items))
   assert out["rechecks_stale_miss"] == 1 and out["rechecks_capped"] == 2
+
+
+def test_the_cap_queues_targeted_rechecks_before_30_day_misses(env, monkeypatch):
+  # The prewarm's 11k nulls reach 30 days together: they must not crowd out (a) and (c).
+  monkeypatch.setattr(build, "MAX_RECHECKS", 2)
+  ep = ri.record({"id": "rg-ep", "title": "Ep Thing", "first-release-date": "2026-05-01",
+                      "primary-type": "EP", "artist-credit": [{"name": "Artist"}]})  # fmt: skip
+  album = ri.record({"id": "rg-late", "title": "Late Add", "first-release-date": "2026-01-15",
+                     "primary-type": "Album", "artist-credit": [{"name": "Artist"}]})  # fmt: skip
+  shards = {}
+  for r in (ep, album):
+    shards.setdefault(ri.shard_of(norm(r["title"])), {})[norm(r["title"])] = [r]
+  stale = [item(f"Gone {i}", None, None, looked_up_at=0) for i in range(3)]
+  deps = env(items=[*stale, item("Ep Thing", None, None), item("Late Add", None, None)])
+  out = build.recheck(deps, lambda shard: shards.get(shard, {}), NOW)
+  assert (out["rechecks_changed"], out["rechecks_dump_match"], out["rechecks_stale_miss"]) == (1, 1, 0)
+  assert out["rechecks_capped"] == 3
+  assert [m["album"] for _, m in deps.sqs.sent] == ["Late Add", "Ep Thing"]
+
+
+def test_rechecks_queued_counts_every_reason(env, capsys):
+  deps = env(items=[item("Gone", None, None, looked_up_at=0), item("Late Add", None, None)])
+  build.run(deps)
+  emf = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+  assert emf["RechecksQueued"] == 2
 
 
 def test_items_without_names_are_skipped(env):

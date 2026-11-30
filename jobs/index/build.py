@@ -23,7 +23,13 @@ One build:
            search newer than the dump, and requeueing it would undo it on every build);
        (b) confirmed misses (year null) looked up more than 30 days ago that the index still
            can't answer, for a live search: albums get added to MusicBrainz late.
-     The mb lane does the rewrite; it stays the only writer of the albums table.
+       (c) confirmed misses the index now has an untrusted hit for (AOTY-108): MusicBrainz
+           gained the album after the lookup (an EP, a single, an edition-stripped title). The
+           lane searches live and, if that still misses, takes the index's answer, so an item is
+           re-queued again only when the lane couldn't use the index.
+     Queued (a), then (c), then (b), up to MAX_RECHECKS, so a wave of 30-day misses never
+     crowds out the targeted ones. The mb lane does the rewrite; it stays the only writer of the
+     albums table.
 It never calls the MusicBrainz API, so it can't slow the mb lane. One EMF line per run.
 
 Locally, against a real environment's resources (admin credentials):
@@ -262,6 +268,11 @@ def prune(s3, bucket, keep):
 # ---- re-check ---------------------------------------------------------------------------
 
 
+# The order re-checks are queued in under MAX_RECHECKS: the targeted ones first, so a wave of
+# 30-day misses (the prewarm's 11k nulls) can't crowd them out build after build (AOTY-108).
+REASONS = ("changed", "dump_match", "stale_miss")
+
+
 def recheck_reason(item, hit, now):
   """Why an albums-table item should be looked up again, or None. See the module docstring."""
   stored_id, stored_year = item.get("rg_mbid"), item.get("year")
@@ -270,6 +281,8 @@ def recheck_reason(item, hit, now):
     if differs and (stored_id is None or stored_id in hit.candidate_ids):
       return "changed"
     return None
+  if stored_year is None and hit is not None:
+    return "dump_match"  # MusicBrainz has something now; the lane falls back to it (AOTY-108)
   if stored_year is None and now - (item.get("looked_up_at") or 0) > MISS_RECHECK_AGE_S:
     return "stale_miss"
   return None
@@ -277,8 +290,8 @@ def recheck_reason(item, hit, now):
 
 def recheck(deps, load_shard, now):
   table, queue = deps.env["ALBUMS_TABLE"], deps.env["MB_COLD_URL"]
-  counts = {"rechecked_items": 0, "rechecks_changed": 0, "rechecks_stale_miss": 0, "rechecks_capped": 0}
-  pending = []
+  counts = {"rechecked_items": 0, "rechecks_capped": 0} | {f"rechecks_{r}": 0 for r in REASONS}
+  found = {r: [] for r in REASONS}
   start = None
   while True:
     page = deps.ddb.scan(TableName=table, **({"ExclusiveStartKey": start} if start else {}))
@@ -288,16 +301,17 @@ def recheck(deps, load_shard, now):
       if not item.get("artist") or not item.get("album"):
         continue
       reason = recheck_reason(item, ri.lookup(item["artist"], item["album"], load_shard), now)
-      if not reason:
-        continue
-      if len(pending) >= MAX_RECHECKS:
-        counts["rechecks_capped"] += 1
-        continue
-      counts[f"rechecks_{reason}"] += 1
-      pending.append(recheck_message(item))
+      if reason:
+        found[reason].append(recheck_message(item))
     start = page.get("LastEvaluatedKey")
     if not start:
       break
+  pending = []
+  for reason in REASONS:
+    room = max(0, MAX_RECHECKS - len(pending))
+    pending += found[reason][:room]
+    counts[f"rechecks_{reason}"] = min(room, len(found[reason]))
+    counts["rechecks_capped"] += max(0, len(found[reason]) - room)
   send(deps.sqs, queue, pending)
   if counts["rechecks_capped"]:
     log.warning(
@@ -343,7 +357,7 @@ def emit(deps, summary, elapsed):
     values |= {
       "IndexRecords": (summary.get("records", 0), "Count"),
       "IndexTitles": (summary.get("titles", 0), "Count"),
-      "RechecksQueued": (summary.get("rechecks_changed", 0) + summary.get("rechecks_stale_miss", 0), "Count"),
+      "RechecksQueued": (sum(summary.get(f"rechecks_{r}", 0) for r in REASONS), "Count"),
     }
   line = {
     "_aws": {
