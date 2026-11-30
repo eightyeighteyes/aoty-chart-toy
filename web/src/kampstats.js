@@ -79,6 +79,8 @@
     group_leave_all: {},
     block_adds: {on: ["1", "0"]},
     kamp_click: {},
+    // The eyebrow's link to the intro was followed from a chart page (AOTY-109).
+    home_click: {},
     // An album's Last.fm link was followed (AOTY-43): no album, no user, nothing else.
     album_click: {},
   };

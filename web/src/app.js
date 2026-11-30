@@ -100,6 +100,13 @@
   };
   $("ranking").addEventListener("click", albumClick);
   $("ranking").addEventListener("auxclick", albumClick);
+  // The eyebrow's link back to the intro (AOTY-109), counted the same way.
+  const homeClick = e => {
+    if (e.type === "auxclick" && e.button !== 1) return;
+    track("event", "home_click");
+  };
+  $("home-link").addEventListener("click", homeClick);
+  $("home-link").addEventListener("auxclick", homeClick);
 
   function cover(a, cls) {
     if (a.art) return `<img class="${cls}" src="${esc(a.art)}" alt="" loading="lazy" `
@@ -249,7 +256,7 @@
   // user: a chart's username. Its name then links to their page here, and a small "[last.fm]"
   // to their Last.fm profile, as Last.fm's API terms (2.7) ask (AOTY-43). Built node by node.
   function heading(name, year, user) {
-    $("eyebrow").textContent = NAME;
+    $("home-link").textContent = NAME;  // the eyebrow's link to the intro stays (AOTY-109)
     const h1 = $("title");
     if (user) h1.replaceChildren(...userLinks(name, user, "title-lastfm"));
     else h1.textContent = name;

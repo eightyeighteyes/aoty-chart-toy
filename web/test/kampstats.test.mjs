@@ -78,6 +78,9 @@ test("events keep only listed params and values", () => {
   // AOTY-43: an album link's click says nothing about which album, or whose page.
   assert.deepEqual(EVENTS.album_click, {});
   assert.deepEqual(clean("album_click", {album: "1989", artist: "Taylor Swift", user: "alice"}), {});
+  // AOTY-109: following the eyebrow home says nothing about whose page it was on.
+  assert.deepEqual(EVENTS.home_click, {});
+  assert.deepEqual(clean("home_click", {user: "alice", group_id: "full-house"}), {});
   // AOTY-49: leaving never says which group; blocking says only its new state.
   assert.deepEqual(clean("group_leave", {group_id: "full-house", user: "alice"}), {});
   assert.deepEqual(clean("group_leave_all", {count: 3}), {});
