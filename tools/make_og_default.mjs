@@ -84,7 +84,8 @@ ctx.fillStyle = C.muted;
 ctx.fillText(`albums of the year ${YEAR}`, COL_X, 205);
 
 // The headline: 80 px unless its widest line won't fit the column.
-const LINES = [`your ${YEAR},`, "pressed to wax"];
+// The year is in the eyebrow above, so the headline needn't repeat it (AOTY-113).
+const LINES = ["your year", "in records"];
 let size = 80;
 ctx.font = `800 ${size}px 'Bricolage Grotesque'`;
 if (Math.max(...LINES.map(l => ctx.measureText(l).width)) > COL_W - 20) size = 72;
@@ -101,9 +102,11 @@ ctx.fillText(LINES[1], COL_X, 385);
 // The sub, wrapped to the column.
 ctx.font = "500 30px Inter";
 ctx.fillStyle = C.muted;
-const sub = sc.wrap("the albums you actually lived with, pressed into a chart you can share.", COL_W,
+const sub = sc.wrap("the albums you adored this year, in a chart that updates every time you visit.", COL_W,
                     s => ctx.measureText(s).width);
-sub.slice(0, 2).forEach((line, i) => ctx.fillText(line, COL_X, 455 + i * 42));
+// Two lines fit above the bottom edge: never drop a third silently.
+if (sub.length > 2) throw new Error(`the sub wraps to ${sub.length} lines: ${JSON.stringify(sub)}`);
+sub.forEach((line, i) => ctx.fillText(line, COL_X, 455 + i * 42));
 
 const out = `${REPO}web/src/og-default.png`;
 writeFileSync(out, cv.toBuffer("image/png"));

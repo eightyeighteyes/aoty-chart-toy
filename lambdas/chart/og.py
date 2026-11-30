@@ -49,7 +49,7 @@ def user_page(chart, origin, base, card=None):
   title = f"{name}'s {NAME} {year}"
   url = f"{origin}{base}user/{quote(name, safe='')}"
   top = _top(chart, ("album",))
-  empty = f"the {year} albums {name} actually lived with, pressed into a chart. {SITE_NAME}."
+  empty = f"the {year} albums {name} adored. {SITE_NAME}."
   return _page(title, _description(top, empty), url, top, card, default_image(origin, base))
 
 
@@ -60,7 +60,7 @@ def group_page(chart, origin, base, card=None):
   title = f"{name} · {NAME} {year}"
   url = f"{origin}{base}group/{quote(slug, safe='')}"
   top = _top(chart, GROUP_MODES)
-  empty = f"the {year} albums {name} played together, pressed into a chart. {SITE_NAME}."
+  empty = f"the {year} albums {name} played together. {SITE_NAME}."
   return _page(title, _description(top, empty), url, top, card, default_image(origin, base))
 
 

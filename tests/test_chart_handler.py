@@ -252,7 +252,7 @@ def test_an_empty_first_chart_still_gets_a_preview_page(h):
   ddb.users["alice"] = {"username": "alice"}
   h.handler({"username": "alice", "requested_at": NOW}, None, Deps(s3, ddb))
   assert s3.json(CHART)["rankings"]["album"] == []
-  assert "the 2026 albums alice actually lived with" in s3.objects[OG].decode()
+  assert "the 2026 albums alice adored" in s3.objects[OG].decode()
 
 
 def test_a_failed_preview_write_never_fails_the_build(h, world, capsys):

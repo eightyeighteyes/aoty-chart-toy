@@ -17,10 +17,10 @@
     unknown: "we couldn't find that last.fm user. check the spelling?",
     private: "that profile is private on last.fm, so there's nothing for us to read. make it public and try again.",
     lastfm: "last.fm isn't answering right now. try again in a minute.",
-    busy: "lots of charts are pressing right now. try again in a few minutes.",
-    paused: "we're at capacity right now. come back soon: charts already pressed still work.",
+    busy: "lots of charts are being made right now. try again in a few minutes.",
+    paused: "we're at capacity right now. come back soon: charts already made still work.",
     tooMany: "that's a lot of new names from here. try again in an hour.",
-    throttled: "lots of people are pressing charts right now. try again in a minute.",
+    throttled: "lots of people are making charts right now. try again in a minute.",
     generic: "something went wrong on our side. try again in a minute.",
   };
 
