@@ -1,5 +1,6 @@
 """common/username.py: the one username rule, and the copies that must keep step with it (AOTY-80)."""
 
+import json
 import re
 from pathlib import Path
 
@@ -35,3 +36,15 @@ def test_the_deploy_smoke_name_stays_invalid():
   names = set(re.findall(r"api/users/([^/\"]+)/sync", DEPLOY_YML.read_text()))
   assert names == {"-smoke-"}
   assert not any(USERNAME_RE.match(n) for n in names)
+
+
+def test_the_deploy_card_smoke_matches_its_fixture():
+  # CD's card smoke (AOTY-105) sends this fixture with a key naming its user. The key must pass the
+  # card's rule (a valid name), or the answer would be "invalid", never "empty";
+  # web/test/card.test.mjs checks the fixture renders "empty" without writing.
+  fixture = "web/test/fixtures/card_smoke.json"
+  deploy = DEPLOY_YML.read_text()
+  assert fixture in deploy
+  username = json.loads((ROOT / fixture).read_text())["username"]
+  assert USERNAME_RE.match(username)
+  assert set(re.findall(r"data/users/([^/\"]+)/og\.png", deploy)) == {username}

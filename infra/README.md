@@ -149,6 +149,11 @@ What a deploy (`deploy.yml`) does, as the env's deploy role:
      body is retried 5 times, 5 s apart.
    - `POST <base>api/users/-smoke-/sync` → 400 with `no-store`: a name the username rule refuses
      (`lambdas/common/username.py`), so it never reaches Last.fm. `<base>api/users/smoke-test-none/status` → 404.
+   - The card Lambda (AOTY-105), invoked directly at the version just published, with
+     `web/test/fixtures/card_smoke.json` (a chart that ranks nothing). It must answer
+     `{"ok": false, "reason": "empty"}` with no `FunctionError`. That proves the zip loads, not that it
+     draws, and it writes nothing. Throttles (reserved concurrency 1, shared with chart builds) are
+     retried 5 times. It's skipped where `lambda code` updated no card.
    - `<base>data/users/-smoke-/chart.json` → 404
    - `<base>` and `<base>user/-smoke-` → 200 with this env's shell, and every asset it names is
      in this build and loads.

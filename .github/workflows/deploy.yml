@@ -158,6 +158,13 @@ jobs:
             version=$(aws lambda publish-version --function-name "$name" --code-sha256 "$code_sha" \
               --description "$BUILD_SHA by $ACTOR" --query Version --output text)
             echo "$name -> version $version"
+            # The smoke test invokes this exact version of the card (AOTY-105).
+            if [ "$fn" = "card" ]; then
+              {
+                echo "CARD_FUNCTION=$name"
+                echo "CARD_VERSION=$version"
+              } >> "$GITHUB_ENV"
+            fi
           done
 
       # The release index build (AOTY-20) is a Fargate task that fetches its code from the store
@@ -234,6 +241,44 @@ jobs:
           grep -qi '^cache-control: no-store' "$RUNNER_TEMP/headers" \
             || { echo "::error::POST sync errors must be Cache-Control: no-store"; exit 1; }
           check 404 "${site}api/users/smoke-test-none/status"
+          # The card Lambda (AOTY-105): nothing else in CD calls it, and AOTY-104's broken zip failed
+          # every invoke for a whole release. A chart that ranks nothing must answer "empty" with no
+          # FunctionError. That proves the zip loads (the handler, the page modules, coverage.json and
+          # @napi-rs/canvas), not that it draws: "empty" returns before the fonts, the drawing and the
+          # S3 put. Both checks stay: an import failure is a FunctionError today, but would be
+          # reason "error" if defaultDeps() moved inside the handler's try. The fixture's name is
+          # valid, so web/test/card.test.mjs makes sure an empty chart never writes its og.png.
+          # The card has reserved concurrency 1: a chart build's card call at this moment throttles
+          # one of the two. This side retries; a build that loses keeps its bare cover until it
+          # next rebuilds. Skipped where lambda code updated no card (older tags, older envs).
+          if [ -n "${CARD_VERSION:-}" ]; then
+            payload=$(jq -c --arg key "${S3_PREFIX}data/users/smoke-test-none/og.png" '{chart: ., key: $key}' \
+              web/test/fixtures/card_smoke.json)
+            invoked=false
+            for attempt in 1 2 3 4 5; do
+              if aws lambda invoke --function-name "$CARD_FUNCTION" --qualifier "$CARD_VERSION" \
+                --cli-binary-format raw-in-base64-out --cli-read-timeout 60 --cli-connect-timeout 10 \
+                --payload "$payload" "$RUNNER_TEMP/card.json" > "$RUNNER_TEMP/card-meta.json" 2> "$RUNNER_TEMP/card-err"; then
+                invoked=true
+                break
+              fi
+              cat "$RUNNER_TEMP/card-err"
+              grep -q TooManyRequestsException "$RUNNER_TEMP/card-err" \
+                || { echo "::error::invoking $CARD_FUNCTION:$CARD_VERSION failed"; exit 1; }
+              echo "attempt $attempt: the card is busy with a chart build"
+              sleep 5
+            done
+            [ "$invoked" = "true" ] || { echo "::error::$CARD_FUNCTION:$CARD_VERSION stayed throttled"; exit 1; }
+            echo "card $CARD_FUNCTION:$CARD_VERSION -> $(cat "$RUNNER_TEMP/card.json")"
+            if ! jq -e '.FunctionError == null' "$RUNNER_TEMP/card-meta.json" > /dev/null \
+              || ! jq -e '.ok == false and .reason == "empty"' "$RUNNER_TEMP/card.json" > /dev/null; then
+              echo "::error::the card Lambda didn't answer {\"ok\": false, \"reason\": \"empty\"}"
+              cat "$RUNNER_TEMP/card-meta.json"
+              exit 1
+            fi
+          else
+            echo "skipping the card: lambda code updated none"
+          fi
           # The site bucket is only reachable through kamp.fm's CloudFront.
           if [ "$AOTY_ENV" != "sandbox" ]; then
             check 404 "${site}data/users/-smoke-/chart.json"
