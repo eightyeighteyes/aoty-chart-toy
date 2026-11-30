@@ -335,14 +335,26 @@
     Object.assign(msg, {className: "lookup-msg", id: `${id}-msg`});
     msg.setAttribute("role", "status");
     msg.setAttribute("aria-live", "polite");
-    bindLookup(form);
+    bindLookup(form, "state");
     return form;
+  }
+
+  // Names this browser pressed a chart for (AOTY-110), so "ready to see your chart?" never shows
+  // under the visitor's own chart when they're signed out. A convenience only: storage can be
+  // blocked or cleared, and then the panel just shows.
+  const MINE_KEY = "aoty-mine";
+  function mineNames() {
+    try { return intro.readMine(localStorage.getItem(MINE_KEY)); } catch (_) { return []; }
+  }
+  function rememberMine(name) {
+    try { localStorage.setItem(MINE_KEY, JSON.stringify(intro.remember(mineNames(), name))); } catch (_) {}
   }
 
   // Validate a name through the API (POST sync, which checks it with Last.fm and starts the
   // sync the visitor wants anyway), then go to its chart in Last.fm's casing. The chart page
   // POSTs again; that answers "in_progress" and queues nothing. intro.js has the rules.
-  function bindLookup(form) {
+  // at: which form, for intro_submit (AOTY-110): "intro", "chart" (under a chart) or "state".
+  function bindLookup(form, at = "intro") {
     const input = form.querySelector("input");
     const button = form.querySelector("button");
     const msg = form.querySelector(".lookup-msg");
@@ -374,7 +386,7 @@
       if (busy) return;
       const clean = intro.cleanName(input.value);
       if (clean.error) {
-        track("introSubmit", {message: intro.MESSAGES[clean.error]}, intro.MESSAGES);
+        track("introSubmit", {message: intro.MESSAGES[clean.error]}, intro.MESSAGES, at);
         return fail(intro.MESSAGES[clean.error]);
       }
       setBusy(true);
@@ -395,8 +407,9 @@
         clearTimeout(timer);
       }
       const result = intro.outcome(status, body, clean.name);
-      track("introSubmit", result, intro.MESSAGES);
+      track("introSubmit", result, intro.MESSAGES, at);
       if (result.go) {
+        rememberMine(result.go);
         location.assign(`${BASE}user/${encodeURIComponent(result.go)}`);
         return;
       }
@@ -1399,7 +1412,10 @@
   //   me: {username, group_writes} signed in; null signed out; undefined unknown (api/me failed,
   //   or a 503 because the session keys can't be read: that is not "signed out").
   //   writesOn: whether group writes are on in this env (api/me says so either way).
-  let me, writesOn = false;
+  //   meLoaded: api/me has answered or failed, so me's undefined means "unknown", not "not yet".
+  //   own: {user, value}, intro.ownChart's answer for that signed-in name (AOTY-110). A value for
+  //   another name (a sign-out, then someone else) counts as pending.
+  let me, writesOn = false, meLoaded = false, own = null;
   const canWrite = () => !!me && writesOn;
 
   async function loadMe() {
@@ -1413,8 +1429,17 @@
     } else {
       me = undefined;
     }
+    meLoaded = true;
     renderAccount();
     if (canWrite()) loadGroupCount();
+    if (me) loadOwnChart(me.username);
+  }
+
+  // Whether the signed-in visitor has a chart of their own: one status read per page load.
+  async function loadOwnChart(user) {
+    const r = await apiCall("GET", `users/${encodeURIComponent(user)}/status`);
+    own = {user, value: intro.ownChart(r.status, r.body)};
+    renderMakePrompt();
   }
 
   // Where a sign-in starts: back to this page, minus a failed sign-in's mark. startGroup comes
@@ -1464,6 +1489,7 @@
   function renderAccount() {
     renderThemeTools();  // the theme picker is the page owner's (AOTY-65)
     renderGroupsPrompts();
+    renderMakePrompt();  // every change of who's signed in comes through here (AOTY-110)
     const row = $("account-row");
     $("account").hidden = me === undefined || !writesOn;
     $("account-tag").hidden = me !== null;
@@ -1512,6 +1538,25 @@
     track("event", "groups_prompt", {at: "chart"});
     openMyGroups($("groups-cta-start"), true);
   });
+
+  // "ready to see your chart?" under a painted chart (AOTY-110), for a visitor with no chart of
+  // their own: intro.makePromptShown has the rule. Worked out from the page as it is now, never
+  // cached: a group's "pressing" panel has a share target but no chart (current is null).
+  let makeTouched = false;  // the visitor typed in the form: never prefill over it
+  function renderMakePrompt() {
+    const group = !!shareTarget && shareTarget.kind === "group";
+    const pageUsers = !current ? [] : group ? (current.members || []) : [routeName()].filter(Boolean);
+    const shown = intro.makePromptShown({
+      painted: !!shareTarget && current !== null, meLoaded, me,
+      own: me && own && own.user === me.username ? own.value : undefined,
+      mine: mineNames(), pageUsers,
+    });
+    $("make-cta").hidden = !shown;
+    // Signed in without a chart: their name is the one they'd type.
+    if (shown && me && !makeTouched && !$("make-name").value) $("make-name").value = me.username;
+  }
+  bindLookup($("make-form"), "chart");
+  $("make-name").addEventListener("input", () => { makeTouched = true; });
 
   // Back from a sign-in started at a groups prompt: open "start a group", and take the mark out of
   // the address so a reload doesn't open it again.
@@ -1785,6 +1830,7 @@
     $("page-tools").hidden = !target;
     chartPrompt = !!target && target.kind === "user";
     renderGroupsPrompts();
+    renderMakePrompt();
     if (!target || target.kind !== "group") {
       $("edit").hidden = true;
       $("edit-toggle").hidden = true;

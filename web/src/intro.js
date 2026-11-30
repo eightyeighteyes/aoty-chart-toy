@@ -69,7 +69,51 @@
     return `https://www.last.fm/user/${encodeURIComponent(String(name))}`;
   }
 
-  const api = {USERNAME_RE, MESSAGES, cleanName, outcome, lastfmUserUrl};
+  // ---- "ready to see your chart?" under a chart (AOTY-110) ---------------------------------------
+
+  // Whether the signed-in visitor has a chart of their own, from GET api/users/<me>/status: true
+  // once one is built or while their sync is running (it's being pressed already), false for a known
+  // row with neither or an unknown user (404), null when the check failed.
+  const RUNNING = ["queued", "reading", "building"];
+  function ownChart(status, body) {
+    if (status === 404) return false;
+    if (status !== 200 || !body || typeof body !== "object") return null;
+    return !!body.chart_built_at || RUNNING.includes(body.stage);
+  }
+
+  // Whether the panel shows. painted: a chart is on screen. meLoaded: api/me has answered or failed.
+  // me: {username} signed in, null signed out, undefined unknown. own: ownChart's answer, or
+  // undefined while it's pending. mine: names this browser pressed charts for. pageUsers: the
+  // page's user, or the group's members. Unknown answers show it: the form needs no sign-in.
+  function makePromptShown({painted, meLoaded, me, own, mine, pageUsers}) {
+    if (!painted || !meLoaded) return false;
+    const users = (pageUsers || []).map(u => String(u).toLowerCase());
+    const known = new Set(mine || []);
+    if (me && me.username) known.add(me.username.toLowerCase());
+    if (users.some(u => known.has(u))) return false;
+    if (me) return own === false || own === null;
+    return true;
+  }
+
+  // The remembered names (localStorage aoty-mine): newest first, no repeats, at most MINE_MAX.
+  const MINE_MAX = 5;
+  function remember(list, name) {
+    const n = String(name).toLowerCase();
+    const rest = (Array.isArray(list) ? list : []).filter(x => typeof x === "string" && x !== n);
+    return [n, ...rest].slice(0, MINE_MAX);
+  }
+  // A stored value back into a list: anything malformed reads as none.
+  function readMine(raw) {
+    try {
+      const v = JSON.parse(raw);
+      return Array.isArray(v) ? v.filter(x => typeof x === "string" && USERNAME_RE.test(x)).slice(0, MINE_MAX) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  const api = {USERNAME_RE, MESSAGES, cleanName, outcome, lastfmUserUrl, ownChart, makePromptShown,
+               remember, readMine, MINE_MAX};
   root.aotyIntro = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

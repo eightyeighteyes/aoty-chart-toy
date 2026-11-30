@@ -40,7 +40,9 @@
   // Each event's allowed params: a list of values, or "count" for a small whole number. An
   // unknown event is dropped, and so is any param or value not listed.
   const EVENTS = {
-    intro_submit: {outcome: OUTCOMES},
+    // at: which username form (AOTY-110): the intro's, the one under a chart, or a chart page's
+    // error state.
+    intro_submit: {outcome: OUTCOMES, at: ["intro", "chart", "state"]},
     first_visit_end: {result: ["painted", "none", "stalled", "private", "error"]},
     // A first visit left while still waiting (AOTY-28): the stage only.
     wait_abandoned: {stage: ["queued", "reading", "building", "dating"]},
@@ -205,7 +207,9 @@
       setPage() { gtag("set", fields()); },
       event,
       // The intro form's answer (intro.outcome's result, or a cleanName refusal as {message}).
-      introSubmit(result, messages) { event("intro_submit", {outcome: outcomeCode(result, messages)}); },
+      introSubmit(result, messages, at = "intro") {
+        event("intro_submit", {outcome: outcomeCode(result, messages), at});
+      },
       markSignIn() { store(() => storage.setItem(SIGNIN_KEY, "1")); },
       // After api/me answers: counts a sign-in this browser started, once.
       checkSignIn(me, failed) {

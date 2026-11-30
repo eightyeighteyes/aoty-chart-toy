@@ -562,6 +562,10 @@ html.has-aurora .account, html.has-aurora .more h2 {
 .groups-cta-text { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; flex: 1 1 24ch; }
 .groups-cta-go { display: inline-block; text-decoration: none; border-color: var(--accent-2); }
 .groups-cta-go:hover { border-color: var(--ink); }
+/* "ready to see your chart?" (AOTY-110): the same panel, with the intro's form on a row of its own.
+   "compare with friends" follows it closely, as a second panel of the same kind. */
+.make-form { flex-basis: 100%; margin-top: 10px; }
+.make-cta:not([hidden]) + .groups-cta { margin-top: 16px; }
 
 /* The intro (AOTY-23). */
 .intro { max-width: 720px; margin: 0 auto; padding: 64px 40px 72px; }

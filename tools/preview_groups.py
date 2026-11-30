@@ -127,6 +127,8 @@ class FakeGroups:
         out["everywhere"] = True
       return 200, out, [("Set-Cookie", f"{COOKIE}=; Path={base}; Max-Age=0; SameSite=Lax")]
     if path == "api/me" and method == "GET":
+      if user == "me-down":  # AOTY-110: sign-in unknown (the session keys can't be read)
+        return 503, {"error": "signin_unavailable"}, []
       if not user:
         return 401, {"error": "signed_out", "group_writes": True}, []
       return 200, {"username": user, "group_writes": True}, []

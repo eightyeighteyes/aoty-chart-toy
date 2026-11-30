@@ -50,6 +50,8 @@ test("events keep only listed params and values", () => {
   assert.equal(clean("constructor", {}), null);
   assert.deepEqual(clean("intro_submit", {outcome: "ok", name: "alice"}), {outcome: "ok"});
   assert.deepEqual(clean("intro_submit", {outcome: "alice"}), {});
+  assert.deepEqual(clean("intro_submit", {outcome: "ok", at: "state"}), {outcome: "ok", at: "state"});
+  assert.deepEqual(clean("intro_submit", {outcome: "ok", at: "alice"}), {outcome: "ok"});
   assert.deepEqual(clean("control_change", {control: "filter", value: "member"}), {control: "filter", value: "member"});
   assert.deepEqual(clean("control_change", {control: "filter", value: "alice"}), {control: "filter"});
   assert.deepEqual(clean("group_loaded", {group_size: 25}), {group_size: 25});
@@ -198,8 +200,10 @@ test("the intro's answer is sent as its code", () => {
   const p = fakePage(BASE);
   p.stats.introSubmit({message: MESSAGES.private}, MESSAGES);
   p.stats.introSubmit({go: "Alice"}, MESSAGES);
-  const sent = p.calls().filter(c => c[1] === "intro_submit").map(c => c[2].outcome);
-  assert.deepEqual(sent, ["private", "ok"]);
+  p.stats.introSubmit({go: "Alice"}, MESSAGES, "chart");
+  const sent = p.calls().filter(c => c[1] === "intro_submit").map(c => c[2]);
+  // Which form (AOTY-110): the intro's by default.
+  assert.deepEqual(sent.map(s => [s.outcome, s.at]), [["private", "intro"], ["ok", "intro"], ["ok", "chart"]]);
   NOOP.introSubmit({go: "Alice"}, MESSAGES);  // the no-id wrapper takes the same calls
 });
 

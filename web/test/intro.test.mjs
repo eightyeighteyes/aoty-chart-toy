@@ -4,7 +4,63 @@ import {createRequire} from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const {cleanName, outcome, MESSAGES, lastfmUserUrl} = require("../src/intro.js");
+const {cleanName, outcome, MESSAGES, lastfmUserUrl, ownChart, makePromptShown, remember, readMine, MINE_MAX} =
+  require("../src/intro.js");
+
+// ---- "ready to see your chart?" (AOTY-110) ----
+
+test("ownChart: built or being pressed is a chart; a bare row or unknown user isn't; a failure is unknown", () => {
+  assert.equal(ownChart(200, {stage: "idle", chart_built_at: 1700000000}), true);
+  for (const stage of ["queued", "reading", "building"]) assert.equal(ownChart(200, {stage, chart_built_at: null}), true, stage);
+  assert.equal(ownChart(200, {stage: "idle", chart_built_at: null}), false);
+  assert.equal(ownChart(200, {stage: "error", reason: "private"}), false);
+  assert.equal(ownChart(404, {error: "unknown user"}), false);
+  for (const [status, body] of [[0, null], [503, {}], [500, null], [200, null], [429, {}]]) {
+    assert.equal(ownChart(status, body), null, String(status));
+  }
+});
+
+const base = {painted: true, meLoaded: true, me: null, own: undefined, mine: [], pageUsers: ["alice"]};
+
+test("the prompt waits for a painted chart and for api/me", () => {
+  assert.equal(makePromptShown({...base, painted: false}), false);
+  assert.equal(makePromptShown({...base, meLoaded: false}), false);
+  assert.equal(makePromptShown(base), true);  // signed out
+  assert.equal(makePromptShown({...base, me: undefined}), true);  // api/me failed: show
+});
+
+test("signed in: hidden while the own-chart check is pending and when they have one", () => {
+  const me = {username: "zed"};
+  assert.equal(makePromptShown({...base, me, own: undefined}), false);
+  assert.equal(makePromptShown({...base, me, own: true}), false);
+  assert.equal(makePromptShown({...base, me, own: false}), true);
+  assert.equal(makePromptShown({...base, me, own: null}), true);  // the check failed: show
+});
+
+test("never on the visitor's own page or a group they're in, signed in or remembered", () => {
+  assert.equal(makePromptShown({...base, me: {username: "Alice"}, own: false}), false);
+  assert.equal(makePromptShown({...base, mine: ["alice"]}), false);
+  assert.equal(makePromptShown({...base, mine: ["bob"], pageUsers: ["carol", "Bob"]}), false);
+  assert.equal(makePromptShown({...base, mine: ["bob"], pageUsers: ["carol"]}), true);
+  assert.equal(makePromptShown({...base, pageUsers: undefined}), true);
+});
+
+test("remembered names: newest first, no repeats, capped", () => {
+  assert.deepEqual(remember([], "Alice"), ["alice"]);
+  assert.deepEqual(remember(["bob", "alice"], "alice"), ["alice", "bob"]);
+  let list = [];
+  for (let i = 0; i < MINE_MAX + 3; i++) list = remember(list, `u${i}`);
+  assert.equal(list.length, MINE_MAX);
+  assert.equal(list[0], `u${MINE_MAX + 2}`);
+  assert.deepEqual(remember(null, "x"), ["x"]);
+});
+
+test("a stored list that's malformed reads as none, and bad entries are dropped", () => {
+  assert.deepEqual(readMine(null), []);
+  assert.deepEqual(readMine("not json"), []);
+  assert.deepEqual(readMine('{"a":1}'), []);
+  assert.deepEqual(readMine('["alice", 3, "Bad Name", ".x", "bob"]'), ["alice", "bob"]);
+});
 
 test("names are trimmed and lowercased", () => {
   assert.deepEqual(cleanName("  AliCe "), {name: "alice"});
