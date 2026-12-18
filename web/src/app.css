@@ -688,3 +688,33 @@ li:hover > .row { background: color-mix(in srgb, var(--panel) 92%, var(--ink)); 
   .tool-bar .theme-row { order: 3; flex-basis: auto; align-self: stretch; }
   .page-tools { order: 4; margin-left: 0; }
 }
+
+/* ---- the year picker (AOTY-120; UI Designer's spec) ---------------------------------------------
+   The heading's year is a button styled as the heading: the .year gradient stays (its text is
+   transparent, so the underline and caret take --accent-2), and the caret only changes opacity, so
+   nothing shifts. No transforms (Seam fix). */
+.year-pick { font: inherit; letter-spacing: inherit; line-height: inherit; padding: 0; border: 0; cursor: pointer;
+  white-space: nowrap; text-decoration-color: var(--accent-2); text-decoration-thickness: .05em;
+  text-underline-offset: .08em; }
+.year-caret { width: .26em; height: .16em; margin-left: .12em; vertical-align: .18em; fill: none;
+  stroke: var(--accent-2); stroke-width: 2; opacity: 0; transition: opacity .15s; }
+.year-pick:hover { text-decoration-line: underline; }
+.year-pick:hover .year-caret, .year-pick:focus-visible .year-caret { opacity: 1; }
+.year-pick:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 4px; border-radius: 8px; }
+@media (hover: none) { .year-caret { opacity: .7; } }
+.year-row:has(> :not([hidden])) { margin-top: 12px; }
+.years-hint { color: var(--muted); margin: 4px 0 12px; font-size: 14px; }
+.decades { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; margin-bottom: 10px; }
+.decades button { height: 36px; }
+.year-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.year-grid a { display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 10px;
+  border: 1px solid var(--line); color: var(--ink); text-decoration: none; font: 600 15px Inter, sans-serif;
+  font-variant-numeric: tabular-nums; }
+.year-grid a:hover, .year-grid a:focus-visible { border-color: var(--accent-2); }
+.year-grid a[aria-current="page"] { background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: var(--on-accent); border-color: transparent; }
+.decades button { border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--ink);
+  font: 600 14px Inter, sans-serif; cursor: pointer; }
+.decades button[aria-pressed="true"] { background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: var(--on-accent); border-color: transparent; }
+.decades button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }

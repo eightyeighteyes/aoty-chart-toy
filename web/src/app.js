@@ -278,9 +278,31 @@
     else h1.textContent = name;
     if (year) {
       h1.appendChild(document.createElement("br"));
-      const y = h1.appendChild(document.createElement("span"));
+      // A user page's year opens the year picker (AOTY-120); a group's stays text until AOTY-122.
+      const pickable = routeGroup() === null && routeName() !== null;
+      const y = h1.appendChild(document.createElement(pickable ? "button" : "span"));
       y.className = "year";
       y.textContent = year;
+      if (pickable) {
+        y.type = "button";
+        y.id = "year-pick";
+        y.classList.add("year-pick");
+        y.setAttribute("aria-haspopup", "dialog");
+        y.setAttribute("aria-label", `pick a year, showing ${year}`);
+        const svg = y.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "svg"));
+        svg.setAttribute("class", "year-caret");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("viewBox", "0 0 10 6");
+        const path = svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path"));
+        path.setAttribute("d", "M1 1l4 4 4-4");
+        // A pick is a page load (below); the button takes focus back on the page it led to.
+        try {
+          if (sessionStorage.getItem("aoty-focus-year") === "1") {
+            sessionStorage.removeItem("aoty-focus-year");
+            y.focus();
+          }
+        } catch (_) {}
+      }
     }
     document.title = year ? `${name}'s ${NAME} ${year} · a kamp toy` : TITLE;
   }
@@ -509,7 +531,9 @@
     // The page's background stays (AOTY-96): themeForChart, below, makes it calmer and gives it
     // the #1's colours.
     current = chart;
+    noteFloor(chart.earliest_year);
     heading(display, chart.year, lower);
+    renderWindow();
     $("controls").hidden = false;
     pageTools({kind: "user", id: display, name: display});
     const updated = new Date(chart.generated_at);
@@ -545,7 +569,8 @@
 
   async function showUser(raw) {
     const lower = raw.toLowerCase();
-    heading(raw, "");
+    heading(raw, routeWindow().year);
+    renderWindow();
     if (!USERNAME_RE.test(lower)) {
       state("that isn't a last.fm username", "they're letters, numbers, dots, dashes and underscores. try another?", true);
       return;
@@ -1112,6 +1137,9 @@
     }
 
     async function handle(s) {
+      noteFloor(s.earliest_year);
+      if (typeof s.registered_year === "number") pageRegistered = s.registered_year;
+      renderWindow();
       const w = routeWindow();
       if (typeof s.registered_year === "number" && w.year < s.registered_year) {
         // Before the user's first scrobble (AOTY-118): listened that year can only be empty, so the
@@ -1663,6 +1691,98 @@
     $("account-msg").textContent = "sign-in didn't go through. try again?";
     return true;
   }
+
+  // ---- the year picker and the window switch (AOTY-120) ---------------------------------------
+  //
+  // A pick is a page load, not pushState: the page's watcher, its first-visit state and its loader
+  // all start clean, and Back and Forward walk the years the browser's own way. The picked year's
+  // button takes focus back on the new page (sessionStorage, a convenience only).
+  let pageFloor = null, pageRegistered = null;
+
+  // The floor is the lowest earliest_year any of the page's charts or statuses carried, so the range
+  // never jumps up between them (charts built before AOTY-116 have none).
+  function noteFloor(y) {
+    if (Number.isInteger(y) && (pageFloor === null || y < pageFloor)) pageFloor = y;
+  }
+
+  function goTo(path, focusYear) {
+    if (focusYear) { try { sessionStorage.setItem("aoty-focus-year", "1"); } catch (_) {} }
+    location.assign(`${BASE}${path}${location.search}`);
+  }
+
+  function renderWindow() {
+    const sw = $("window-switch");
+    if (!sw) return;
+    const name = routeName();
+    const w = routeWindow(), nowMs = years.now(document);
+    // Before the account's first scrobble the window is forced: #year-note says why, in its place.
+    const forced = typeof pageRegistered === "number" && w.year < pageRegistered;
+    sw.hidden = !name || routeGroup() !== null || forced || !years.showsWindow(w.year, nowMs);
+    const [listened, since] = sw.querySelectorAll("button");
+    listened.textContent = `in ${w.year}`;
+    since.textContent = `since ${w.year}`;
+    listened.setAttribute("aria-pressed", String(!w.all));
+    since.setAttribute("aria-pressed", String(w.all));
+  }
+
+  $("window-switch").addEventListener("click", e => {
+    const b = e.target.closest("button");
+    const name = routeName();
+    if (!b || !name || b.getAttribute("aria-pressed") === "true") return;
+    const all = b.dataset.all === "1", w = routeWindow();
+    track("event", "control_change", {control: "window", value: all ? "1" : "0"});
+    goTo(years.routePath({kind: "user", name, year: w.year, all}), false);
+  });
+
+  function renderYears(decade) {
+    const name = routeName(), w = routeWindow(), nowMs = years.now(document);
+    const picker = years.pickerYears(years.pickerRange(nowMs, pageFloor), w.year);
+    const decades = $("decades");
+    decades.hidden = picker.decades.length < 2;
+    decades.replaceChildren(...picker.decades.map(d => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = `${d}s`;
+      b.dataset.decade = String(d);
+      b.setAttribute("aria-pressed", String(d === decade));
+      return b;
+    }));
+    $("year-grid").replaceChildren(...(picker.years[decade] || []).map(y => {
+      const a = document.createElement("a");
+      a.href = `${BASE}${years.pickPath(name, y, w.all, nowMs, pageRegistered)}`;
+      a.textContent = String(y);
+      a.dataset.year = String(y);
+      if (y === w.year) a.setAttribute("aria-current", "page");
+      return a;
+    }));
+  }
+
+  function openYears(opener) {
+    const w = routeWindow();
+    renderYears(years.pickerYears(years.pickerRange(years.now(document), pageFloor), w.year).open);
+    openDialog($("years"), opener, $("years-close"));
+  }
+
+  $("title").addEventListener("click", e => {
+    const b = e.target.closest("#year-pick");
+    if (b) openYears(b);
+  });
+  $("decades").addEventListener("click", e => {
+    const b = e.target.closest("button[data-decade]");
+    if (b) renderYears(Number(b.dataset.decade));
+  });
+  $("year-grid").addEventListener("click", e => {
+    const a = e.target.closest("a[data-year]");
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;  // new tabs as usual
+    e.preventDefault();
+    const y = Number(a.dataset.year);
+    const all = a.pathname.endsWith("/all");
+    track("event", "year_pick", {year: y, all: all ? "1" : "0"});
+    $("years").close();
+    goTo(a.pathname.slice(BASE.length), true);
+  });
+  $("years-close").addEventListener("click", () => $("years").close());
+  $("years").addEventListener("click", e => { if (e.target === $("years")) $("years").close(); });
 
   // ---- dialogs ----------------------------------------------------------------------------------
   //

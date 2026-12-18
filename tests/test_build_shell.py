@@ -449,3 +449,15 @@ def test_the_page_loads_charts_through_the_generation_loader(tmp_path):
   js = (bs.SRC / "app.js").read_text()
   assert "aotyPageLoad" in js and "createLoader(" in js and "userLoader.load(" in js
   assert '<p class="year-note" id="year-note" hidden></p>' in html
+
+
+def test_the_year_picker_and_window_switch_are_in_the_shell(tmp_path):
+  # AOTY-120: the picker is a plain .sheet dialog (not .preview: no 520 px width, no overflow clip), the
+  # switch starts hidden, and neither adds a live region (LIVE_REGIONS is unchanged).
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  assert '<dialog class="sheet" id="years" aria-labelledby="years-title">' in html
+  assert 'id="window-switch" role="group" aria-label="count plays" hidden>' in html
+  assert html.index('id="window-switch"') < html.index('id="year-note"')  # the note takes the switch's row
+  js = (bs.SRC / "app.js").read_text()
+  assert 'location.assign(' in js and "year_pick" in js  # a pick is a page load, counted

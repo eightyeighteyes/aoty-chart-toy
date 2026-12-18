@@ -297,3 +297,10 @@ test("a username in a year page's path or referrer never reaches a hit (AOTY-118
     assert.ok(!sent.includes(name), path + ": " + sent);
   }
 });
+
+test("year_pick and the window switch send a year and a flag, nothing else (AOTY-120)", () => {
+  assert.deepEqual(clean("year_pick", {year: 2020, all: "1", name: "zzsentinel"}), {year: 2020, all: "1"});
+  assert.deepEqual(clean("year_pick", {year: "2020", all: true}), {});  // only an int year, only "1"/"0"
+  assert.deepEqual(clean("year_pick", {year: 99999}), {});
+  assert.deepEqual(clean("control_change", {control: "window", value: "0"}), {control: "window", value: "0"});
+});
