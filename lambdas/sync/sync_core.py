@@ -16,6 +16,7 @@ import calendar
 from collections import Counter
 
 from common.albumkey import album_key, is_complete, join_key, split_key
+from common.config import current_year
 from common.covers import PLACEHOLDER, cover, image_url  # noqa: F401  (PLACEHOLDER: the chart builder's)
 
 STORE_VERSION = 1
@@ -33,6 +34,10 @@ CAP_ROWS = 950  # responses are capped at ~1,000 rows; at or above this, split t
 MIN_SPLIT = DAY
 HOT_N = 150  # the user's top albums by plays go to mb-hot; the rest to mb-cold
 REQUEUE_AFTER = 7 * DAY
+
+
+class OutOfTime(Exception):
+  """fetch_range stopped before a call it might not finish (its check said so): nothing is lost."""
 
 
 class CapError(Exception):
@@ -59,6 +64,39 @@ def week_ranges(year, now):
     ranges.append((frm, to))
     frm, b = to, b + WEEK
   return ranges
+
+
+def ranges_for(store, now):
+  """The ranges a store is fetched in (AOTY-117).
+
+  A year already fetched in weeks keeps its weeks and settles as weeks: every year synced before M4,
+  and the year that has just ended, so a store never switches format and no bucket is counted
+  twice. A year that's entirely past and never fetched is one whole-year range, split on the cap by
+  fetch_range: AOTY-115 measured 3-371 calls for a whole history this way against 51-1,221 in weeks.
+  The store remembers the choice ("ranges": "year").
+  """
+  year = store["year"]
+  if store.get("ranges") == "year" or (not store["weeks"] and year < current_year(now)):
+    store["ranges"] = "year"
+    return [year_bounds(year)]
+  return week_ranges(year, now)
+
+
+def is_past(store, now):
+  return store["year"] < current_year(now)
+
+
+def settled(store, now):
+  """A past year with nothing left to fetch: final, so a sync of it costs no Last.fm call.
+  (Back-dated imports after this are ignored, and the monthly full pass is the current year's only.)"""
+  return is_past(store, now) and not weeks_to_fetch(store, ranges_for(store, now))
+
+
+def empty_year(store, now):
+  """Mark a year before the user's registration fetched, with no plays: settled, no calls."""
+  store["ranges"] = "year"
+  start, end = year_bounds(store["year"])
+  store["weeks"] = {str(start): {"to": end, "fetched_at": max(now, end + SETTLE), "plays": {}}}
 
 
 def new_store(year):
@@ -96,15 +134,21 @@ def full_pass_start(store, now):
   return started
 
 
-def fetch_range(fetch, frm, to):
-  """fetch(frm, to) -> rows, splitting in halves while a response looks capped."""
+def fetch_range(fetch, frm, to, check=None):
+  """fetch(frm, to) -> rows, splitting in halves while a response looks capped.
+
+  check, if given, is called before every call and returns False when there isn't time for one: then
+  OutOfTime is raised and the caller keeps nothing of the range (a whole past year is one range).
+  """
+  if check is not None and not check():
+    raise OutOfTime(f"stopped before [{frm}, {to})")
   rows = fetch(frm, to)
   if len(rows) < CAP_ROWS:
     return rows
   if to - frm <= MIN_SPLIT:
     raise CapError(f"{len(rows)} rows for a {to - frm} s range")
   mid = frm + (to - frm) // 2
-  return fetch_range(fetch, frm, mid) + fetch_range(fetch, mid, to)
+  return fetch_range(fetch, frm, mid, check) + fetch_range(fetch, mid, to, check)
 
 
 def _text(v):
