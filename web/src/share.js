@@ -14,14 +14,17 @@
   const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
 
   // The link for a user page (kind "user", id = the name in its display casing) or a group
-  // (kind "group", id = the slug).
-  function shareUrl({origin, base, short, kind, id}) {
+  // (kind "group", id = the slug). year and all (AOTY-121): the chart's year and window, which the
+  // link always carries, the default year's too, so a link keeps meaning what it meant when shared
+  // (kamp-site's aoty-short.js routes /<Name>/<year>[/all] and /g/<slug>/<year>[/all]).
+  function shareUrl({origin, base, short, kind, id, year, all}) {
     const name = String(id ?? "");
+    const span = Number.isInteger(year) ? `/${year}${all ? "/all" : ""}` : "";
     if (short) {
-      if (kind === "user" && SHORT_NAME_RE.test(name)) return `https://${short}/${name}`;
-      if (kind === "group" && SLUG_RE.test(name)) return `https://${short}/g/${name}`;
+      if (kind === "user" && SHORT_NAME_RE.test(name)) return `https://${short}/${name}${span}`;
+      if (kind === "group" && SLUG_RE.test(name)) return `https://${short}/g/${name}${span}`;
     }
-    return `${origin}${base}${kind === "group" ? "group" : "user"}/${encodeURIComponent(name)}`;
+    return `${origin}${base}${kind === "group" ? "group" : "user"}/${encodeURIComponent(name)}${span}`;
   }
 
   // The system share sheet, on touch devices only (user decision 2026-11-27): desktop browsers
@@ -35,8 +38,10 @@
 
   // The shared title, from the page's name and year. Never document.title: during a first visit's
   // queue it reads "(#12) …".
-  function shareTitle({kind, name, year, product}) {
-    return kind === "group" ? `${name} · ${product} ${year}` : `${name}'s ${product} ${year}`;
+  // A since-release chart adds ", since release" (AOTY-121, Brand Guardian).
+  function shareTitle({kind, name, year, product, all}) {
+    const rest = `${product} ${year}${all ? ", since release" : ""}`;
+    return kind === "group" ? `${name} · ${rest}` : `${name}'s ${rest}`;
   }
 
   // The link buttons' labels: "share" whether a tap opens the share sheet or copies (AOTY-98). A
@@ -110,9 +115,9 @@
   // The texts sharecard.compose draws for a subject (imageSubject's): its albums' titles and
   // artists, its name, the year, the link and a group's member count. The page's share image and
   // the card Lambda's link preview card (AOTY-91) both come from here, so they say the same.
-  function cardTexts(subject, year, url, count = 1) {
+  function cardTexts(subject, year, url, count = 1, all = false) {
     const albums = subject.albums.slice(0, count).map(a => ({title: a.album, artist: a.artist}));
-    return {albums, name: subject.name, year, url, kind: subject.kind, played: subject.played};
+    return {albums, name: subject.name, year, all: !!all, url, kind: subject.kind, played: subject.played};
   }
 
   // The preview's alt text (AOTY-98), from cardTexts': whose it is, then every album drawn, in

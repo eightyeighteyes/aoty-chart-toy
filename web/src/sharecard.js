@@ -220,31 +220,35 @@
   // A person's is always 's, as share.shareTitle (user, 2026-11-27: "chris's"). A group's is its
   // name, then the rest (AOTY-71, user decision 2026-11-27), as share.shareTitle's group form.
   // count > 1 is a top N (AOTY-73, user decision 2026-11-27): "alice's top 3 albums of 2026".
-  function caption(name, year, kind = "user", count = 1) {
-    return kind === "group" ? `${name} · ${captionRest(year, count)}` : `${name}'s ${captionRest(year, count)}`;
+  // all (AOTY-121): a since-release chart's caption ends ", since release" (Brand Guardian), in the
+  // part captionFitted never cuts.
+  function caption(name, year, kind = "user", count = 1, all = false) {
+    return kind === "group" ? `${name} · ${captionRest(year, count, all)}` : `${name}'s ${captionRest(year, count, all)}`;
   }
-  const captionRest = (year, count = 1) => (count > 1 ? `top ${count} albums of ${year}` : `album of the year ${year}`);
+  const captionRest = (year, count = 1, all = false) =>
+    (count > 1 ? `top ${count} albums of ${year}` : `album of the year ${year}`) + (all ? ", since release" : "");
   // The printed link, without its scheme.
   function printedUrl(url) {
     return String(url || "").replace(/^https?:\/\//, "");
   }
   // aoty-2026-alice.png: letters, digits, - and _ only (USERNAME_RE allows a "."). A story is
-  // aoty-2026-alice-story.png, so both can sit side by side in a downloads folder.
-  function fileName(name, year, format = DEFAULT_FORMAT) {
+  // aoty-2026-alice-story.png, so both can sit side by side in a downloads folder. A since-release
+  // chart's is aoty-2020-all-alice.png (AOTY-121), "-all" beside the year as in its path.
+  function fileName(name, year, format = DEFAULT_FORMAT, all = false) {
     const safe = String(name ?? "").normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^A-Za-z0-9_-]+/g, "-")
         .replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 64);
     const suffix = FORMATS[formatOf(format)].suffix;
-    return `aoty-${year}${safe ? `-${safe}` : ""}${suffix ? `-${suffix}` : ""}.png`;
+    return `aoty-${year}${all ? "-all" : ""}${safe ? `-${safe}` : ""}${suffix ? `-${suffix}` : ""}.png`;
   }
 
   // The caption as drawn. A group name that's too long is cut, never the year after it: at the
   // smallest size, the name loses characters until "name… · album of the year 2026" fits.
   function captionFitted(texts, box, font, measure, count = 1) {
-    const full = caption(texts.name, texts.year, texts.kind, count);
+    const full = caption(texts.name, texts.year, texts.kind, count, texts.all);
     if (texts.kind !== "group") return full;
     const fit = fitText({text: full, maxWidth: box.w, maxLines: box.lines, sizes: box.sizes, font, measure});
     if (!fit.cut) return full;
-    const f = font(box.sizes[box.sizes.length - 1]), rest = ` · ${captionRest(texts.year, count)}`;
+    const f = font(box.sizes[box.sizes.length - 1]), rest = ` · ${captionRest(texts.year, count, texts.all)}`;
     const name = graphemes(String(texts.name ?? "").replace(/\s+/g, " ").trim());
     while (name.length && measure(name.join("").trimEnd() + ELLIPSIS + rest, f) > box.w) name.pop();
     return name.join("").trimEnd() + ELLIPSIS + rest;
@@ -368,7 +372,7 @@
     const artists = albums.map(a => a.artist || "").join(" ");
     const body = `${artists} ${printedUrl(texts.url)} ${texts.played || ""}`;
     return [[F.display(40), display], [F.body(30, 500), body],
-            [F.body(30, 600), caption(texts.name, texts.year, texts.kind, count)], [F.brand(28), "a kamp toy"]];
+            [F.body(30, 600), caption(texts.name, texts.year, texts.kind, count, texts.all)], [F.brand(28), "a kamp toy"]];
   }
 
   const api = {FORMATS, DEFAULT_FORMAT, formatOf, MARK, layout, fonts, palette, PALETTE, graphemes, wrap, fitText, caption, printedUrl,

@@ -665,7 +665,8 @@
 
   // The link to a page (AOTY-84): {kind: "user" | "group", id}. Short on prod, else the page's
   // own address, never with a query.
-  const linkFor = target => share.shareUrl({origin: location.origin, base: BASE, short: SHORT, ...target});
+  // Every link carries the page's year and window (AOTY-121); a member's link is their page for the same.
+  const linkFor = target => share.shareUrl({origin: location.origin, base: BASE, short: SHORT, ...routeWindow(), ...target});
   // The first visit's queue line names the page's link, in the casing the address bar shows.
   const queueUrl = () => linkFor({kind: "user", id: routeName() || ""});
 
@@ -2048,7 +2049,8 @@
     span.textContent = url.replace(/^https?:\/\//, "");
     span.hidden = true;
     const year = current ? current.year : YEAR;
-    const data = {url, title: share.shareTitle({kind: target.kind, name: target.name, year, product: NAME})};
+    const data = {url, title: share.shareTitle({kind: target.kind, name: target.name, year, product: NAME,
+                                                all: routeWindow().all})};
     let shown = false;
     if (native(data)) {
       sharing = true;
@@ -2122,9 +2124,9 @@
     const s = cardSubject();
     if (!s) return null;
     const format = cardFormat(s), shown = s.albums.slice(0, sc.FORMATS[format].count);
-    const texts = share.cardTexts(s, current.year, linkFor(s.link), shown.length);  // as the card Lambda's (AOTY-91)
+    const texts = share.cardTexts(s, current.year, linkFor(s.link), shown.length, !!current.all);  // as the card Lambda's (AOTY-91)
     // A group's file is named by its slug: its name may be all emoji or CJK, which fileName drops.
-    const file = sc.fileName(s.kind === "group" ? s.link.id : s.name, current.year, format);
+    const file = sc.fileName(s.kind === "group" ? s.link.id : s.name, current.year, format, !!current.all);
     const urls = shown.map(a => (a.art ? [a.art, ...(a.fallbacks || [])] : []));
     const tokens = shownTokens;
     const key = JSON.stringify([format, current.generated_at, texts, urls.map(u => u[0] || ""), tokens]);

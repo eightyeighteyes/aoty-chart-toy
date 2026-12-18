@@ -125,7 +125,7 @@ test("a card's texts are its albums' titles and artists, the name, year, link an
   const albums = [{album: "Blue Lines", artist: "Massive Attack"}, {album: "Dummy", artist: "Portishead"}];
   const s = {kind: "group", name: "Full House", albums, played: "3 of 4 members"};
   assert.deepEqual(cardTexts(s, 2026, "https://aoty.kamp.fm/g/full-house"), {
-    albums: [{title: "Blue Lines", artist: "Massive Attack"}], name: "Full House", year: 2026,
+    albums: [{title: "Blue Lines", artist: "Massive Attack"}], name: "Full House", year: 2026, all: false,
     url: "https://aoty.kamp.fm/g/full-house", kind: "group", played: "3 of 4 members",
   });
   assert.equal(cardTexts(s, 2026, "u", 3).albums.length, 2);  // fewer when fewer rank
@@ -201,4 +201,24 @@ test("the preview's alt text names whose it is and every album drawn (AOTY-98)",
   assert.equal(previewAlt({kind: "user", name: "alice", albums: [a("A", "X"), a("B", "Y"), a("C", "Z")]}),
                "alice's top 3: A by X, B by Y, C by Z");
   assert.equal(previewAlt({kind: "group", name: "Full House", albums: [a("A", "X")]}), "Full House · #1: A by X");
+});
+
+
+// ---- the year and window (AOTY-121) ----
+
+test("every share link carries its year and window, the default year's too", () => {
+  const at = (o) => shareUrl({origin: "https://kamp.fm", base: "/toys/aoty/", short: "aoty.kamp.fm", ...o});
+  assert.equal(at({kind: "user", id: "AliCe", year: 2026}), "https://aoty.kamp.fm/AliCe/2026");
+  assert.equal(at({kind: "user", id: "AliCe", year: 2020, all: true}), "https://aoty.kamp.fm/AliCe/2020/all");
+  assert.equal(at({kind: "group", id: "full-house", year: 2026}), "https://aoty.kamp.fm/g/full-house/2026");
+  assert.equal(at({kind: "user", id: "a", year: 2020}), "https://kamp.fm/toys/aoty/user/a/2020");  // one letter: long form
+  assert.equal(at({kind: "user", id: "AliCe"}), "https://aoty.kamp.fm/AliCe");  // no year given: as before
+});
+
+test("a since-release title says so (Brand Guardian's copy)", () => {
+  const t = (o) => shareTitle({product: "albums of the year", ...o});
+  assert.equal(t({kind: "user", name: "alice", year: 2020, all: true}), "alice's albums of the year 2020, since release");
+  assert.equal(t({kind: "group", name: "Full House", year: 2020, all: true}),
+               "Full House · albums of the year 2020, since release");
+  assert.equal(t({kind: "user", name: "alice", year: 2020}), "alice's albums of the year 2020");
 });
