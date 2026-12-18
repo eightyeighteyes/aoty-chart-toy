@@ -56,6 +56,7 @@ import og
 
 from common import dynamo, lastfm
 from common import groups as grp
+from common import yearfields as yf
 from common.albumkey import join_key, split_key
 from common.config import default_year
 from common.username import USERNAME_RE
@@ -130,7 +131,7 @@ def handler(event, context, deps=None):
       _guarded(deps, group_id, totals, build)
   elif event.get("pending"):
     rebuilt = []
-    for row in _pending_users(deps):
+    for row in _pending_users(deps, year):
       totals["checked"] += 1
       _guarded(
         deps, row["username"], totals, lambda r=row: _rebuild_if_resolved(deps, r, year, totals, rebuilt)
@@ -171,13 +172,13 @@ def _guarded(deps, username, totals, fn):
 
 def _build_requested(deps, username, year, requested_at, totals):
   row = _get_user(deps, username)
-  if requested_at and row.get("chart_built_at", 0) >= requested_at:
+  if requested_at and yf.view(row, year).get("chart_built_at", 0) >= requested_at:
     totals["skipped"] += 1
     return
   _count(totals, build(deps, username, row, year, totals))
   # A sync's build: the groups this user is in get their new plays too (AOTY-50), unless a group
   # build since their sync finished already read them (AOTY-55).
-  finished = int(row.get("sync_finished_at") or 0)
+  finished = int(yf.view(row, year).get("sync_finished_at") or 0)
   for group_id in _groups_with(deps, username):
     _guarded(deps, group_id, totals,
              lambda g=group_id: _count(totals, build_group(deps, g, year, member_finished_at=finished, totals=totals)))  # fmt: skip
@@ -258,10 +259,10 @@ def build(deps, username, row, year, totals=None):
   # albums checked = chart_albums - chart_pending, hits = this year's albums found so far.
   # Once the chart ranks anything, the first-visit cover wall (sync's `preview`, AOTY-24) is
   # done with, so status polls stop carrying it.
-  _update_user(deps, username, {
+  _update_user(deps, username, yf.fields({
     "chart_built_at": now, "chart_pending": len(pending), "chart_plays": sum(plays.values()),
     "chart_albums": len(plays), "chart_hits": core.year_hits(plays, items, year),
-  }, remove=("preview",) if chart["rankings"]["album"] else ())  # fmt: skip
+  }, year), remove=("preview",) if chart["rankings"]["album"] else ())  # fmt: skip
   log.info("chart %s: %d albums shown, %d pending", _tag(username), len(chart["albums"]), len(pending))
   return True
 
@@ -276,7 +277,8 @@ def restyle(deps, username):
   Last.fm, no groups. The preview card is redrawn only for a new theme: it's in the theme's
   colours (AOTY-91), and a background is never drawn on it."""
   row = _get_user(deps, username)
-  if not row.get("chart_built_at"):
+  # The one published chart is the default year's until AOTY-119 gives charts per-year paths.
+  if not yf.view(row, default_year(int(deps.clock()))).get("chart_built_at"):
     return False
   prefix = deps.env.get("SITE_PREFIX", "")
   restyled = _restyle_published(deps, chart_key(prefix, username), row.get("theme"), row.get("background"))
@@ -381,7 +383,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     if not USERNAME_RE.match(member):
       continue
     row = _get_user(deps, member)
-    state = grp.member_state(row)
+    state = grp.member_state(yf.view(row, year))
     if row.get("earliest_year") is not None:
       floors.append(row["earliest_year"])  # the group's floor is its members' (AOTY-116)
     store = _load_store(deps, member, year) if state == "ready" else None
@@ -693,12 +695,14 @@ def _lower_earliest(deps, username, year):
       log.warning("earliest_year not saved for %s: %s", _tag(username), _error_code(e) or type(e).__name__)
 
 
-def _pending_users(deps):
-  """Users rows whose last chart had pending albums: [{"username", ...}]."""
+def _pending_users(deps, year):
+  """Users rows whose last chart of year had pending albums: [{"username", ...}]. The year's own
+  chart_pending (common/yearfields): 2026's is the plain name, any other year's is suffixed."""
+  pending, built = yf.field("chart_pending", year), yf.field("chart_built_at", year)
   kwargs = {
     "TableName": deps.env["USERS_TABLE"],
-    "FilterExpression": "chart_pending > :zero",
-    "ProjectionExpression": "username, chart_built_at",
+    "FilterExpression": f"{pending} > :zero",
+    "ProjectionExpression": f"username, {built}",
     "ExpressionAttributeValues": {":zero": {"N": "0"}},
   }
   rows = []

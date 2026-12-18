@@ -190,6 +190,25 @@ class Client:
       raise
     return (data.get("user") or {}).get("name") or user
 
+  def user_profile(self, user):
+    """{"name": Last.fm's casing, "registered": epoch seconds or None}, or None on a definite
+    "User not found". Other errors propagate. registered is the account's first year's floor for
+    syncing any year (AOTY-117): nothing before it is fetched."""
+    try:
+      data = self.call("user.getinfo", user=user)
+    except LastfmError as e:
+      if e.code == NOT_FOUND:
+        return None
+      raise
+    u = data.get("user") or {}
+    reg = u.get("registered")
+    ts = reg.get("unixtime") if isinstance(reg, dict) else reg
+    try:
+      registered = int(ts) if ts not in (None, "") else None
+    except (TypeError, ValueError):
+      registered = None
+    return {"name": u.get("name") or user, "registered": registered or None}
+
   def user_exists(self, user):
     """False only on a definite "User not found"; other errors propagate."""
     return self.user_info(user) is not None

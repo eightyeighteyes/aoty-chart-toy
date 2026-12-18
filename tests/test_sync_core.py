@@ -279,3 +279,65 @@ def test_running_stats_count_albums_and_name_the_most_played():
   plays, meta = core.chart_plays([row("Solo", "EP", 9)])
   core.merge_week(store, (FIRST_BOUNDARY, FIRST_BOUNDARY + core.WEEK), plays, meta, NOV21)
   assert core.running_stats(store) == {"albums": 2, "top_artist": "Solo", "top_album": "EP", "top_plays": 12}
+
+
+# ---- any listening year (AOTY-117) ------------------------------------------------------------
+
+DEC_2026 = calendar.timegm((2026, 12, 18, 12, 0, 0))
+JAN_2027 = calendar.timegm((2027, 1, 10, 12, 0, 0))
+
+
+def test_a_past_year_never_fetched_is_one_whole_year_range():
+  store = core.new_store(2019)
+  assert core.ranges_for(store, DEC_2026) == [core.year_bounds(2019)]
+  assert store["ranges"] == "year"
+
+
+def test_a_year_already_in_weeks_keeps_its_weeks_after_it_ends():
+  # 2026 was synced weekly; in January 2027 it's past but must not switch format.
+  store = core.new_store(2026)
+  first = core.week_ranges(2026, DEC_2026)[0]
+  store["weeks"][str(first[0])] = {"to": first[1], "fetched_at": DEC_2026, "plays": {}}
+  assert core.ranges_for(store, JAN_2027) == core.week_ranges(2026, JAN_2027)
+  assert "ranges" not in store
+
+
+def test_the_current_year_is_weekly():
+  assert core.ranges_for(core.new_store(2026), DEC_2026) == core.week_ranges(2026, DEC_2026)
+
+
+def test_a_past_year_settles_once_fetched_settle_after_it_ended():
+  store = core.new_store(2019)
+  start, end = core.year_bounds(2019)
+  assert not core.settled(store, DEC_2026)  # never fetched
+  store["weeks"][str(start)] = {"to": end, "fetched_at": DEC_2026, "plays": {}}
+  store["ranges"] = "year"
+  assert core.settled(store, DEC_2026)
+  store["weeks"][str(start)]["fetched_at"] = end + core.SETTLE - 1  # the positive control
+  assert not core.settled(store, DEC_2026)
+
+
+def test_the_current_year_is_never_settled():
+  store = core.new_store(2026)
+  for frm, to in core.week_ranges(2026, DEC_2026):
+    store["weeks"][str(frm)] = {"to": to, "fetched_at": DEC_2026 + 10**7, "plays": {}}
+  assert not core.settled(store, DEC_2026)
+
+
+def test_a_year_before_registration_is_empty_and_settled():
+  store = core.new_store(2003)
+  core.empty_year(store, DEC_2026)
+  assert core.settled(store, DEC_2026) and core.year_plays(store) == {}
+
+
+def test_fetch_range_stops_before_a_call_it_has_no_time_for():
+  calls = []
+
+  def fetch(frm, to):
+    calls.append((frm, to))
+    return [{}] * (core.CAP_ROWS if to - frm > core.DAY * 100 else 3)
+
+  budget = iter([True, True, False])
+  with pytest.raises(core.OutOfTime):
+    core.fetch_range(fetch, 0, core.DAY * 365, check=lambda: next(budget))
+  assert len(calls) == 2  # the capped whole, then the first half; the third never started

@@ -68,6 +68,8 @@ import groups_store
 
 from common import backgrounds, dynamo, emf, guardrails, lastfm, session, themes
 from common import groups as grp
+from common import yearfields as yf
+from common.config import default_year
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -260,7 +262,7 @@ def _dispatch(event, context, deps, info):
       info["auth"] = "origin_refused"
       return _response(403, {"error": "forbidden"})
     if action == "status":
-      return get_status(deps, arg)
+      return get_status(deps, arg, event)
     if action in AUTH_ACTIONS:
       return _AUTH_HANDLERS[action](deps, event, headers, arg, base, info)
     source_ip = ((event.get("requestContext") or {}).get("http") or {}).get("sourceIp", "")
@@ -271,7 +273,7 @@ def _dispatch(event, context, deps, info):
       return post_theme(deps, event, headers, arg, info)
     if action == "background":
       return post_background(deps, event, headers, arg, info)
-    return post_sync(deps, arg, headers, ip, trusted, info)
+    return post_sync(deps, arg, headers, ip, trusted, info, event)
   except groups_store.Changed:
     info["group"] = "changed"
     return _response(409, {"error": "changed"})
@@ -288,36 +290,62 @@ def _cooldown(deps):
   return deps.settings().sync_cooldown_seconds
 
 
-def _status(deps, row, now, cooldown):
-  """core.status, with the queue's depth and counters read only for a queued row."""
+def _status(deps, row, now, cooldown, charted=True):
+  """core.status, with the queue's depth and counters read only for a queued row. row: one year's
+  view (common/yearfields.view)."""
   if row.get("state") != "queued":
-    return core.status(row, now, cooldown)
+    return core.status(row, now, cooldown, charted=charted)
   counters = _queue_counters(deps) if row.get("queue_ticket") is not None else None
   concurrency = int(deps.env.get("SYNC_CONCURRENCY") or 2)
-  return core.status(row, now, cooldown, _queue_depth(deps), counters, concurrency)
+  return core.status(row, now, cooldown, _queue_depth(deps), counters, concurrency, charted=charted)
 
 
-def get_status(deps, name):
+def get_status(deps, name, event=None):
+  """GET status[?year=Y[&all=1]] (AOTY-117): that year's sync, or with all the slowest year of its
+  since-release window plus years {done, total}. No year means the default year."""
   row = _get_user(deps, name)
   if not row or row.get("state") == "not_found":
     return _response(404, {"error": "unknown user"})
-  return _response(200, _status(deps, row, int(deps.clock()), _cooldown(deps)))
+  now, cooldown = int(deps.clock()), _cooldown(deps)
+  query = (event or {}).get("queryStringParameters") or {}
+  try:
+    year, all_ = core.parse_window(query.get("year"), query.get("all"), now)
+  except core.BadYear:
+    return _response(400, {"error": "bad year"})
+  years = core.listening_years(year, all_, now, row.get("registered_year"))
+  statuses = {y: _year_status(deps, row, y, now, cooldown) for y in years}
+  return _response(200, statuses[year] if len(years) == 1 else core.window_status(statuses))
 
 
-def post_sync(deps, name, headers, ip, trusted=False, info=None):
+def _year_status(deps, row, year, now, cooldown):
+  """One year's status, from its own fields (common/yearfields). Only the default year's sync is
+  followed by a chart build until AOTY-119."""
+  return _status(deps, yf.view(row, year), now, cooldown, charted=year == default_year(now))
+
+
+def post_sync(deps, name, headers, ip, trusted=False, info=None, event=None):
   """headers: lowercase names. ip: the viewer, for the per-IP limit on new names. trusted: the
   origin secret matched (logged with the header shape). info, if given, gets "new" (a user's
-  first sync) for the metric line."""
+  first sync) for the metric line. The body may name {"year", "all"} (AOTY-117); none is the
+  default year."""
   ctype = headers.get("content-type", "")
   if not ctype.lower().startswith("application/json"):
     return _response(415, {"error": "send content-type: application/json"})
   now, settings = int(deps.clock()), deps.settings()
+  body = _json_body(event or {})
+  if body is None:
+    return _response(400, {"error": "bad body"})
+  try:
+    year, all_ = core.parse_window(body.get("year"), body.get("all"), now)
+  except core.BadYear:
+    return _response(400, {"error": "bad year"})
   row, display, refused = check_new_user(
     deps, name, _get_user(deps, name), headers, ip, trusted, now, settings
   )
   if refused:
     return _response(*refused)
-  return _response(*request_sync(deps, name, row, display, now, info))
+  years = core.listening_years(year, all_, now, row.get("registered_year"))
+  return _response(*request_sync(deps, name, row, display, now, info, years=years))
 
 
 def _is_new_name(row, now):
@@ -344,35 +372,75 @@ def check_new_user(deps, name, row, headers, ip, trusted, now, settings):
     log.info("new-name limit reached for %s", _tag(name))
     return None, None, (429, {"error": "too_many_new"})
   try:
-    canonical = deps.lastfm.user_info(name)
+    profile = deps.lastfm.user_profile(name)
   except Exception as e:  # LastfmError, a timeout, SSM: say "try later", never "no such user"
     log.warning("user.getInfo failed for %s: %s", _tag(name), getattr(e, "code", type(e).__name__))
     return None, None, (503, {"error": "lastfm_unavailable"})
-  if canonical is None:
+  if profile is None:
     _update(deps, name, {"state": "not_found", "expires_at": now + NOT_FOUND_TTL_S, "not_found_at": now})
     return None, None, (404, {"error": "unknown user"})
+  canonical = profile.get("name") or name
   display = canonical if canonical.lower() == name else None
-  return {"username": name}, display, None  # a new user (or one Last.fm knows again)
+  row = {"username": name}  # a new user (or one Last.fm knows again)
+  if profile.get("registered"):
+    # The first year sync may fetch (AOTY-117), from the same call; _mark_queued stores it.
+    row["registered_year"] = time.gmtime(profile["registered"]).tm_year
+  return row, display, None
 
 
-def request_sync(deps, name, row, display, now, info=None, lean=False):
+def request_sync(deps, name, row, display, now, info=None, lean=False, years=None):
   """Steps 2-5 of POST sync (the module docstring), for a name check_new_user accepted, shared
   with a group's member add (AOTY-48) and a group visit (AOTY-55). (status, body). info gets
   "new" (a first sync). lean: no "status" in the body (it costs a re-read and the queue's
-  counters), for a group visit that asks for up to 25 members in one request."""
+  counters), for a group visit that asks for up to 25 members in one request.
+
+  years (AOTY-117): the listening years to sync, in queue order (api_core.listening_years); the
+  default year when None. One year answers as it always has. Several queue one message each, in
+  the user's FIFO group, each with its own cooldown, and answer {"queued": any, "years": {year:
+  "queued" | the reason it wasn't}, "status": the window's (api_core.window_status)}. A request has
+  one queue ticket, taken by its first year that queues.
+  """
   info = {} if info is None else info
+  years = years or [default_year(now)]
+  if len(years) == 1:
+    return _request_year(deps, name, row, display, now, info, lean, years[0], ticketed=True)
+  words, ticketed = {}, True
+  for year in years:
+    code, body = _request_year(deps, name, row, display, now, info, True, year, ticketed)
+    if code >= 400:
+      if not any(w == "queued" for w in words.values()):
+        return code, body  # nothing queued yet: answer as a single year would
+      words[year] = body.get("error", "error")
+      break  # the queue or a guard said no: the rest wouldn't fare better
+    queued = bool(body.get("queued"))
+    words[year] = "queued" if queued else body.get("reason", "in_progress")
+    ticketed = ticketed and not queued
+    display = None  # stored with the first mark
+  out = {"queued": any(w == "queued" for w in words.values()), "years": words}
+  if lean:
+    return (202 if out["queued"] else 200), {**out, "status": None}
+  fresh, cooldown = _get_user(deps, name), _cooldown(deps)
+  out["status"] = core.window_status({y: _year_status(deps, fresh, y, now, cooldown) for y in years})
+  return (202 if out["queued"] else 200), out
+
+
+def _request_year(deps, name, row, display, now, info, lean, year, ticketed):
+  """One listening year's sync request: (status, body), as request_sync always answered."""
   cooldown, settings = _cooldown(deps), deps.settings()
+  mine = yf.view(row, year)  # this year's fields (common/yearfields)
 
   def status_of(r):
-    return None if lean else _status(deps, r, now, cooldown)
+    return None if lean else _year_status(deps, r, year, now, cooldown)
 
   # A queued row needs the queue's depth to tell a long wait from a dead mark (api_core._running).
-  depth = _queue_depth(deps) if row.get("state") == "queued" else None
-  decision = core.decide_sync(row, now, cooldown, depth)
+  depth = _queue_depth(deps) if mine.get("state") == "queued" else None
+  decision = core.decide_sync(mine, now, cooldown, depth)
   if decision != "queue":
     return 200, {"queued": False, "reason": decision, "status": status_of(row)}
-  new = not row.get("last_synced_at")
-  info["new"] = new
+  # A first sync of any year by a user who has never synced at all gets the new-user guards, a
+  # ticket and a random background, whatever year it asks for (AOTY-117).
+  new = yf.is_new(row)
+  info["new"] = info.get("new") or new
   if new and settings.new_users_paused:
     return 503, {"error": "paused"}
   if settings.pause_syncs:  # an existing user: their chart still serves; the banner stays quiet
@@ -380,37 +448,41 @@ def request_sync(deps, name, row, display, now, info=None, lean=False):
   if new and _queue_depth(deps) > settings.max_queue_for_new:
     return 503, {"error": "busy"}
 
-  previous = {k: row.get(k) for k in ("state", "sync_requested_at", "queue_ticket")}
-  ticket = _take_ticket(deps)
+  previous = {"state": mine.get("state"), "sync_requested_at": mine.get("sync_requested_at"),
+              "queue_ticket": row.get("queue_ticket") if ticketed else None}  # fmt: skip
+  ticket = _take_ticket(deps) if ticketed else None
   # A new page starts with a random background (AOTY-96), stored once so every visitor sees the
   # same; one with any already (an owner's pick, an earlier try) keeps it.
   background = backgrounds.random_engine(deps.rng) if new else None
-  if not _mark_queued(deps, name, now, cooldown, display, ticket, background):
+  extra = {"registered_year": row["registered_year"]} if new and row.get("registered_year") else {}
+  if not _mark_queued(deps, name, now, cooldown, display, ticket, background, year, extra):
     _burn_tickets(deps, ticket)
     if lean:
       return 200, {"queued": False, "reason": "in_progress", "status": None}
-    row = _get_user(deps, name)
-    return 200, {"queued": False, "reason": "in_progress", "status": _status(deps, row, now, cooldown)}
+    return 200, {"queued": False, "reason": "in_progress", "status": status_of(_get_user(deps, name))}
   try:
     deps.sqs.send_message(
       QueueUrl=deps.env["SYNC_QUEUE_URL"],
-      MessageBody=json.dumps({"username": name}),
+      # The year always rides along: a message queued on Jan 31 and run on Feb 1 still syncs the
+      # year it was asked for (AOTY-116's turnover).
+      MessageBody=json.dumps({"username": name, "year": year}),
       MessageGroupId=name,
-      MessageDeduplicationId=f"{name}-{now}",
+      MessageDeduplicationId=f"{name}-{year}-{now}",
     )
   except Exception:
     log.exception("could not queue a sync for %s", _tag(name))
-    _restore(deps, name, previous)
+    _restore(deps, name, yf.fields({k: v for k, v in previous.items() if k != "queue_ticket"}, year)
+             | ({"queue_ticket": previous["queue_ticket"]} if ticketed else {}))  # fmt: skip
     _burn_tickets(deps, ticket)
     return 503, {"error": "queue_unavailable"}
-  log.info("sync queued for %s", _tag(name))
+  log.info("sync queued for %s, year %s", _tag(name), year)
   # A stale mark being replaced held a ticket no sync will use up: burn it, or everyone behind
   # it would read one place further back for good.
-  _burn_tickets(deps, previous["queue_ticket"])
+  if ticketed:
+    _burn_tickets(deps, previous["queue_ticket"])
   if lean:
     return 202, {"queued": True, "status": None}
-  row = _get_user(deps, name)
-  return 202, {"queued": True, "status": _status(deps, row, now, cooldown)}
+  return 202, {"queued": True, "status": status_of(_get_user(deps, name))}
 
 
 # ---- sign-in (AOTY-47) --------------------------------------------------------------------
@@ -745,9 +817,11 @@ def group_get(deps, slug):
   if meta is None:
     return _response(404, {"error": "no such group"})
   rows, now = _get_users(deps, members), int(deps.clock())
-  ready = sum(1 for m in members if grp.member_state(rows.get(m, {})) == "ready")
+  # The default year's fields: group pages are one year until AOTY-122.
+  views = {m: yf.view(rows.get(m, {}), default_year(now)) for m in members}
+  ready = sum(1 for m in members if grp.member_state(views[m]) == "ready")
   # syncing (AOTY-55): members with a sync queued or running, so the page knows to look again.
-  syncing = sum(1 for m in members if core.decide_sync(rows.get(m, {}), now, 0) == "in_progress")
+  syncing = sum(1 for m in members if core.decide_sync(views[m], now, 0) == "in_progress")
   out = {"id": slug, "name": meta.get("name", ""), "owner": meta.get("owner"), "members": members,
          "ready": ready, "total": len(members), "syncing": syncing}  # fmt: skip
   # The owner's page theme (AOTY-76): fresher than a chart.json the restyle hasn't reached.
@@ -789,7 +863,9 @@ def group_sync(deps, slug, info):
     row = rows.get(name) or {"username": name}
     # Left alone (AOTY-60): Last.fm doesn't know them, their listening is hidden, or they opted out
     # of group adds (AOTY-49). Their own page visit still syncs them.
-    skip = row.get("state") if row.get("state") in ("not_found", "private") else None
+    # Any year's sync that found them gone or hidden counts: it's the account's, not the year's.
+    terminal = {s for s in (yf.view(row, y).get("state") for y in yf.synced_years(row) | {default_year(now)})}
+    skip = next((s for s in ("not_found", "private") if s in terminal), None)
     skip = skip or ("blocked" if row.get("block_group_adds") else None)
     if skip:
       words.append(skip)
@@ -1078,7 +1154,8 @@ def _get_user(deps, name):
   return _from_item(out.get("Item") or {})
 
 
-USERS_BATCH_FIELDS = "username, #s, sync_finished_at, chart_built_at, sync_requested_at, sync_started_at"
+# What groups.member_state and decide_sync read, as the default year's attributes (AOTY-117).
+_BATCH_YEAR_FIELDS = ("state", "sync_finished_at", "chart_built_at", "sync_requested_at", "sync_started_at")
 RETRIES = 4
 
 
@@ -1092,7 +1169,9 @@ def _get_users(deps, names, full=False):
     return found
   request = {"Keys": [{"username": {"S": n}} for n in names]}
   if not full:
-    request |= {"ProjectionExpression": USERS_BATCH_FIELDS, "ExpressionAttributeNames": {"#s": "state"}}
+    year = default_year(int(deps.clock()))
+    names = {f"#y{i}": yf.field(f, year) for i, f in enumerate(_BATCH_YEAR_FIELDS)}
+    request |= {"ProjectionExpression": "username, " + ", ".join(names), "ExpressionAttributeNames": names}
   pending = {table: request}
   for attempt in range(RETRIES + 1):
     out = deps.ddb.batch_get_item(RequestItems=pending)
@@ -1109,10 +1188,11 @@ def _get_users(deps, names, full=False):
 
 
 def _from_item(item):
-  """dynamo.from_item, plus the progress map the sync worker writes."""
+  """dynamo.from_item, plus the progress maps the sync worker writes (one a year, AOTY-117)."""
   row = dynamo.from_item(item)
-  if "M" in (item.get("progress") or {}):
-    row["progress"] = dynamo.from_item(item["progress"]["M"])
+  for k, v in item.items():
+    if (k == "progress" or k.startswith("progress_")) and "M" in v:
+      row[k] = dynamo.from_item(v["M"])
   return row
 
 
@@ -1128,22 +1208,24 @@ def _update(deps, name, fields, remove=()):
                        ExpressionAttributeValues=values)  # fmt: skip
 
 
-def _mark_queued(deps, name, now, cooldown, display, ticket=None, background=None):
+def _mark_queued(deps, name, now, cooldown, display, ticket=None, background=None, year=None, extra=None):
   """Set state=queued and sync_requested_at (and queue_ticket), unless another request beat us
-  to it. True if set.
+  to it. True if set. year: whose fields (common/yearfields, AOTY-117), the default year when None.
+  extra: account fields to set with it (a new user's registered_year).
 
   The condition repeats decide_sync atomically: no recent request, and no live sync (one idle
   past STUCK_AFTER counts as dead; decide_sync has already kept a queued row in a long queue).
   background (a new user's, AOTY-96) is set only where the row has none: if_not_exists, so a
   retried first sync never re-rolls it and an owner's pick is never overwritten.
   """
-  fields = {"state": "queued", "sync_requested_at": now}
+  year = default_year(now) if year is None else year
+  fields = yf.fields({"state": "queued", "sync_requested_at": now}, year) | (extra or {})
   if display:
     fields["display_name"] = display
   if ticket is not None:
     fields["queue_ticket"] = ticket
-  names = {"#s": "state", "#rq": "sync_requested_at", "#st": "sync_started_at",
-           **{f"#f{i}": k for i, k in enumerate(fields)}}  # fmt: skip
+  names = {"#s": yf.field("state", year), "#rq": yf.field("sync_requested_at", year),
+           "#st": yf.field("sync_started_at", year), **{f"#f{i}": k for i, k in enumerate(fields)}}  # fmt: skip
   values = dynamo.to_item({
     ":cool": now - cooldown, ":stuck": now - core.STUCK_AFTER,
     ":q": "queued", ":sy": "syncing", ":rt": "retrying",

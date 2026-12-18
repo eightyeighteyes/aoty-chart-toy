@@ -39,6 +39,7 @@ import time
 
 import sync_core as core
 from common import emf, lastfm
+from common import yearfields as yf
 from common.albumkey import join_key, split_key
 from common.config import default_year
 from common.username import USERNAME_RE
@@ -199,58 +200,114 @@ def sync_user(msg, context, deps, info=None):
   tag = _tag(username)
 
   user = _get_user(deps, username)
-  store = _load_store(deps, username, year) or core.new_store(year)
-  full = bool(msg.get("full")) or core.wants_full_resync(user.get("last_full_sync_at"), now)
+  mine = yf.view(user, year)  # this year's sync fields (AOTY-117); account fields as they are
+  # The default year is the one chart that exists until AOTY-119 gives charts per-year paths: only
+  # its sync writes the first-visit preview, counts as a first-sync timing, or starts a chart build.
+  is_default = year == default_year(now)
+
+  def put(fields, remove=()):
+    """Write this year's fields under its names (common/yearfields), account fields as they are."""
+    gone = [yf.field(k, year) if k in yf.YEAR_FIELDS else k for k in remove]
+    _update_user(deps, username, yf.fields(fields, year), remove=gone)
+
+  calls_before = getattr(deps.lastfm, "calls", 0)
+  profile = _profile_fields(deps, username, user, now)  # display name, and the registration year
+  registered = profile.get("registered_year") or user.get("registered_year")
+  loaded = _load_store(deps, username, year)
+  store = loaded or core.new_store(year)
+  if registered and year < registered and not store["weeks"]:
+    core.empty_year(store, now)  # before the account existed: nothing to fetch, ever
+  # The queue ticket the api handed out (AOTY-26) is used up when the sync starts, so the users
+  # still waiting move up a place. The FIFO group means no other worker has this user now. A
+  # request for several years has one ticket, used by its first message to start.
+  ticket = user.get("queue_ticket")
+  use_ticket = ("queue_ticket",) if ticket is not None else ()
+
+  if core.settled(store, now):
+    # A past year that's final costs no Last.fm call at all (AOTY-117).
+    if loaded is None:
+      _save_store(deps, username, store)  # an empty pre-registration year, so the chart builder finds it
+    progress = {"weeks_done": 0, "weeks_total": 0, **_progress_stats(store)}
+    put({"state": "done", "progress": progress, "last_synced_at": now, "sync_finished_at": int(deps.clock()),
+         "sync_started_at": now, **profile}, remove=("error_code", *use_ticket))  # fmt: skip
+    if ticket is not None:
+      _guard_add(deps, {"started": 1})
+    info["settled"] = True
+    log.info("sync %s year=%s settled: no Last.fm calls", tag, year)
+    if is_default:
+      start_chart_build(deps, username, year, now)
+    return "done"
+
+  # The monthly full pass is the current year's: past years are final once settled.
+  full = not core.is_past(store, now) and (
+    bool(msg.get("full")) or core.wants_full_resync(mine.get("last_full_sync_at"), now)
+  )
   full_since = core.full_pass_start(store, now) if full else None
-  todo = core.weeks_to_fetch(store, core.week_ranges(year, now), full_since)
+  todo = core.weeks_to_fetch(store, core.ranges_for(store, now), full_since)
   # The status a page polls: weeks, plays and the running stats, written after every week (a
   # small users-row update; the store itself is still checkpointed every CHECKPOINT_EVERY).
   progress = {"weeks_done": 0, "weeks_total": len(todo), **_progress_stats(store)}
-  started = {"state": "syncing", "progress": progress, "sync_started_at": now}
+  started = {"state": "syncing", "progress": progress, "sync_started_at": now, **profile}
   first_page = None
-  if not store.get("last_seen_uts") and not user.get("preview"):
+  if is_default and not store.get("last_seen_uts") and not user.get("preview"):
     # A first sync: one page of recent tracks up front, so the page's cover wall (AOTY-24)
     # fills while the weeks are read. The cover harvest reuses it as its page 1.
     first_page = _first_recent_page(deps, username, year)
     if first_page is not None:
       started["preview"] = json.dumps({"wall": core.wall_from_tracks(first_page[0])}, separators=(",", ":"))
-  # The queue ticket the api handed out (AOTY-26) is used up when the sync starts, so the users
-  # still waiting move up a place. The FIFO group means no other worker has this user now.
-  ticket = user.get("queue_ticket")
-  _update_user(deps, username, started, remove=("queue_ticket",) if ticket is not None else ())
+  put(started, remove=use_ticket)
   if ticket is not None:
     _guard_add(deps, {"started": 1})
-  # A clean first sync (no earlier attempt) measures the job time a queue's wait is estimated from.
-  timed_first = not store.get("last_seen_uts") and not user.get("sync_started_at")
+  # A clean first sync (no earlier attempt, no other year) measures the job time a queue's wait is
+  # estimated from.
+  timed_first = (
+    is_default and not store.get("last_seen_uts") and not mine.get("sync_started_at") and yf.is_new(user)
+  )
   info["first_sync"] = timed_first
-  calls_before = getattr(deps.lastfm, "calls", 0)
-  log.info("sync %s year=%s full=%s weeks=%d", tag, year, full, len(todo))
+  log.info("sync %s year=%s full=%s ranges=%d", tag, year, full, len(todo))
 
   try:
     for i, (frm, to) in enumerate(todo, 1):
       if _low_on_time(context):
-        _save_progress(deps, username, store, progress)
-        log.info("sync %s out of time after %d/%d weeks", tag, i - 1, len(todo))
+        _save_progress(deps, username, store, progress, year)
+        log.info("sync %s out of time after %d/%d ranges", tag, i - 1, len(todo))
         return "partial"
-      rows = core.fetch_range(lambda f, t: deps.lastfm.weekly_album_chart(username, f, t), frm, min(to, now))
+      try:
+        rows = core.fetch_range(
+          lambda f, t: deps.lastfm.weekly_album_chart(username, f, t), frm, min(to, now),
+          check=lambda: not _low_on_time(context),
+        )  # fmt: skip
+      except core.OutOfTime:
+        # A whole past year is one range: none of it is kept, and a fresh message starts it again.
+        _save_progress(deps, username, store, progress, year)
+        log.info("sync %s out of time inside a range after %d/%d", tag, i - 1, len(todo))
+        return "partial"
       core.merge_week(store, (frm, to), *core.chart_plays(rows), now)
       info["weeks"] = i
       progress.update(weeks_done=i, **_progress_stats(store))
       if i % CHECKPOINT_EVERY == 0:
-        _save_progress(deps, username, store, progress)
+        _save_progress(deps, username, store, progress, year)
       else:
-        _update_user(deps, username, {"progress": progress})
+        put({"progress": progress})
   except lastfm.LastfmError as e:
     terminal = _terminal_state(deps, username, e)
     if terminal is None:
       raise
-    _update_user(deps, username, {"state": terminal, "error_code": str(e.code), "last_synced_at": now,
-                                  "sync_finished_at": int(deps.clock())})  # fmt: skip
+    put(
+      {
+        "state": terminal,
+        "error_code": str(e.code),
+        "last_synced_at": now,
+        "sync_finished_at": int(deps.clock()),
+      }
+    )
     log.info("sync %s stopped: %s (Last.fm %s)", tag, terminal, e.code)
     return terminal
 
   store.pop("full_started_at", None)  # the full pass is complete
-  _harvest_covers(deps, username, store, year, first_page)
+  if store.get("ranges") != "year":
+    # A past year's range charts carry no covers either way; its chart builder looks them up.
+    _harvest_covers(deps, username, store, year, first_page, now)
   _save_store(deps, username, store)
   queued = _queue_for_mb(deps, store, now)
   if queued:
@@ -259,18 +316,18 @@ def sync_user(msg, context, deps, info=None):
   progress.update(_progress_stats(store))
   # Before the chart build starts: it reads display_name, and the status API compares its
   # chart_built_at with sync_finished_at, so the finish must be recorded first.
-  done = {"state": "done", "progress": progress, "last_synced_at": now, "sync_finished_at": int(deps.clock()),
-          **_display_name_fields(deps, username, user, now)}  # fmt: skip
+  done = {"state": "done", "progress": progress, "last_synced_at": now, "sync_finished_at": int(deps.clock())}
   if full:
     done["last_full_sync_at"] = now
-  if store.get("last_seen_uts"):
+  if is_default and store.get("last_seen_uts"):
     done["last_seen_uts"] = store["last_seen_uts"]
-  _update_user(deps, username, done, remove=("error_code",))
+  put(done, remove=("error_code",))
   if timed_first:
     _guard_add(deps, {"first_syncs": 1, "first_sync_seconds": max(1, done["sync_finished_at"] - now)})
-  start_chart_build(deps, username, year, now)
-  log.info("sync %s done: %d weeks, %d plays, %d queued for mb, %d Last.fm calls",
-           tag, len(todo), progress["plays"], queued, getattr(deps.lastfm, "calls", 0) - calls_before)  # fmt: skip
+  if is_default:
+    start_chart_build(deps, username, year, now)
+  log.info("sync %s year=%s done: %d ranges, %d plays, %d queued for mb, %d Last.fm calls",
+           tag, year, len(todo), progress["plays"], queued, getattr(deps.lastfm, "calls", 0) - calls_before)  # fmt: skip
   return "done"
 
 
@@ -289,22 +346,30 @@ def start_chart_build(deps, username, year, now):
     log.exception("could not start the chart build for %s", _tag(username))
 
 
-def _display_name_fields(deps, username, user, now):
-  """{display_name, display_name_at} when the stored casing is missing or stale, else {}.
+def _profile_fields(deps, username, user, now):
+  """{display_name, display_name_at, registered_year} from user.getInfo, or {} when nothing's due.
 
-  One user.getInfo call at most every DISPLAY_NAME_MAX_AGE. Best effort: a failure keeps
-  whatever name is stored (the chart falls back to the username).
+  One call when the stored casing is missing or DISPLAY_NAME_MAX_AGE old, or the row has no
+  registered_year yet (AOTY-117: no year before it is fetched). Best effort: a failure keeps what's
+  stored (the chart falls back to the username; an unknown registration only means no clipping).
   """
-  if user.get("display_name") and now - (user.get("display_name_at") or 0) < DISPLAY_NAME_MAX_AGE:
+  fresh = user.get("display_name") and now - (user.get("display_name_at") or 0) < DISPLAY_NAME_MAX_AGE
+  if fresh and user.get("registered_year"):
     return {}
   try:
-    name = deps.lastfm.user_info(username)
+    profile = deps.lastfm.user_profile(username)
   except lastfm.LastfmError as e:
-    log.warning("display name lookup failed: Last.fm %s", e.code)
+    log.warning("profile lookup failed: Last.fm %s", e.code)
     return {}
-  if not name or name.lower() != username:  # never store a name that isn't this user's
+  if not profile:
     return {}
-  return {"display_name": name, "display_name_at": now}
+  out = {}
+  name = profile.get("name")
+  if name and name.lower() == username:  # never store a name that isn't this user's
+    out.update(display_name=name, display_name_at=now)
+  if profile.get("registered"):
+    out["registered_year"] = time.gmtime(profile["registered"]).tm_year
+  return out
 
 
 # ---- Last.fm --------------------------------------------------------------------------
@@ -334,20 +399,25 @@ def _first_recent_page(deps, username, year):
     return None
 
 
-def _harvest_covers(deps, username, store, year, first_page=None):
+def _harvest_covers(deps, username, store, year, first_page=None, now=None):
   """Fill covers from getRecentTracks and advance last_seen_uts. Best effort: never fails a sync.
 
   first_page: page 1 already fetched for a first sync's cover wall, so it isn't fetched twice.
+  Bounded to the year (AOTY-117): a past year's harvest must not page through every later scrobble.
   """
   first = not store.get("last_seen_uts")
-  frm = core.year_bounds(year)[0] if first else store["last_seen_uts"] + 1
+  start, end = core.year_bounds(year)
+  frm = start if first else store["last_seen_uts"] + 1
+  to = end if now is not None and end <= now else None
+  if to is not None and frm >= to:
+    return  # nothing of this year left to read
   max_pages = FIRST_COVER_PAGES if first else DELTA_COVER_PAGES
   try:
     for page in range(1, max_pages + 1):
       if page == 1 and first and first_page is not None:
         tracks, total = first_page
       else:
-        tracks, total = deps.lastfm.recent_tracks(username, frm, page=page)
+        tracks, total = deps.lastfm.recent_tracks(username, frm, page=page, **({"to": to} if to else {}))
       newest = core.newest_uts(tracks)
       if newest and newest > (store.get("last_seen_uts") or 0):
         store["last_seen_uts"] = newest
@@ -462,9 +532,9 @@ def _save_store(deps, username, store):
   )
 
 
-def _save_progress(deps, username, store, progress):
+def _save_progress(deps, username, store, progress, year):
   _save_store(deps, username, store)
-  _update_user(deps, username, {"progress": progress})
+  _update_user(deps, username, {yf.field("progress", year): progress})
 
 
 def _error_code(e):
@@ -534,7 +604,8 @@ def _mark_failed(deps, msg, err, state):
   if not USERNAME_RE.match(username):
     return
   try:
-    _update_user(deps, username, {"state": state, "error_code": type(err).__name__})
+    year = int(msg.get("year") or default_year(int(deps.clock())))
+    _update_user(deps, username, yf.fields({"state": state, "error_code": type(err).__name__}, year))
   except Exception:
     log.exception("could not mark %s as %s", _tag(username), state)
 

@@ -37,7 +37,7 @@ import re
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from common import backgrounds, themes
-from common.config import valid_year
+from common.config import current_year, default_year, valid_year
 from common.lastfm import TOKEN_CODES
 from common.username import USERNAME_RE  # noqa: F401 (re-exported: api/handler.py, tools/preview_groups.py)
 
@@ -304,15 +304,19 @@ def decide_sync(row, now, cooldown, queue_depth=None):
   return "queue"
 
 
-def stage(row, now, queue_depth=None):
-  """Where the user's update is: queued, reading, error, building, dating or idle."""
+def stage(row, now, queue_depth=None, charted=True):
+  """Where the user's update is: queued, reading, error, building, dating or idle.
+
+  charted: whether a chart build follows this sync. Until AOTY-119 only the default year's does, so
+  another year's finished sync is idle at once, never "building" a chart that isn't coming.
+  """
   state = row.get("state")
   if _running(row, now, queue_depth):
     return "queued" if state == "queued" else "reading"
   if state in FAILED:
     return "error"
   finished, built = row.get("sync_finished_at"), row.get("chart_built_at")
-  if finished and (not built or built < finished) and now - finished < BUILDING_MAX:
+  if charted and finished and (not built or built < finished) and now - finished < BUILDING_MAX:
     return "building"
   if (row.get("chart_pending") or 0) > 0 and built and finished and built >= finished:
     if now - built < DATING_FRESH:
@@ -371,7 +375,7 @@ def queue_place(ticket, queue_depth, counters, concurrency):
   return out
 
 
-def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2):
+def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2, charted=True):
   """The status a page polls: stage, progress and timestamps. No usernames beyond the user's own.
 
   queue: the guard table's queue counters (queue_place), read only while the user is queued.
@@ -381,7 +385,7 @@ def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2):
   pending = row.get("chart_pending") or 0
   requested = row.get("sync_requested_at") or 0
   out = {
-    "stage": stage(row, now, queue_depth),
+    "stage": stage(row, now, queue_depth, charted),
     "display_name": row.get("display_name") or row.get("username"),
     "weeks": {"done": progress.get("weeks_done", 0), "total": progress.get("weeks_total", 0)},
     "scrobbles": progress.get("plays", 0),
@@ -424,3 +428,51 @@ def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2):
   if out["stage"] == "queued" and ticket is not None and queue is not None:
     out["queue"] = queue_place(ticket, queue_depth, queue, concurrency)
   return out
+
+
+# ---- any listening year (AOTY-117) ------------------------------------------------------------
+
+
+class BadYear(ValueError):
+  """A sync body or status query with a year the app can't chart."""
+
+
+def parse_window(year, all_, now):
+  """(year, all) from a POST body's or a query's values: the default year when year is absent.
+  Raises BadYear for anything that isn't a year from FIRST_YEAR to the current year."""
+  if year in (None, ""):
+    year = default_year(now)
+  elif isinstance(year, str) and year.isdigit():
+    year = int(year)
+  if not valid_year(year, now):
+    raise BadYear(year)
+  flag = all_ in (True, 1, "1", "true")
+  return year, flag and year < current_year(now)  # the current year's two windows are the same
+
+
+def listening_years(year, all_, now, registered_year=None):
+  """The listening years a chart of year needs, in the order their syncs are queued.
+
+  Listened that year: [year]. Since release: year..now, never before the user's registration (when
+  known; until then sync makes those years empty itself). The default year goes first, so a page's
+  own year never waits behind a history; then the rest, newest first.
+  """
+  if not all_:
+    return [year]
+  first = max(year, registered_year or year)
+  years = list(range(current_year(now), first - 1, -1)) or [year]
+  default = default_year(now)
+  return sorted(years, key=lambda y: (y != default, -y))
+
+
+_SLOWEST = {"queued": 0, "reading": 1, "building": 2, "error": 3, "dating": 4, "idle": 5}
+
+
+def window_status(statuses):
+  """One status for a since-release window: the slowest year's (queued before reading, before
+  building), plus years {done, total} (done: idle or dating, and synced at least once)."""
+  items = sorted(statuses.items(), key=lambda kv: (_SLOWEST.get(kv[1]["stage"], 9), -kv[0]))
+  done = sum(1 for _, st in items if st["stage"] in ("idle", "dating") and st.get("last_synced_at"))
+  slowest = dict(items[0][1])
+  slowest["years"] = {"done": done, "total": len(items)}
+  return slowest
