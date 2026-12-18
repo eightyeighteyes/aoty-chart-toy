@@ -71,10 +71,11 @@ def world_totals(scrobbles):
 
 class FakeLastfm:
   def __init__(self, scrobbles, *, kill_after=None, chart_error=None, exists=True, display_name="AliCe",
-               info_error=None):  # fmt: skip
+               info_error=None, registered=calendar.timegm((2010, 6, 1, 0, 0, 0))):  # fmt: skip
     self.scrobbles = scrobbles
     self.kill_after, self.chart_error, self.exists = kill_after, chart_error, exists
-    self.display_name, self.info_error = display_name, info_error
+    self.display_name, self.info_error, self.registered = display_name, info_error, registered
+    self.recent_calls = []
     self.chart_calls, self.calls = [], 0
 
   def weekly_album_chart(self, user, frm, to):
@@ -86,8 +87,9 @@ class FakeLastfm:
     c = Counter((s["album_artist"], s["album"]) for s in self.scrobbles if frm <= s["uts"] < to)
     return [{"artist": {"#text": a}, "name": b, "mbid": "", "playcount": str(n)} for (a, b), n in c.items()]
 
-  def recent_tracks(self, user, frm, page=1, limit=200):
-    rows = sorted((s for s in self.scrobbles if s["uts"] >= frm), key=lambda s: -s["uts"])
+  def recent_tracks(self, user, frm, page=1, limit=200, to=None):
+    self.recent_calls.append((frm, to))
+    rows = sorted((s for s in self.scrobbles if s["uts"] >= frm and (to is None or s["uts"] < to)), key=lambda s: -s["uts"])
     total = max(1, -(-len(rows) // limit))
     tracks = [
       {
@@ -111,6 +113,10 @@ class FakeLastfm:
     if self.info_error is not None:
       raise lastfm.LastfmError(self.info_error, "fake")
     return self.display_name if self.exists else None
+
+  def user_profile(self, user):
+    name = self.user_info(user)
+    return {"name": name, "registered": self.registered} if name else None
 
 
 class FakeS3:
@@ -371,7 +377,8 @@ def test_failed_batch_entries_and_unprocessed_keys_are_retried(h):
 
 def test_low_time_checkpoints_and_redelivers_at_once(h):
   env = Env(h, make_world(20))
-  result, fm = env.run(context=Context([900_000] * 10 + [30_000]))
+  # Two time checks a range: the loop's, and fetch_range's before its call (AOTY-117).
+  result, fm = env.run(context=Context([900_000] * 20 + [30_000]))
   assert result == "partial"
   assert len(fm.chart_calls) == 10
   assert len(env.s3.store()["weeks"]) == 10
@@ -820,3 +827,85 @@ def test_a_continuation_carries_the_year_it_started_across_the_cutoff(h, monkeyp
     "year": 2026,
     "continuation": 1,
   }
+
+
+# ---- any listening year (AOTY-117) ------------------------------------------------------------
+
+Y2019 = calendar.timegm((2019, 1, 1, 0, 0, 0))
+
+
+def world_2019(n=30):
+  """make_world's scrobbles moved back into 2019, plus a few 2026 ones that must not count."""
+  shift = YEAR_START - Y2019
+  past = [{**s, "uts": s["uts"] - shift} for s in make_world(n)]
+  return past + make_world(3)
+
+
+def test_a_past_year_is_one_range_under_its_own_fields_and_matches_its_scrobbles(h):
+  scrobbles = world_2019()
+  env = Env(h, scrobbles)
+  result, fm = env.run(msg={"username": "alice", "year": 2019})
+  assert result == "done"
+  assert fm.chart_calls == [(Y2019, calendar.timegm((2020, 1, 1, 0, 0, 0)))]  # one whole-year range
+  store = env.s3.store(year=2019)
+  assert store["ranges"] == "year"
+  in_2019 = [s for s in scrobbles if s["uts"] < YEAR_START]
+  assert core.year_plays(store) == world_totals(in_2019)
+  user = env.ddb.users["alice"]
+  assert user["state_2019"] == "done" and user["last_synced_at_2019"] == NOW
+  assert "state" not in user and "last_synced_at" not in user  # 2026's fields are untouched
+  assert user["registered_year"] == 2010
+  assert env.lam.charts == []  # no chart build: only the default year's chart exists yet
+  assert fm.recent_calls == []  # no cover harvest for a past year's range store
+
+
+def test_a_settled_past_year_costs_no_last_fm_call(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019})
+  result, fm = env.run(msg={"username": "alice", "year": 2019})
+  assert result == "done" and fm.chart_calls == [] and fm.calls == 0
+  assert env.ddb.users["alice"]["state_2019"] == "done"
+
+
+def test_a_past_year_inside_the_settle_window_is_fetched_again(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019})
+  store = env.s3.store(year=2019)
+  bucket = store["weeks"][str(Y2019)]
+  bucket["fetched_at"] = bucket["to"] + core.SETTLE - 1  # the positive control
+  env.s3.objects[("store", "users/alice/2019/weeks.json.gz")] = gzip.compress(json.dumps(store).encode())
+  _, fm = env.run(msg={"username": "alice", "year": 2019})
+  assert len(fm.chart_calls) == 1
+
+
+def test_a_year_before_registration_is_empty_and_settled_without_a_call(h):
+  env = Env(h, world_2019())
+  env.ddb.users["alice"] = {"username": "alice", "registered_year": 2021, "display_name": "AliCe",
+                            "display_name_at": NOW}  # fmt: skip
+  result, fm = env.run(msg={"username": "alice", "year": 2019})
+  assert result == "done" and fm.chart_calls == [] and getattr(fm, "info_calls", 0) == 0
+  assert core.year_plays(env.s3.store(year=2019)) == {}
+  assert env.ddb.users["alice"]["state_2019"] == "done"
+
+
+def test_a_past_year_out_of_time_inside_its_range_keeps_nothing_and_continues(h):
+  env = Env(h, world_2019())
+  # The loop's check passes, then fetch_range's check before its one call says there's no time.
+  result, fm = env.run(msg={"username": "alice", "year": 2019}, context=Context([900_000, 30_000]))
+  assert result == "partial" and fm.chart_calls == []
+  assert core.year_plays(env.s3.store(year=2019)) == {}
+
+
+def test_a_past_year_never_writes_the_first_visit_wall_or_uses_the_monthly_full_pass(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019, "full": True})
+  user = env.ddb.users["alice"]
+  assert "preview" not in user and "last_full_sync_at_2019" not in user
+
+
+def test_a_failed_past_year_marks_only_its_own_state(h, monkeypatch):
+  env = Env(h, make_world(5))
+  monkeypatch.setattr(h, "sync_user", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+  env.record(msg={"username": "alice", "year": 2019})
+  user = env.ddb.users["alice"]
+  assert user["state_2019"] == "retrying" and "state" not in user
