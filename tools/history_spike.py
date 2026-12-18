@@ -109,6 +109,16 @@ def top_keys(plays, n=HOT_N):
   return {k for k, _ in sorted(plays.items(), key=lambda kv: (-kv[1], kv[0]))[:n]}
 
 
+def hit_year(hit):
+  """The index's year as an int (records carry it as a string), or None."""
+  if hit is None or not hit.year:
+    return None
+  try:
+    return int(str(hit.year)[:4])
+  except ValueError:
+    return None
+
+
 def classify(hit):
   """'trusted', 'untrusted' or 'miss' for an index answer."""
   if hit is None:
@@ -205,12 +215,14 @@ def index_control(load_shard, m0):
   """lookup over M0's frozen candidates vs M0's years: (trusted agreeing, trusted disagreeing)."""
   path = aoty.DATA_DIR / "mb_bench" / "candidates.json"
   agree = disagree = 0
-  for artist, album in json.loads(path.read_text(encoding="utf-8"))["albums"]:
+  albums = json.loads(path.read_text(encoding="utf-8"))["albums"]
+  albums.sort(key=lambda p: releaseindex.shard_of((releaseindex.title_keys(p[1]) or [""])[0]))
+  for artist, album in albums:
     hit = releaseindex.lookup(artist, album, load_shard)
     key = f"{norm(artist)}␞{norm(album)}"
     if hit is None or not hit.trusted or key not in m0:
       continue
-    if m0[key] is None or m0[key] == hit.year:  # M0 null + index answer counts as a find, as AOTY-20
+    if m0[key] is None or m0[key] == hit_year(hit):  # M0 null + index answer counts as a find, as AOTY-20
       agree += m0[key] is not None
     else:
       disagree += 1
@@ -291,7 +303,7 @@ def main(argv=None):
     # Back-dated imports can sit before the registration year (AOTY-18): one probe range.
     before = {"plays": 0, "albums": 0, "calls": 0}
     first_from = years[0][1] if years else year_start(current)
-    if first_from > LASTFM_EPOCH:
+    if first_from > LASTFM_EPOCH and not args.limit_years:  # a trimmed dry run would probe whole decades
       try:
         rows, calls, secs, error = fetch_year(client, user, LASTFM_EPOCH, first_from)
         plays, m = sync_core.chart_plays(rows)
@@ -356,7 +368,12 @@ def main(argv=None):
   union = set().union(*keys_of.values()) if keys_of else set()
   log(f"index: {len(union)} distinct albums, dump {dump.name}")
   answers, hits = {}, {}
-  for i, k in enumerate(sorted(union), 1):
+
+  def shard_order(k):  # by shard, so shard_loader's LRU loads each shard about once
+    keys = releaseindex.title_keys(meta[k]["album"]) or [""]
+    return (releaseindex.shard_of(keys[0]), k)
+
+  for i, k in enumerate(sorted(union, key=shard_order), 1):
     m = meta[k]
     hit = releaseindex.lookup(m["artist"], m["album"], load_shard)
     answers[k], hits[k] = classify(hit), hit
@@ -384,7 +401,7 @@ def main(argv=None):
     calls0 = client.calls
     found = prewarm.gather(client, year=y, tag_pages=args.prewarm_tag_pages, artist_pages=0, albums_per_artist=0,
                            log=lambda s: None)  # fmt: skip
-    dated_y = {k for k in union if hits[k] is not None and hits[k].year == y}
+    dated_y = {k for k in union if hits[k] is not None and hit_year(hits[k]) == y}
     plays_y = Counter()
     for ys in years_of.values():
       for d in ys.values():
@@ -443,25 +460,25 @@ def main(argv=None):
   cls = Counter(answers.values())
   reasons = Counter(untrusted_reason(hits[k]) for k in union if answers[k] == "untrusted")
   old_cut = current - 2
-  untrusted_old = [k for k in union if answers[k] == "untrusted" and hits[k].year and hits[k].year <= old_cut]
+  untrusted_old = [k for k in union if answers[k] == "untrusted" and hit_year(hits[k]) and hit_year(hits[k]) <= old_cut]
   agree = disagree = 0
   disagree_examples = []
   for k in untrusted_old:
     have, y = m0_year(k)
     if have and y is not None:
-      if y == hits[k].year:
+      if y == hit_year(hits[k]):
         agree += 1
       else:
         disagree += 1
         if len(disagree_examples) < 10:
-          disagree_examples.append(f"index {hits[k].year} ({hits[k].type}) vs M0 {y}")
+          disagree_examples.append(f"index {hit_year(hits[k])} ({hits[k].type}) vs M0 {y}")
   t_agree = t_dis = 0
   for k in union:
     if answers[k] == "trusted":
       have, y = m0_year(k)
       if have and y is not None:
-        t_agree += y == hits[k].year
-        t_dis += y != hits[k].year
+        t_agree += y == hit_year(hits[k])
+        t_dis += y != hit_year(hits[k])
   # trusting old untrusted hits would save their year searches
   saved = len(untrusted_old)
 

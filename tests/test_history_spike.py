@@ -43,6 +43,13 @@ def hit(trusted, type_="Album", year=2000):
   return Hit(year=year, id="x", type=type_, trusted=trusted, candidate_ids=frozenset())
 
 
+def test_hit_year_is_an_int_whatever_the_record_carries():
+  assert hs.hit_year(hit(True, year="1994")) == 1994
+  assert hs.hit_year(hit(True, year=1994)) == 1994
+  assert hs.hit_year(hit(True, year="")) is None
+  assert hs.hit_year(None) is None
+
+
 def test_classify_and_reasons():
   assert hs.classify(None) == "miss"
   assert hs.classify(hit(True)) == "trusted"
