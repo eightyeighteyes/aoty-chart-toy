@@ -262,7 +262,9 @@ def test_the_packed_card_handler_runs_the_page_modules(tmp_path):
   assert run.returncode == 0, run.stderr
   texts = json.loads(run.stdout)
   assert texts["albums"] == [{"title": "Blue Lines", "artist": "Massive Attack"}]
-  assert texts["url"] == "https://kamp.fm/toys/aoty/user/alice/2026"  # the chart's year rides along (AOTY-121)
+  assert (
+    texts["url"] == "https://kamp.fm/toys/aoty/user/alice/2026"
+  )  # the chart's year rides along (AOTY-121)
 
 
 def test_the_card_zip_is_reproducible(card_tree, tmp_path):
