@@ -275,3 +275,25 @@ test("a username anywhere on the page never reaches a hit", () => {
   assert.ok(gsent.includes("crew"));
   assert.ok(!gsent.toLowerCase().includes(name), gsent);
 });
+
+test("a year and a window are templated, and nothing else in the path is (AOTY-118)", () => {
+  assert.deepEqual(template(`${BASE}user/Alice/2020`, BASE), {type: "user", path: `${BASE}user/:name/2020`});
+  assert.deepEqual(template(`${BASE}user/alice/2020/all`, BASE), {type: "user", path: `${BASE}user/:name/2020/all`});
+  assert.deepEqual(template(`${BASE}group/night-owls/2026`, BASE),
+                   {type: "group", path: `${BASE}group/night-owls/2026`, group_id: "night-owls"});
+  for (const leak of ["user/alice/bob", "user/alice/zzsentinel/all", "user/alice/2020/zzsentinel", "user/alice/20201"]) {
+    assert.deepEqual(template(`${BASE}${leak}`, BASE), {type: "intro", path: BASE}, leak);
+  }
+});
+
+test("a username in a year page's path or referrer never reaches a hit (AOTY-118)", () => {
+  const name = "zzsentinel";
+  for (const path of [`user/${name}/2020`, `user/${name}/2020/all`, `user/${name}/${name}`, `user/${name}/${name}/all`]) {
+    const p = fakePage(`${BASE}${path}`, {search: "", referrer: `${ORIGIN}${BASE}${path}`});
+    p.stats.pageView();
+    p.stats.setPage();
+    const sent = JSON.stringify(p.calls()).toLowerCase();
+    assert.ok(sent.includes("pageview") || sent.length > 2, path);  // something was sent
+    assert.ok(!sent.includes(name), path + ": " + sent);
+  }
+});

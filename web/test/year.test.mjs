@@ -54,3 +54,39 @@ test("the page's clock is Date.now() unless serve_shell's aoty-now meta names a 
   const junk = year.now(doc("not a date"));
   assert.ok(Math.abs(junk - Date.now()) < 1000);
 });
+
+// ---- routes (AOTY-118) ----
+
+test("user routes: a year and a window, or a rewrite to the default year", () => {
+  const jan = at(2027, 1, 15), feb = at(2027, 2, 2);
+  const r = (rest, now = jan) => year.parseRoute(rest, now);
+  assert.deepEqual(r("user/alice"), {kind: "user", name: "alice", year: 2026, all: false, rewrite: true});
+  assert.deepEqual(r("user/alice", feb), {kind: "user", name: "alice", year: 2027, all: false, rewrite: true});
+  assert.deepEqual(r("user/alice/2020"), {kind: "user", name: "alice", year: 2020, all: false, rewrite: false});
+  assert.deepEqual(r("user/alice/2020/all"), {kind: "user", name: "alice", year: 2020, all: true, rewrite: false});
+  assert.deepEqual(r("user/alice/2027/all"), {kind: "user", name: "alice", year: 2027, all: false, rewrite: true});
+  assert.deepEqual(r("user/alice/1950"), {kind: "user", name: "alice", year: 1950, all: false, rewrite: false});
+  for (const junk of ["user/alice/abc", "user/alice/1876", "user/alice/2028", "user/alice/20200",
+                      "user/alice/2020/some"]) {
+    const got = r(junk);
+    assert.equal(got.rewrite, true, junk);
+    if (!junk.endsWith("some")) assert.equal(got.year, 2026, junk);
+  }
+  assert.equal(r("user/AliCe/2020/").name, "AliCe");
+  assert.deepEqual(r("intro"), {kind: "other"});
+  assert.deepEqual(r(""), {kind: "other"});
+});
+
+test("group routes are the default year's until AOTY-122", () => {
+  const jan = at(2027, 1, 15);
+  assert.deepEqual(year.parseRoute("group/full-house", jan),
+                   {kind: "group", slug: "full-house", year: 2026, all: false, rewrite: true});
+  assert.deepEqual(year.parseRoute("group/full-house/2026", jan),
+                   {kind: "group", slug: "full-house", year: 2026, all: false, rewrite: false});
+  assert.equal(year.parseRoute("group/full-house/2020/all", jan).rewrite, true);
+});
+
+test("routePath builds the canonical path", () => {
+  assert.equal(year.routePath({kind: "user", name: "AliCe", year: 2020, all: true}), "user/AliCe/2020/all");
+  assert.equal(year.routePath({kind: "group", slug: "full-house", year: 2026, all: false}), "group/full-house/2026");
+});

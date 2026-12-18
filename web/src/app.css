@@ -87,6 +87,8 @@ h1 .year {
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .sub { color: var(--muted); margin-top: 14px; font-size: 15px; }
+/* "you weren't scrobbling yet in 1994, so this counts every play since" (AOTY-118): quiet, under the sub. */
+.year-note { color: var(--muted); margin: 6px 0 0; font-size: 14px; font-style: italic; }
 /* The user's name and their "[last.fm]" (AOTY-43): the heading's name reads as a heading until
    it's hovered or focused. */
 .user-link { color: inherit; text-decoration: none; }

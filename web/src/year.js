@@ -46,7 +46,42 @@
     return Number.isFinite(fake) ? fake : Date.now();
   }
 
-  const api = {FIRST_YEAR, DEFAULT_YEAR_GRACE, currentYear, defaultYear, validYear, pickerRange, introYear, now};
+  // ---- routes (AOTY-118) ----
+  //
+  // A page's path after the base: user/<name>/<year> (listened that year) or user/<name>/<year>/all
+  // (since release); group/<slug>/<year> likewise (a group has one chart, the default year's, until
+  // AOTY-122). parseRoute gives {kind: "user" | "group" | "other", name | slug, year, all, rewrite}:
+  // rewrite is true when the address isn't the canonical one, which routePath builds. A bare page, a
+  // year that isn't a year from FIRST_YEAR to now, or extra segments all mean the default year; the
+  // current year has one window, so its /all is the listened chart. A group is always its default year
+  // for now.
+  const ROUTE_RE = /^(user|group)\/([^/]+)(?:\/([^/]*))?(?:\/([^/]*))?\/?$/;
+
+  function parseRoute(rest, nowMs) {
+    const m = String(rest || "").match(ROUTE_RE);
+    if (!m) return {kind: "other"};
+    const [, kind, raw, yearSeg, allSeg] = m;
+    let name;
+    try { name = decodeURIComponent(raw); } catch (_) { name = ""; }
+    const def = defaultYear(nowMs);
+    let year = /^\d{4}$/.test(yearSeg || "") ? Number(yearSeg) : NaN;
+    let rewrite = false;
+    if (!validYear(year, nowMs)) { year = def; rewrite = true; }
+    let all = allSeg === "all";
+    if (allSeg !== undefined && allSeg !== "all" && allSeg !== "") rewrite = true;
+    if (all && year >= currentYear(nowMs)) { all = false; rewrite = true; }
+    if (kind === "group" && (year !== def || all)) { year = def; all = false; rewrite = true; }
+    const key = kind === "user" ? "name" : "slug";
+    return {kind, [key]: name, year, all, rewrite};
+  }
+
+  function routePath(route) {
+    const id = route.kind === "user" ? route.name : route.slug;
+    return `${route.kind}/${encodeURIComponent(id)}/${route.year}${route.all ? "/all" : ""}`;
+  }
+
+  const api = {FIRST_YEAR, DEFAULT_YEAR_GRACE, currentYear, defaultYear, validYear, pickerRange, introYear, now,
+               parseRoute, routePath};
   root.aotyYear = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

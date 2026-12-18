@@ -1435,6 +1435,36 @@ Notes:
 - Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=wintermute`. Signed in as bob,
   `group/snow-day` starts with wintermute.
 
+## The page for any year (AOTY-118, 2026-12-18)
+
+- **Routes** (`year.parseRoute` / `routePath`, node-tested): `user/<name>/<year>` (listened) and
+  `user/<name>/<year>/all` (since release). A bare page, a junk or out-of-range year (not 1877..now) and
+  extra segments rewrite to the default year; `<current>/all` to `<current>`. The rewrite happens at boot,
+  before the one page view, so the view's template carries the real year. A year older than the picker's
+  floor still loads.
+  - **Groups** rewrite to `group/<slug>/<default>` (keeping `?user=`) but still fetch their one chart:
+    group years are AOTY-122's.
+  - `routeName()`/`routeGroup()` still return just the name or slug; `routeWindow()` gives `{year, all}`.
+    Every path rewrite (the display-name one too) keeps the window.
+- **Fetches follow the route:** chart.json at `data/users/<u>/<year>[/all]/`; the default listened chart
+  falls back to the legacy path on a 404 (charts built before AOTY-119). `status?year=&all=1`, POST sync
+  `{year, all}`.
+- **Every chart fetch goes through `web/src/pageload.js`'s loader**, which drops an answer from an older load,
+  so a stale year never paints (AOTY-52's lesson); `test_build_shell` checks app.js uses it. There's no
+  in-page navigation between years yet (popstate is AOTY-120's picker).
+- **Before signup:** status carries the account's `registered_year`. A listened year before it can only be
+  empty, so the page reloads on `/all` (`location.replace`), and an `/all` page for a year before it shows
+  "you weren't scrobbling yet in 1994, so this counts every play since" (`#year-note`, not a live region).
+- **A past year or window being made** uses the first-visit panel with its own words and **no cover wall**
+  (range charts carry no covers; the wall is a new user's recent plays). The queue line stays. The "none"
+  end names the page's year and, for a past page, drops "play a few of this year's records".
+- A window's status reports its own chart's time (`all_built_at_<X>`) as `chart_built_at`, so the page
+  refetches `/all`.
+- kampstats templates `user/:name/<year>[/all]` and `group/<slug>/<year>`: only four digits and a literal
+  `/all` are copied; any other segment templates as the intro, so a second name can't leak.
+- Preview: `serve_shell.py --sample alice` writes 2026, 2020 and 2020/all; `presignup*` registered in 2015
+  (try `user/presignup1/2012`); `newbie*`/`nothing*` answer at any year's path.
+
 ## Charts for any year and window (AOTY-119, 2026-12-18)
 
 - **A user chart is (release year X, window).** Listened: the store for X. Since release (`all`):

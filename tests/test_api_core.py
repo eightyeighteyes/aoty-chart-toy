@@ -433,3 +433,12 @@ def test_window_status_is_the_slowest_year_and_counts_the_done_ones():
   }
   out = core.window_status(st)
   assert out["stage"] == "queued" and out["years"] == {"done": 1, "total": 3}
+
+
+def test_status_carries_the_registration_year_and_a_window_its_own_chart_time():
+  # AOTY-118: the page opens a year before registration on since release, and refetches /all when
+  # the window's chart (all_built_at), not a year's listened chart, is newer.
+  assert core.status(done(registered_year=2011), NOW, COOL)["registered_year"] == 2011
+  assert "registered_year" not in core.status(done(), NOW, COOL)
+  st = {2026: {"stage": "idle", "last_synced_at": 5, "chart_built_at": 7}}
+  assert core.window_status(st, built_at=99)["chart_built_at"] == 99
