@@ -58,7 +58,7 @@ from common import dynamo, lastfm
 from common import groups as grp
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
-from common.config import default_year
+from common.config import current_year, default_year
 from common.username import USERNAME_RE
 
 log = logging.getLogger()
@@ -131,11 +131,9 @@ def handler(event, context, deps=None):
       _guarded(deps, group_id, totals, build)
   elif event.get("pending"):
     rebuilt = []
-    for row in _pending_users(deps, year):
+    for row in _pending_users(deps):
       totals["checked"] += 1
-      _guarded(
-        deps, row["username"], totals, lambda r=row: _rebuild_if_resolved(deps, r, year, totals, rebuilt)
-      )
+      _guarded(deps, row["username"], totals, lambda r=row: _rebuild_pending(deps, r, totals, context, rebuilt))
     # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
     for group_id in _groups_with(deps, *rebuilt):
       _guarded(
@@ -147,10 +145,11 @@ def handler(event, context, deps=None):
       log.warning("invalid username in event; dropped")
       totals["skipped"] += 1
     elif event.get("restyle"):
-      _guarded(deps, username, totals, lambda: _count(totals, restyle(deps, username)))
+      _guarded(deps, username, totals, lambda: _count(totals, restyle(deps, username, context)))
+    elif event.get("rebuild") == "all":
+      _guarded(deps, username, totals, lambda: rebuild_all(deps, username, totals, context))
     else:
-      requested_at = int(event.get("requested_at") or 0)
-      _guarded(deps, username, totals, lambda: _build_requested(deps, username, year, requested_at, totals))
+      _guarded(deps, username, totals, lambda: _build_requested(deps, username, year, event, totals, context))
   _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
   return totals
 
@@ -170,29 +169,107 @@ def _guarded(deps, username, totals, fn):
     totals["failed"] += 1
 
 
-def _build_requested(deps, username, year, requested_at, totals):
+# ---- user charts: any release year, either window (AOTY-119) --------------------------------
+#
+# A chart is (year X, all): listened that year (the store for X), or since release (the stores for X
+# through now, summed). Candidates are albums dated X either way. Each has its own path,
+# data/users/<u>/<X>[/all]/chart.json, with og.html and og.png beside it, and an entry in the user's
+# index, users/<u>/charts.json: {year, all, built_at, read_at (ms), pending, stale?, card_stale?}.
+# The default year's listened chart is also written at the legacy data/users/<u>/chart.json until
+# the page (AOTY-118) and kamp-site (AOTY-121) move to the per-year paths.
+
+TIME_MARGIN_MS = 60_000  # leave this much of the Lambda's time when starting another build
+
+
+def _chart_of(event, year, now):
+  """(X, all) from an event's "chart" ({"year", "all"}), else the listened chart of `year`. The
+  current year's two windows are the same chart, so its "all" is the listened one."""
+  c = event.get("chart") if isinstance(event.get("chart"), dict) else {}
+  try:
+    x = int(c.get("year") or year)
+  except (TypeError, ValueError):
+    x = year
+  return x, bool(c.get("all")) and x < current_year(now)
+
+
+def _depends(chart_id, year):
+  """Whether chart (X, all) reads the store of listening year `year`."""
+  x, all_ = chart_id
+  return (x <= year) if all_ else (x == year)
+
+
+def _time_left(context):
+  return context is None or context.get_remaining_time_in_millis() > TIME_MARGIN_MS
+
+
+def _build_requested(deps, username, year, event, totals, context=None):
+  """A sync's poke for listening year `year` (or the api's create): the requested chart first, then
+  every indexed chart that reads `year`'s store, while time allows (the rest are marked stale for
+  the pending pass). A chart that already read this year's finished sync is skipped (read_at)."""
   row = _get_user(deps, username)
-  if requested_at and yf.view(row, year).get("chart_built_at", 0) >= requested_at:
-    totals["skipped"] += 1
-    return
-  _count(totals, build(deps, username, row, year, totals))
-  # A sync's build: the groups this user is in get their new plays too (AOTY-50), unless a group
-  # build since their sync finished already read them (AOTY-55).
+  now = int(deps.clock())
+  index = _load_index(deps, username, row)
+  wanted = _chart_of(event, year, now)
+  if event.get("create"):
+    # The api's ask when its request queued nothing (all in cooldown): make it only if it's new.
+    if wanted in index:
+      totals["skipped"] += 1
+      return
+    targets = [wanted]
+  else:
+    targets = [wanted] + [c for c in index if c != wanted and _depends(c, year)]
   finished = int(yf.view(row, year).get("sync_finished_at") or 0)
-  for group_id in _groups_with(deps, username):
-    _guarded(deps, group_id, totals,
-             lambda g=group_id: _count(totals, build_group(deps, g, year, member_finished_at=finished, totals=totals)))  # fmt: skip
+  requested_at = int(event.get("requested_at") or 0)
+  first, changed = True, False
+  for chart_id in targets:
+    entry = index.get(chart_id)
+    if entry and finished and (entry.get("read_at") or 0) >= (finished + 1) * 1000:
+      totals["skipped"] += 1  # already read this sync's store (AOTY-55's rule, per chart)
+      continue
+    if entry and requested_at and (entry.get("built_at") or 0) >= requested_at and (
+      not finished or not entry.get("read_at")
+    ):
+      totals["skipped"] += 1  # a repeated or retried event (AOTY-21)
+      continue
+    if not first and not _time_left(context):
+      index.setdefault(chart_id, {}).update(stale=True)  # the pending pass rebuilds it
+      changed = True
+      continue
+    built = build(deps, username, row, chart_id, index, totals, lookups=first)
+    _count(totals, built)
+    changed, first = changed or built, False
+  if changed:
+    _save_index(deps, username, index)
+  # The groups this user is in get their new plays too (AOTY-50), unless a group build since their
+  # sync finished already read them (AOTY-55). Groups are the default year's until AOTY-122.
+  if year == default_year(now) and not event.get("create"):
+    for group_id in _groups_with(deps, username):
+      _guarded(deps, group_id, totals,
+               lambda g=group_id: _count(totals, build_group(deps, g, year, member_finished_at=finished, totals=totals)))  # fmt: skip
 
 
-def _rebuild_if_resolved(deps, row, year, totals, rebuilt=None):
+def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
+  """The pending pass for one user: each indexed chart that's stale, or whose pending keys now have
+  an albums item, is rebuilt; a card left undrawn by a restyle is drawn."""
   username = row["username"]
-  keys = _load_pending(deps, username, year)
-  if keys and not _get_items(deps, keys, keys_only=True):
-    totals["skipped"] += 1  # nothing new since the last build
-    return
-  built = build(deps, username, _get_user(deps, username), year, totals)
-  _count(totals, built)
-  if built and rebuilt is not None:
+  full = _get_user(deps, username)
+  index = _load_index(deps, username, full)
+  did = False
+  for chart_id, entry in sorted(index.items()):
+    if not _time_left(context):
+      break
+    if entry.get("stale") or entry.get("pending"):
+      keys = _load_pending(deps, username, *chart_id)
+      if entry.get("stale") or not keys or _get_items(deps, keys, keys_only=True):
+        _count(totals, build(deps, username, full, chart_id, index, totals, lookups=False))
+        did = True
+        continue
+    if entry.get("card_stale"):
+      _redraw(deps, username, chart_id, index)
+  if not did:
+    totals["skipped"] += 1
+  _save_index(deps, username, index)
+  if did and rebuilt is not None:
     rebuilt.append(username)
 
 
@@ -200,15 +277,16 @@ def _count(totals, built):
   totals["built" if built else "skipped"] += 1
 
 
-def _cover_images(deps, username, year, store, items, now, totals=None):
+def _cover_images(deps, username, store, items, now, totals=None, lookups=True):
   """{key: album.getInfo cover} for shown albums whose scrobbles carried none.
 
   Looks up at most COVER_LOOKUPS per build and for at most COVER_BUDGET_S, in chart order, so
   the top of the chart is covered first; the next build continues. Answers ("none" included)
-  are cached in the store's chart_covers.json; a failed request isn't, so it's retried.
+  are cached per user (AOTY-119: one cache serves every year and window); a failed request isn't,
+  so it's retried. lookups=False uses the cache only (a dependent rebuild, to keep the run short).
   """
-  cache = _load_covers(deps, username, year)
-  todo = core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS]
+  cache = _load_covers(deps, username, store.get("year"))
+  todo = core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS] if lookups else []
   if todo and deps.lastfm is not None:
     meta, stop_at, changed = store.get("albums", {}), deps.mono() + COVER_BUDGET_S, False
     for k in todo:
@@ -225,22 +303,44 @@ def _cover_images(deps, username, year, store, items, now, totals=None):
       if totals is not None:
         totals["covers"] = totals.get("covers", 0) + 1
     if changed:
-      _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username, year), {"version": 1, "covers": cache})
+      _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username), {"version": 1, "covers": cache})
   return {k: v["url"] for k, v in cache.items() if v.get("url")}
 
 
-def build(deps, username, row, year, totals=None):
-  """One user's chart. False when they have no store yet (never synced)."""
-  store = _load_store(deps, username, year)
-  if store is None:
-    return False
+def _listening_years(row, year, now):
+  """A since-release chart's listening years: from X (or the registration year, if later) to now."""
+  first = max(year, row.get("registered_year") or year)
+  return list(range(first, current_year(now) + 1))
+
+
+def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
+  """One user chart, (year, all). False when there's nothing to build: no store for a listened chart
+  (never synced), or none of a since-release chart's years synced yet. index (the user's charts
+  index) gets the chart's entry; the caller saves it."""
+  year, all_ = chart_id
+  index = {} if index is None else index
   now = int(deps.clock())
+  read_at = int(deps.clock() * 1000)
+  if all_:
+    years = _listening_years(row, year, now)
+    stores = [st for st in (_load_store(deps, username, y) for y in years) if st is not None]
+    synced = {y for y in years if yf.view(row, y).get("last_synced_at")}
+    waiting = [y for y in years if y not in synced]
+    if not stores and not waiting:
+      return False
+    store, hot = core.merge_stores(stores, year), core.hot_keys(stores)
+  else:
+    store = _load_store(deps, username, year)
+    if store is None:
+      return False
+    years, waiting, hot = None, None, None
   plays = core.year_plays(store)
   items = _get_items(deps, sorted(plays))
-  images = _cover_images(deps, username, year, store, items, now, totals)
+  images = _cover_images(deps, username, store, items, now, totals, lookups)
   chart, pending = core.build_chart(
     store, items, username=username, display_name=row.get("display_name"), now=now, images=images,
-    theme=row.get("theme"), background=row.get("background"),
+    theme=row.get("theme"), background=row.get("background"), all_=all_, years=years,
+    waiting_years=waiting, hot=hot,
   )  # fmt: skip
   # The year picker's floor (AOTY-116): this build's earliest dated album, kept on the row only
   # ever lowered, and published as the lower of the two.
@@ -249,46 +349,102 @@ def build(deps, username, row, year, totals=None):
   core.with_earliest(chart, core.earliest_year({}, now, known=[v for v in (found, stored) if v is not None]))
   if found is not None and (not isinstance(stored, int) or found < stored):
     _lower_earliest(deps, username, found)
-  _put_json(
-    deps, deps.env["SITE_BUCKET"], chart_key(deps.env.get("SITE_PREFIX", ""), username), chart,
-    CacheControl="no-cache",
-  )  # fmt: skip
-  _put_preview(deps, og_key(deps.env.get("SITE_PREFIX", ""), username), og.user_page, chart, totals)
-  _put_json(deps, deps.env["STORE_BUCKET"], pending_key(username, year), {"keys": pending})
-  # The status API (AOTY-22) reads these: new plays = sync's total - chart_plays (the same sum),
-  # albums checked = chart_albums - chart_pending, hits = this year's albums found so far.
-  # Once the chart ranks anything, the first-visit cover wall (sync's `preview`, AOTY-24) is
-  # done with, so status polls stop carrying it.
-  _update_user(deps, username, yf.fields({
-    "chart_built_at": now, "chart_pending": len(pending), "chart_plays": sum(plays.values()),
-    "chart_albums": len(plays), "chart_hits": core.year_hits(plays, items, year),
-  }, year), remove=("preview",) if chart["rankings"]["album"] else ())  # fmt: skip
-  log.info("chart %s: %d albums shown, %d pending", _tag(username), len(chart["albums"]), len(pending))
+  prefix = deps.env.get("SITE_PREFIX", "")
+  _put_json(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, year, all_), chart, CacheControl="no-cache")
+  is_default = chart_id == (default_year(now), False)
+  if is_default:
+    # The legacy path too, until the page and kamp-site use the per-year ones. One card serves both
+    # pages: it's drawn at the legacy og.png, which kamp-site's bots already read.
+    _put_json(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username), chart, CacheControl="no-cache")
+    card = _put_preview(deps, og_key(prefix, username), og.user_page, chart, totals)
+    _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, None, card)
+  else:
+    _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals)
+  _put_json(deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_), {"keys": pending})
+  if all_:
+    # The window's status reads this (api_core.window_status): building until it's newer.
+    _update_user(deps, username, {f"all_built_at_{year}": now})
+  else:
+    # The status API (AOTY-22) reads these: new plays = sync's total - chart_plays (the same sum),
+    # albums checked = chart_albums - chart_pending, hits = this year's albums found so far.
+    # Once the default chart ranks anything, the first-visit cover wall (sync's `preview`,
+    # AOTY-24) is done with, so status polls stop carrying it. No other chart removes it.
+    _update_user(deps, username, yf.fields({
+      "chart_built_at": now, "chart_pending": len(pending), "chart_plays": sum(plays.values()),
+      "chart_albums": len(plays), "chart_hits": core.year_hits(plays, items, year),
+    }, year), remove=("preview",) if is_default and chart["rankings"]["album"] else ())  # fmt: skip
+  index[chart_id] = {"built_at": now, "read_at": read_at, "pending": len(pending)}
+  log.info("chart %s %s%s: %d albums shown, %d pending", _tag(username), year, "/all" if all_ else "",
+           len(chart["albums"]), len(pending))  # fmt: skip
   return True
 
 
-def restyle(deps, username):
-  """Copy the users row's theme (AOTY-65) and background (AOTY-96) into the published chart.json.
-  False when nothing changed: no chart yet, or it already carries both.
+def _user_page(per_year):
+  return lambda chart, origin, base, card=None: og.user_page(chart, origin, base, card, per_year=per_year)
+
+
+def restyle(deps, username, context=None):
+  """Copy the users row's theme (AOTY-65) and background (AOTY-96) into every published chart of
+  the user (AOTY-119), and the legacy path. False when nothing changed.
 
   They come from the row, never the event: async events repeat and arrive out of order, so a late
-  one for an older pick must not undo a newer one. No chart_built_at means no chart to read (and
-  without s3:ListBucket a missing object answers 403, not 404). Nothing is rebuilt: no store, no
-  Last.fm, no groups. The preview card is redrawn only for a new theme: it's in the theme's
-  colours (AOTY-91), and a background is never drawn on it."""
+  one for an older pick must not undo a newer one. Nothing is rebuilt. A chart's preview card is
+  redrawn only for a new theme (it's in the theme's colours, AOTY-91; a background is never drawn
+  on it), while time allows; the rest are marked card_stale for the pending pass."""
   row = _get_user(deps, username)
-  # The one published chart is the default year's until AOTY-119 gives charts per-year paths.
-  if not yf.view(row, default_year(int(deps.clock()))).get("chart_built_at"):
+  index = _load_index(deps, username, row)
+  if not index:
     return False
+  prefix, changed = deps.env.get("SITE_PREFIX", ""), False
+  # The legacy path first: the default chart's one card is drawn there and serves its per-year page.
+  default, legacy_card = (default_year(int(deps.clock())), False), _DRAW
+  legacy = _restyle_published(deps, chart_key(prefix, username), row.get("theme"), row.get("background"))
+  if legacy is not None:
+    changed = True
+    if legacy[1]:
+      legacy_card = _put_preview(deps, og_key(prefix, username), og.user_page, legacy[0])
+  for chart_id in sorted(index):
+    restyled = _restyle_published(deps, chart_key(prefix, username, *chart_id), row.get("theme"),
+                                  row.get("background"))  # fmt: skip
+    if restyled is None:
+      continue
+    changed = True
+    chart, theme_changed = restyled
+    if not theme_changed:
+      continue
+    card = legacy_card if chart_id == default else _DRAW
+    if card is not _DRAW or _time_left(context):
+      _put_preview(deps, og_key(prefix, username, *chart_id), _user_page(per_year=True), chart, None, card)
+    else:
+      index[chart_id]["card_stale"] = True
+  if changed:
+    _save_index(deps, username, index)
+  if changed:
+    log.info("charts of %s restyled", _tag(username))
+  return changed
+
+
+def _redraw(deps, username, chart_id, index):
+  """A card a restyle ran out of time for: redraw it from the published chart."""
   prefix = deps.env.get("SITE_PREFIX", "")
-  restyled = _restyle_published(deps, chart_key(prefix, username), row.get("theme"), row.get("background"))
-  if restyled is None:
-    return False
-  chart, theme_changed = restyled
-  if theme_changed:
-    _put_preview(deps, og_key(prefix, username), og.user_page, chart)
-  log.info("chart %s restyled", _tag(username))
-  return True
+  body = _get_object(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, *chart_id))
+  if body is not None:
+    _put_preview(deps, og_key(prefix, username, *chart_id), _user_page(per_year=True), json.loads(body))
+  index[chart_id].pop("card_stale", None)
+
+
+def rebuild_all(deps, username, totals, context=None):
+  """tools/rebuild_charts.py: every chart in the user's index, while time allows (the rest stale)."""
+  row = _get_user(deps, username)
+  index = _load_index(deps, username, row)
+  if not index:
+    index[(default_year(int(deps.clock())), False)] = {}
+  for n, chart_id in enumerate(sorted(index)):
+    if n and not _time_left(context):
+      index[chart_id]["stale"] = True
+      continue
+    _count(totals, build(deps, username, row, chart_id, index, totals, lookups=n == 0))
+  _save_index(deps, username, index)
 
 
 def restyle_group(deps, group_id):
@@ -393,7 +549,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
       waiting += 1  # a first sync still running; a re-sync of a ready member keeps them ranked
     else:
       stores[member] = store
-      images.update({k: v["url"] for k, v in _load_covers(deps, member, year).items() if v.get("url")})
+      images.update({k: v["url"] for k, v in _load_covers(deps, member, year).items() if v.get("url")})  # per user
   keys = sorted({k for s in stores.values() for k in core.year_plays(s)})
   items = _get_items(deps, keys)
   chart, _ = group_core.build_group_chart(
@@ -436,11 +592,17 @@ def delete_group_chart(deps, group_id, year):
   return True
 
 
-def _put_preview(deps, key, page, chart, totals=None):
+_DRAW = object()
+
+
+def _put_preview(deps, key, page, chart, totals=None, card=_DRAW):
   """The chart's link preview page (AOTY-85, og.py), beside its chart.json, with the rendered card
   (AOTY-91) when the card Lambda draws one. Best effort: a failed write is logged and counted, never
-  the build's failure, since the chart itself is published."""
-  card = _card(deps, chart, key[: -len("og.html")] + "og.png", totals)
+  the build's failure, since the chart itself is published. card: a card already drawn for this
+  chart (its URL, or None), so the same chart's other page doesn't draw it twice (AOTY-119).
+  Returns the card URL used."""
+  if card is _DRAW:
+    card = _card(deps, chart, key[: -len("og.html")] + "og.png", totals)
   try:
     body = page(chart, deps.env.get("PUBLIC_ORIGIN", "https://kamp.fm"), deps.env.get("BASE_PATH", "/"), card)
     deps.s3.put_object(
@@ -450,6 +612,7 @@ def _put_preview(deps, key, page, chart, totals=None):
   except Exception:
     log.exception("could not write the link preview page")
     _bump(totals, "og_failed")
+  return card
 
 
 def _bump(totals, name):
@@ -508,8 +671,14 @@ def _groups_with(deps, *usernames):
 # ---- storage --------------------------------------------------------------------------
 
 
-def chart_key(site_prefix, username):
-  return f"{site_prefix}data/users/{username}/chart.json"
+def _window(year, all_):
+  return "" if year is None else f"{year}/" + ("all/" if all_ else "")
+
+
+def chart_key(site_prefix, username, year=None, all_=False):
+  """A user chart's path (AOTY-119): data/users/<u>/<year>[/all]/chart.json; with no year, the legacy
+  data/users/<u>/chart.json."""
+  return f"{site_prefix}data/users/{username}/{_window(year, all_)}chart.json"
 
 
 def group_chart_key(site_prefix, group_id):
@@ -517,8 +686,8 @@ def group_chart_key(site_prefix, group_id):
 
 
 # Link preview pages (AOTY-85): kamp-site's shell function sends preview bots here.
-def og_key(site_prefix, username):
-  return f"{site_prefix}data/users/{username}/og.html"
+def og_key(site_prefix, username, year=None, all_=False):
+  return f"{site_prefix}data/users/{username}/{_window(year, all_)}og.html"
 
 
 def group_og_key(site_prefix, group_id):
@@ -529,17 +698,46 @@ def store_key(username, year):
   return f"users/{username}/{year}/weeks.json.gz"  # the sync worker's (lambdas/sync/handler.py)
 
 
-def pending_key(username, year):
-  return f"users/{username}/{year}/chart_pending.json"
+def pending_key(username, year, all_=False):
+  return f"users/{username}/{_window(year, all_)}chart_pending.json"
 
 
-def covers_key(username, year):
-  return f"users/{username}/{year}/chart_covers.json"
+def covers_key(username, year=None):
+  """The album.getInfo cover cache: one per user since AOTY-119 (year: the old per-year file)."""
+  return f"users/{username}/{_window(year, False)}chart_covers.json"
 
 
-def _load_covers(deps, username, year):
-  body = _get_object(deps, deps.env["STORE_BUCKET"], covers_key(username, year))
+def index_key(username):
+  return f"users/{username}/charts.json"
+
+
+def _load_covers(deps, username, year=None):
+  """The user's cover cache; while it doesn't exist yet, the old per-year one of `year` seeds it."""
+  body = _get_object(deps, deps.env["STORE_BUCKET"], covers_key(username))
+  if body is None and year is not None:
+    body = _get_object(deps, deps.env["STORE_BUCKET"], covers_key(username, year))
   return json.loads(body).get("covers", {}) if body else {}
+
+
+def _load_index(deps, username, row):
+  """{(year, all): entry} for the user's built charts. A row from before AOTY-119 has none: its one
+  chart is 2026's listened chart (common/yearfields.LEGACY_YEAR) if that was ever built."""
+  body = _get_object(deps, deps.env["STORE_BUCKET"], index_key(username))
+  if body is not None:
+    return {(int(c["year"]), bool(c["all"])): {k: v for k, v in c.items() if k not in ("year", "all")}
+            for c in json.loads(body).get("charts", [])}  # fmt: skip
+  if row.get("chart_built_at") or row.get("chart_pending"):
+    return {(yf.LEGACY_YEAR, False): {"built_at": row.get("chart_built_at") or 0,
+                                      "pending": row.get("chart_pending") or 0}}  # fmt: skip
+  return {}
+
+
+def _save_index(deps, username, index):
+  charts = [{"year": y, "all": a, **e} for (y, a), e in sorted(index.items())]
+  _put_json(deps, deps.env["STORE_BUCKET"], index_key(username), {"version": 1, "charts": charts})
+  # The pending pass finds the user by this (account-level, AOTY-119).
+  waiting = sum(1 for e in index.values() if e.get("pending") or e.get("stale") or e.get("card_stale"))
+  _update_user(deps, username, {"pending_charts": waiting})
 
 
 def _get_object(deps, bucket, key):
@@ -561,8 +759,8 @@ def _load_store(deps, username, year):
   return store
 
 
-def _load_pending(deps, username, year):
-  body = _get_object(deps, deps.env["STORE_BUCKET"], pending_key(username, year))
+def _load_pending(deps, username, year, all_=False):
+  body = _get_object(deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_))
   return json.loads(body)["keys"] if body else []
 
 
@@ -695,14 +893,13 @@ def _lower_earliest(deps, username, year):
       log.warning("earliest_year not saved for %s: %s", _tag(username), _error_code(e) or type(e).__name__)
 
 
-def _pending_users(deps, year):
-  """Users rows whose last chart of year had pending albums: [{"username", ...}]. The year's own
-  chart_pending (common/yearfields): 2026's is the plain name, any other year's is suffixed."""
-  pending, built = yf.field("chart_pending", year), yf.field("chart_built_at", year)
+def _pending_users(deps):
+  """Users rows with a chart to look at again: pending_charts > 0 (AOTY-119's index count), or the
+  legacy chart_pending > 0 of a row built before it. [{"username"}], each user once."""
   kwargs = {
     "TableName": deps.env["USERS_TABLE"],
-    "FilterExpression": f"{pending} > :zero",
-    "ProjectionExpression": f"username, {built}",
+    "FilterExpression": "pending_charts > :zero OR chart_pending > :zero",
+    "ProjectionExpression": "username",
     "ExpressionAttributeValues": {":zero": {"N": "0"}},
   }
   rows = []
@@ -710,7 +907,7 @@ def _pending_users(deps, year):
     out = deps.ddb.scan(**kwargs)
     rows += [dynamo.from_item(it) for it in out.get("Items", [])]
     if not out.get("LastEvaluatedKey"):
-      return rows
+      return list({r["username"]: r for r in rows}.values())
     kwargs["ExclusiveStartKey"] = out["LastEvaluatedKey"]
 
 

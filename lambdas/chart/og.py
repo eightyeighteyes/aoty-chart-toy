@@ -43,11 +43,15 @@ CARD_WIDTH, CARD_HEIGHT = 1200, 630  # the card Lambda's top1_landscape (AOTY-95
 
 
 # card: the rendered preview card's URL (AOTY-91, lambdas/card), or None for the #1's bare cover.
-def user_page(chart, origin, base, card=None):
+def user_page(chart, origin, base, card=None, per_year=False):
+  """per_year (AOTY-119): the chart's own page, user/<Name>/<year>[/all], as its canonical URL; the
+  legacy bare user/<Name> otherwise. The title's wording per window is AOTY-121's."""
   name = chart.get("display_name") or chart.get("username") or ""
   year = chart.get("year")
   title = f"{name}'s {NAME} {year}"
   url = f"{origin}{base}user/{quote(name, safe='')}"
+  if per_year:
+    url += f"/{year}" + ("/all" if chart.get("all") else "")
   top = _top(chart, ("album",))
   empty = f"the {year} albums {name} adored. {SITE_NAME}."
   return _page(title, _description(top, empty), url, top, card, default_image(origin, base))
