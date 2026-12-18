@@ -177,7 +177,7 @@ def test_chart_shape():
   store = make_store({("Artist", "Title"): 4})
   chart, _ = build(store, {key("Artist", "Title"): item(tracks=4)})
   assert set(chart) == {
-    "version", "username", "display_name", "year", "generated_at", "pending", "pending_top", "top",
+    "version", "username", "display_name", "year", "generated_at", "pending", "pending_top", "all", "top",
     "featured", "albums", "rankings",
   }  # fmt: skip
   assert chart["version"] == core.CHART_VERSION == 1
@@ -263,3 +263,53 @@ def test_looked_up_images_come_before_caa():
   (a,) = chart["albums"]
   assert a["art"] == IMG.format("got")
   assert a["fallbacks"] == [*art_fallbacks(IMG.format("got")), caa_url("rg-b")]
+
+
+# ---- any year, either window (AOTY-119) -------------------------------------------------------
+
+
+def year_store(year, plays):
+  s = sync_core.new_store(year)
+  s["weeks"]["0"] = {"to": 0, "fetched_at": 0, "plays": {key(*a): n for a, n in plays.items()}}
+  for a in plays:
+    s["albums"][key(*a)] = {"artist": a[0], "album": a[1], "mbid": "", "image": ""}
+  return s
+
+
+def test_listened_and_since_release_count_different_plays():
+  # A 2020 album: played in 2019 (before release: never counts), 2020 and 2026.
+  s2019, s2020, s2026 = (
+    year_store(2019, {("A", "X"): 50}),
+    year_store(2020, {("A", "X"): 4}),
+    year_store(2026, {("A", "X"): 6}),
+  )
+  items = {key("A", "X"): {"year": 2020, "tracks": 2, "tracks_type": "Album"}}
+  listened, _ = core.build_chart(s2020, items, username="alice", display_name=None, now=NOW)
+  merged = core.merge_stores([s2020, s2026], 2020)
+  since, _ = core.build_chart(merged, items, username="alice", display_name=None, now=NOW, all_=True,
+                              years=[2020, 2026])  # fmt: skip
+  assert listened["all"] is False and listened["albums"][0]["plays"] == 4
+  assert since["all"] is True and since["years"] == [2020, 2026] and since["albums"][0]["plays"] == 10
+  assert "waiting_years" not in since
+  assert s2019  # the 2019 store is never merged into a 2020 chart, by construction (years start at X)
+
+
+def test_a_since_release_chart_names_the_years_it_still_waits_for():
+  merged = core.merge_stores([year_store(2020, {})], 2020)
+  chart, _ = core.build_chart(merged, {}, username="alice", display_name=None, now=NOW, all_=True,
+                              years=[2020, 2021], waiting_years=[2021])  # fmt: skip
+  assert chart["waiting_years"] == [2021] and chart["rankings"]["album"] == []
+
+
+def test_merge_keeps_the_first_cover_any_year_had():
+  a = year_store(2020, {("A", "X"): 1})
+  b = year_store(2026, {("A", "X"): 1})
+  b["albums"][key("A", "X")]["image"] = "https://img/x.jpg"
+  assert core.merge_stores([a, b], 2020)["albums"][key("A", "X")]["image"] == "https://img/x.jpg"
+
+
+def test_pending_top_waits_only_on_albums_sent_hot():
+  plays = {f"k{i}": 200 - i for i in range(5)}
+  assert core.pending_top(plays, {}) == 5
+  assert core.pending_top(plays, {}, hot={"k0", "k1"}) == 2
+  assert core.hot_keys([year_store(2020, {("A", "X"): 3})]) == {key("A", "X")}

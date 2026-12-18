@@ -313,14 +313,17 @@ def get_status(deps, name, event=None):
   except core.BadYear:
     return _response(400, {"error": "bad year"})
   years = core.listening_years(year, all_, now, row.get("registered_year"))
-  statuses = {y: _year_status(deps, row, y, now, cooldown) for y in years}
-  return _response(200, statuses[year] if len(years) == 1 else core.window_status(statuses))
+  if len(years) == 1:
+    return _response(200, _year_status(deps, row, years[0], now, cooldown))
+  statuses = {y: _year_status(deps, row, y, now, cooldown, charted=False) for y in years}
+  return _response(200, core.window_status(statuses, row.get(f"all_built_at_{year}"), now))
 
 
-def _year_status(deps, row, year, now, cooldown):
-  """One year's status, from its own fields (common/yearfields). Only the default year's sync is
-  followed by a chart build until AOTY-119."""
-  return _status(deps, yf.view(row, year), now, cooldown, charted=year == default_year(now))
+def _year_status(deps, row, year, now, cooldown, charted=True):
+  """One year's status, from its own fields (common/yearfields). Its listened chart is built after
+  its sync (AOTY-119); within a since-release window the chart is the window's, so charted=False
+  and window_status decides "building"."""
+  return _status(deps, yf.view(row, year), now, cooldown, charted=charted)
 
 
 def post_sync(deps, name, headers, ip, trusted=False, info=None, event=None):
@@ -345,7 +348,13 @@ def post_sync(deps, name, headers, ip, trusted=False, info=None, event=None):
   if refused:
     return _response(*refused)
   years = core.listening_years(year, all_, now, row.get("registered_year"))
-  return _response(*request_sync(deps, name, row, display, now, info, years=years))
+  chart = {"year": year, "all": all_}
+  code, out = request_sync(deps, name, row, display, now, info, years=years, chart=chart)
+  if code < 400 and not out.get("queued") and not yf.is_new(row):
+    # Nothing queued (every year in cooldown or already syncing), so no sync will poke the chart
+    # builder: ask it directly, and it makes the chart only if it doesn't exist yet (AOTY-119).
+    _request_user_chart(deps, name, chart)
+  return _response(code, out)
 
 
 def _is_new_name(row, now):
@@ -388,7 +397,7 @@ def check_new_user(deps, name, row, headers, ip, trusted, now, settings):
   return row, display, None
 
 
-def request_sync(deps, name, row, display, now, info=None, lean=False, years=None):
+def request_sync(deps, name, row, display, now, info=None, lean=False, years=None, chart=None):
   """Steps 2-5 of POST sync (the module docstring), for a name check_new_user accepted, shared
   with a group's member add (AOTY-48) and a group visit (AOTY-55). (status, body). info gets
   "new" (a first sync). lean: no "status" in the body (it costs a re-read and the queue's
@@ -403,10 +412,10 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   info = {} if info is None else info
   years = years or [default_year(now)]
   if len(years) == 1:
-    return _request_year(deps, name, row, display, now, info, lean, years[0], ticketed=True)
+    return _request_year(deps, name, row, display, now, info, lean, years[0], ticketed=True, chart=chart)
   words, ticketed = {}, True
   for year in years:
-    code, body = _request_year(deps, name, row, display, now, info, True, year, ticketed)
+    code, body = _request_year(deps, name, row, display, now, info, True, year, ticketed, chart)
     if code >= 400:
       if not any(w == "queued" for w in words.values()):
         return code, body  # nothing queued yet: answer as a single year would
@@ -424,8 +433,9 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   return (202 if out["queued"] else 200), out
 
 
-def _request_year(deps, name, row, display, now, info, lean, year, ticketed):
-  """One listening year's sync request: (status, body), as request_sync always answered."""
+def _request_year(deps, name, row, display, now, info, lean, year, ticketed, chart=None):
+  """One listening year's sync request: (status, body), as request_sync always answered. chart: the
+  chart the request is for ({"year", "all"}), carried to sync and on to the chart builder (AOTY-119)."""
   cooldown, settings = _cooldown(deps), deps.settings()
   mine = yf.view(row, year)  # this year's fields (common/yearfields)
 
@@ -465,9 +475,10 @@ def _request_year(deps, name, row, display, now, info, lean, year, ticketed):
       QueueUrl=deps.env["SYNC_QUEUE_URL"],
       # The year always rides along: a message queued on Jan 31 and run on Feb 1 still syncs the
       # year it was asked for (AOTY-116's turnover).
-      MessageBody=json.dumps({"username": name, "year": year}),
+      MessageBody=json.dumps({"username": name, "year": year, **({"chart": chart} if chart else {})}),
       MessageGroupId=name,
-      MessageDeduplicationId=f"{name}-{year}-{now}",
+      # The chart too: a second window's request in the same second mustn't be dropped as a duplicate.
+      MessageDeduplicationId=f"{name}-{year}-{_chart_tag(chart)}-{now}",
     )
   except Exception:
     log.exception("could not queue a sync for %s", _tag(name))
@@ -1121,6 +1132,19 @@ def _post_style(deps, event, headers, name, info, field, valid, ids):
   _request_restyle(deps, name)
   info[field] = "set"
   return _response(200, {field: value})
+
+
+def _chart_tag(chart):
+  return f"{chart['year']}{'a' if chart.get('all') else ''}" if chart else "d"
+
+
+def _request_user_chart(deps, name, chart):
+  """Ask the chart builder to make this chart if it doesn't exist yet (AOTY-119). Async, best effort."""
+  try:
+    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
+                    Payload=json.dumps({"username": name, "chart": chart, "create": True}).encode())  # fmt: skip
+  except Exception:
+    log.exception("could not ask the chart builder for a chart of %s", _tag(name))
 
 
 def _request_restyle(deps, name):

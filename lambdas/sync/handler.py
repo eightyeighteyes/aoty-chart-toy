@@ -202,9 +202,11 @@ def sync_user(msg, context, deps, info=None):
 
   user = _get_user(deps, username)
   mine = yf.view(user, year)  # this year's sync fields (AOTY-117); account fields as they are
-  # The default year is the one chart that exists until AOTY-119 gives charts per-year paths: only
-  # its sync writes the first-visit preview, counts as a first-sync timing, or starts a chart build.
+  # Only the default year's sync writes the first-visit preview or counts as a first-sync timing.
+  # Every year's sync starts a chart build (AOTY-119: each chart has its own path), carrying the
+  # chart the request was for ({"year", "all"}, from the api), so a since-release chart is made.
   is_default = year == default_year(now)
+  chart = msg.get("chart") if isinstance(msg.get("chart"), dict) else None
 
   def put(fields, remove=()):
     """Write this year's fields under its names (common/yearfields), account fields as they are."""
@@ -227,7 +229,7 @@ def sync_user(msg, context, deps, info=None):
   if core.settled(store, now):
     # A past year that's final costs no Last.fm call at all (AOTY-117), but its top albums may still
     # need track counts (AOTY-36): one BatchGetItem, no Last.fm.
-    sent = _queue_tracks(deps, store, now)
+    sent = _queue_tracks(deps, store, now, chart)
     if loaded is None or sent:
       _save_store(deps, username, store)  # a new empty pre-registration year, or tracks_queued_at marks
     if sent:
@@ -239,8 +241,7 @@ def sync_user(msg, context, deps, info=None):
       _guard_add(deps, {"started": 1})
     info["settled"] = True
     log.info("sync %s year=%s settled: no Last.fm calls", tag, year)
-    if is_default:
-      start_chart_build(deps, username, year, now)
+    start_chart_build(deps, username, year, now, chart)
     return "done"
 
   # The monthly full pass is the current year's: past years are final once settled.
@@ -314,7 +315,7 @@ def sync_user(msg, context, deps, info=None):
     # A past year's range charts carry no covers either way; its chart builder looks them up.
     _harvest_covers(deps, username, store, year, first_page, now)
   _save_store(deps, username, store)
-  queued = _queue_for_mb(deps, store, now) + _queue_tracks(deps, store, now)
+  queued = _queue_for_mb(deps, store, now) + _queue_tracks(deps, store, now, chart)
   if queued:
     _save_store(deps, username, store)  # queued_at / resolved / tracks_queued_at marks
     deps.lambda_.invoke(FunctionName=deps.env["MB_FUNCTION"], InvocationType="Event", Payload=b"{}")
@@ -329,20 +330,20 @@ def sync_user(msg, context, deps, info=None):
   put(done, remove=("error_code",))
   if timed_first:
     _guard_add(deps, {"first_syncs": 1, "first_sync_seconds": max(1, done["sync_finished_at"] - now)})
-  if is_default:
-    start_chart_build(deps, username, year, now)
+  start_chart_build(deps, username, year, now, chart)
   log.info("sync %s year=%s done: %d ranges, %d plays, %d queued for mb, %d Last.fm calls",
            tag, year, len(todo), progress["plays"], queued, getattr(deps.lastfm, "calls", 0) - calls_before)  # fmt: skip
   return "done"
 
 
-def start_chart_build(deps, username, year, now):
-  """Ask the chart builder (AOTY-21) for this user's chart. Best effort: the sync is done.
+def start_chart_build(deps, username, year, now, chart=None):
+  """Ask the chart builder (AOTY-21) for this user's charts. Best effort: the sync is done.
 
-  requested_at lets the builder skip a repeated or retried event once a newer chart exists.
-  A lost poke leaves the chart stale until the user's next sync.
+  year: the listening year just synced; the builder rebuilds the charts that read it, plus `chart`
+  ({"year", "all"}, the one the request was for: AOTY-119). requested_at lets it skip a repeated or
+  retried event. A lost poke leaves the charts stale until the user's next sync.
   """
-  payload = {"username": username, "year": year, "requested_at": now}
+  payload = {"username": username, "year": year, "requested_at": now, **({"chart": chart} if chart else {})}
   try:
     deps.lambda_.invoke(
       FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event", Payload=json.dumps(payload).encode()
@@ -451,19 +452,29 @@ def _queue_for_mb(deps, store, now):
   )
 
 
-def _queue_tracks(deps, store, now):
+def _queue_tracks(deps, store, now, chart=None):
   """Re-send the year's top HOT_N albums that are dated this year but never had a track lookup
   (mbmatch.needs_tracks) to mb-hot as tracks_only (AOTY-36). On every sync, settled or not, and
   whatever the store's resolved marks, so a store synced before AOTY-36, a message lost to the DLQ,
   or a hot album dated first by cold all get their count. At most once per REQUEUE_AFTER per album.
-  Returns how many were sent."""
+
+  chart (AOTY-119): the chart the request was for. A since-release chart of X ranks albums dated X
+  from every later year's store, so albums dated X count too, each message naming the album's own
+  year (the lane's track-only path checks the item is dated the message's year). Returns how many
+  were sent."""
   keys = core.tracks_candidates(store, now)
   if not keys:
     return 0
+  years = {store["year"]} | (
+    {int(chart["year"])} if chart and chart.get("all") and chart.get("year") else set()
+  )
   items = _album_years(deps, keys)
-  todo = [k for k in keys if needs_tracks(items.get(k)) and items[k].get("year") == store["year"]]
-  return _send(deps, deps.env["MB_HOT_URL"], todo, store, now, {"year": store["year"], "tracks_only": True},
-               stamp="tracks_queued_at")  # fmt: skip
+  sent = 0
+  for y in sorted(years):
+    todo = [k for k in keys if needs_tracks(items.get(k)) and items[k].get("year") == y]
+    sent += _send(deps, deps.env["MB_HOT_URL"], todo, store, now, {"year": y, "tracks_only": True},
+                  stamp="tracks_queued_at")  # fmt: skip
+  return sent
 
 
 def _resolved_keys(deps, keys):

@@ -180,7 +180,8 @@ def test_a_new_user_is_checked_queued_and_named(h):
   assert json.loads(msg["MessageBody"]) == {
     "username": "alice",
     "year": 2026,
-  }  # the year rides along (AOTY-117)
+    "chart": {"year": 2026, "all": False},
+  }  # the year (AOTY-117) and the chart (AOTY-119) ride along
   assert msg["MessageGroupId"] == "alice" and msg["QueueUrl"] == "q/sync"
   row = d.ddb.rows["alice"]
   assert row["state"] == "queued" and row["sync_requested_at"] == NOW and row["display_name"] == "AliCe"
@@ -887,7 +888,7 @@ def test_a_past_year_is_queued_under_its_own_fields(h):
                          "sync_requested_at": NOW - 60}  # a 2026 visit a minute ago  # fmt: skip
   code, body = sync(h, d, body={"year": 2015})
   assert code == 202 and body["queued"] is True  # 2026's cooldown doesn't refuse 2015
-  assert msgs(d) == [{"username": "alice", "year": 2015}]
+  assert msgs(d) == [{"username": "alice", "year": 2015, "chart": {"year": 2015, "all": False}}]
   row = d.ddb.rows["alice"]
   assert row["state_2015"] == "queued" and row["sync_requested_at_2015"] == NOW
   assert row["state"] == "done"  # 2026's fields untouched
@@ -910,7 +911,7 @@ def test_since_release_queues_one_message_a_year_default_first_then_newest(h):
 def test_the_current_years_since_release_is_just_the_year(h):
   d = deps(h)
   sync(h, d, body={"year": 2026, "all": True})
-  assert msgs(d) == [{"username": "alice", "year": 2026}]
+  assert msgs(d) == [{"username": "alice", "year": 2026, "chart": {"year": 2026, "all": False}}]
 
 
 def test_a_bad_year_is_refused_before_anything_is_written(h):
@@ -946,3 +947,47 @@ def test_status_reads_the_years_own_fields_and_a_window_reports_its_slowest_year
   assert status(h, d, year=2025)[1]["stage"] == "idle"  # no chart is built for 2025 yet: never "building"
   code, body = status(h, d, year=2024, all=1)
   assert code == 200 and body["stage"] == "reading" and body["years"] == {"done": 2, "total": 3}
+
+
+# ---- charts for any year (AOTY-119) ------------------------------------------------------------
+
+
+class FakeLam:
+  def __init__(self):
+    self.calls = []
+
+  def invoke(self, **kw):
+    self.calls.append(json.loads(kw["Payload"]))
+
+
+def test_a_window_request_carries_its_chart_and_dedup_ids_tell_windows_apart(h):
+  d = deps(h)
+  d.ddb.rows["alice"] = {"username": "alice", "last_synced_at": NOW - 9999, "registered_year": 2025}
+  sync(h, d, body={"year": 2025, "all": True})
+  assert all(json.loads(m["MessageBody"])["chart"] == {"year": 2025, "all": True} for m in d.sqs.sent)
+  assert all("-2025a-" in m["MessageDeduplicationId"] for m in d.sqs.sent)
+
+
+def test_a_request_that_queues_nothing_asks_the_builder_to_make_the_chart(h):
+  d = deps(h, env={"CHART_FUNCTION": "chart"})
+  d.lam = FakeLam()
+  d.ddb.rows["alice"] = {
+    "username": "alice",
+    "state": "done",
+    "last_synced_at": NOW - 60,
+    "sync_requested_at": NOW - 60,
+  }
+  code, body = sync(h, d, body={"year": 2026})  # 2026 is in cooldown: nothing queued
+  assert code == 200 and body["queued"] is False
+  assert d.lam.calls == [{"username": "alice", "chart": {"year": 2026, "all": False}, "create": True}]
+
+
+def test_a_windows_status_is_building_until_its_chart_is_newer_than_the_last_sync(h):
+  d = deps(h)
+  row = {"username": "alice", "registered_year": 2025, "state": "done", "last_synced_at": NOW - 100,
+         "sync_finished_at": NOW - 90, "chart_built_at": NOW - 80, "state_2025": "done",
+         "last_synced_at_2025": NOW - 100, "sync_finished_at_2025": NOW - 60}  # fmt: skip
+  d.ddb.rows["alice"] = dict(row)
+  assert status(h, d, year=2025, all=1)[1]["stage"] == "building"
+  d.ddb.rows["alice"] = {**row, "all_built_at_2025": NOW - 10}
+  assert status(h, d, year=2025, all=1)[1]["stage"] == "idle"

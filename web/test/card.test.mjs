@@ -56,9 +56,12 @@ test("the theme is the page's: a preset, album of the year from the cover, else 
 
 test("a card is only ever written to a chart's og.png", () => {
   for (const ok of ["toys/aoty/data/users/alice/og.png", "toys/aoty/data/users/_korps_/og.png",
+                    "toys/aoty/data/users/alice/2020/og.png", "toys/aoty/data/users/alice/2020/all/og.png",
                     "toys/aoty/data/groups/full-house/og.png"]) assert.ok(card.validKey(ok, "toys/aoty/"), ok);
   for (const bad of ["toys/aoty/data/users/alice/chart.json", "toys/aoty/index.html", "data/users/alice/og.png",
-                     "toys/aoty/data/users/../og.png", "toys/aoty/data/users/a/b/og.png", null]) {
+                     "toys/aoty/data/users/../og.png", "toys/aoty/data/users/a/b/og.png",
+                     "toys/aoty/data/users/alice/20200/og.png", "toys/aoty/data/users/alice/2020/some/og.png",
+                     "toys/aoty/data/groups/g/2020/og.png", null]) {
     assert.ok(!card.validKey(bad, "toys/aoty/"), String(bad));
   }
 });

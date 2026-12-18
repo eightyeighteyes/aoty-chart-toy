@@ -172,9 +172,10 @@ class FakeDDB:
     return {"Responses": {table: hits}, "UnprocessedKeys": {}}
 
   def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
-    field, op = FilterExpression.split(" ")[:2]  # chart_pending, or chart_pending_<year> (AOTY-117)
-    assert field.startswith("chart_pending") and op == ">"
-    rows = [r for r in self.users.values() if r.get(field, 0) > 0]
+    # "pending_charts > :zero OR chart_pending > :zero" (AOTY-119): either field over zero.
+    fields = [part.split(" ")[0] for part in FilterExpression.split(" OR ")]
+    assert set(fields) == {"pending_charts", "chart_pending"}
+    rows = [r for r in self.users.values() if any(r.get(f, 0) > 0 for f in fields)]
     # Two pages, to exercise LastEvaluatedKey.
     if "ExclusiveStartKey" not in kw and len(rows) > 1:
       return {
@@ -594,7 +595,7 @@ def test_keys_round_trip_through_the_table(h, world):
 
 # ---- album.getInfo covers ---------------------------------------------------------------
 
-COVERS = ("store", "users/alice/2026/chart_covers.json")
+COVERS = ("store", "users/alice/chart_covers.json")  # one cache per user since AOTY-119
 LFM = "https://lastfm-img.freetls.fastly.net/i/u/300x300/{}.jpg"
 
 
@@ -969,11 +970,14 @@ def test_an_event_with_no_year_builds_the_default_years_chart(h, clock, year):
   ddb.users["alice"] = {"username": "alice"}
   assert h.handler({"username": "alice"}, None, Deps(s3, ddb, clock=clock))["built"] == 1
   assert s3.json(CHART)["year"] == year
-  # An event's own year wins over the default.
+  assert s3.json(("site", f"toys/aoty-test/data/users/alice/{year}/chart.json"))["year"] == year
+  # An event's own year wins over the default, at its own path (AOTY-119); the legacy path stays
+  # the default year's.
   s3.put_store({("A", "Known"): 9}, year=2020)
   ddb.add_album("A", "Known", year=2020)
   h.handler({"username": "alice", "year": 2020}, None, Deps(s3, ddb, clock=clock))
-  assert s3.json(CHART)["year"] == 2020
+  assert s3.json(("site", "toys/aoty-test/data/users/alice/2020/chart.json"))["year"] == 2020
+  assert s3.json(CHART)["year"] == year
 
 
 def test_a_build_keeps_the_earliest_dated_year_on_the_row_and_in_the_chart(h, world):
@@ -1014,11 +1018,15 @@ def test_a_group_chart_carries_its_members_earliest_year(h):
   assert s3.json(GROUP_CHART)["earliest_year"] == 1958
 
 
-def test_a_members_build_rebuilds_their_groups_for_the_same_year(h):
+def test_a_members_past_year_build_leaves_their_groups_alone(h):
+  # AOTY-119: a group has one chart, the default year's, until AOTY-122; a 2020 build must not
+  # overwrite it.
   s3, ddb = group_world()
   s3.put_store({("A", "Shared"): 3}, username="bob", year=2020)
   h.handler({"username": "bob", "year": 2020, "requested_at": NOW}, None, Deps(s3, ddb))
-  assert s3.json(GROUP_CHART)["year"] == 2020
+  assert GROUP_CHART not in s3.objects
+  h.handler({"username": "bob", "requested_at": NOW + 1}, None, Deps(s3, ddb))
+  assert s3.json(GROUP_CHART)["year"] == 2026
 
 
 def test_a_years_chart_fields_are_its_own_and_its_pending_pass_finds_them(h):
@@ -1034,3 +1042,116 @@ def test_a_years_chart_fields_are_its_own_and_its_pending_pass_finds_them(h):
   ddb.add_album("B", "Waiting", year=2027)
   out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=FEB_2027 + 60))
   assert out["built"] == 1 and ddb.users["alice"]["chart_pending_2027"] == 0
+
+
+# ---- any release year, either window (AOTY-119) ------------------------------------------------
+
+
+def path(year, all_=False, name="chart.json"):
+  return ("site", f"toys/aoty-test/data/users/alice/{year}/{'all/' if all_ else ''}{name}")
+
+
+def history_world():
+  """A 2020 album played in 2019 (before release), 2020 and 2026; the row has synced all three."""
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("A", "X"): 50}, year=2019)
+  s3.put_store({("A", "X"): 4}, year=2020)
+  s3.put_store({("A", "X"): 6, ("B", "Now"): 9})
+  ddb.add_album("A", "X", year=2020)
+  ddb.add_album("B", "Now")
+  ddb.users["alice"] = {"username": "alice", "registered_year": 2019, "last_synced_at": NOW - 99,
+                        "last_synced_at_2019": NOW - 99, "last_synced_at_2020": NOW - 99}  # fmt: skip
+  return s3, ddb
+
+
+def test_listened_and_since_release_charts_count_the_right_years(h):
+  s3, ddb = history_world()
+  h.handler({"username": "alice", "year": 2020}, None, Deps(s3, ddb))
+  h.handler({"username": "alice", "year": 2020, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  listened, since = s3.json(path(2020)), s3.json(path(2020, True))
+  # The positive control: 2019's 50 plays (before release) count in neither; 2026's 6 only since release.
+  assert (listened["all"], listened["albums"][0]["plays"]) == (False, 4)
+  assert (since["all"], since["albums"][0]["plays"], since["years"]) == (
+    True,
+    10,
+    [2020, 2021, 2022, 2023, 2024, 2025, 2026],
+  )
+  assert since["waiting_years"] == [2021, 2022, 2023, 2024, 2025]  # never synced: the page waits on them
+  assert (
+    path(2020, True, "og.html") in s3.objects
+    and "/user/alice/2020/all" in s3.objects[path(2020, True, "og.html")].decode()
+  )
+  index = json.loads(s3.objects[("store", "users/alice/charts.json")])
+  assert {(c["year"], c["all"]) for c in index["charts"]} == {(2020, False), (2020, True)}
+  assert ddb.users["alice"]["pending_charts"] == 0 and ddb.users["alice"]["all_built_at_2020"] == NOW
+
+
+def test_a_sync_of_a_year_rebuilds_the_charts_that_read_it_and_never_creates_others(h):
+  s3, ddb = history_world()
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}):
+    h.handler({"username": "alice", "year": 2020, "chart": chart}, None, Deps(s3, ddb))
+  before = {k: v for k, v in s3.objects.items() if k[0] == "site"}
+  ddb.users["alice"]["sync_finished_at"] = NOW + 10  # 2026 just synced
+  h.handler({"username": "alice", "year": 2026, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 20))
+  assert s3.objects[path(2020, True)] != before[path(2020, True)]  # reads 2026: rebuilt
+  assert s3.objects[path(2020)] == before[path(2020)]  # doesn't: untouched
+  assert path(2026) in s3.objects and CHART in s3.objects  # the requested default chart, and the legacy path
+  assert path(2019) not in s3.objects  # nobody asked for 2019
+
+
+def test_a_chart_that_already_read_the_finished_sync_is_skipped(h):
+  s3, ddb = history_world()
+  ddb.users["alice"]["sync_finished_at_2020"] = NOW - 50
+  ev = {"username": "alice", "year": 2020, "chart": {"year": 2020}}
+  assert h.handler(ev, None, Deps(s3, ddb))["built"] == 1
+  assert h.handler(ev, None, Deps(s3, ddb, clock=NOW + 30))["skipped"] == 1  # read after the finish
+
+
+def test_the_apis_create_makes_a_chart_only_once(h):
+  s3, ddb = history_world()
+  ev = {"username": "alice", "chart": {"year": 2020, "all": True}, "create": True}
+  assert h.handler(ev, None, Deps(s3, ddb))["built"] == 1
+  assert h.handler(ev, None, Deps(s3, ddb, clock=NOW + 60))["skipped"] == 1
+
+
+def test_out_of_time_dependents_are_marked_stale_and_the_pending_pass_builds_them(h):
+  s3, ddb = history_world()
+  for chart in ({"year": 2020, "all": True}, {"year": 2026}):
+    h.handler({"username": "alice", "year": 2026, "chart": chart}, None, Deps(s3, ddb))
+
+  class Short:
+    def get_remaining_time_in_millis(self):
+      return 1_000
+
+  ddb.users["alice"]["sync_finished_at"] = NOW + 10
+  h.handler({"username": "alice", "year": 2026}, Short(), Deps(s3, ddb, clock=NOW + 20))
+  index = {
+    (c["year"], c["all"]): c for c in json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]
+  }
+  assert index[(2020, True)].get("stale") is True and ddb.users["alice"]["pending_charts"] == 1
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 40))
+  index = {
+    (c["year"], c["all"]): c for c in json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]
+  }
+  assert (
+    out["built"] >= 1 and not index[(2020, True)].get("stale") and ddb.users["alice"]["pending_charts"] == 0
+  )
+
+
+def test_a_restyle_reaches_every_chart_and_the_legacy_path(h):
+  s3, ddb = history_world()
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}, {"year": 2026}):
+    h.handler({"username": "alice", "year": 2020, "chart": chart}, None, Deps(s3, ddb))
+  ddb.users["alice"]["theme"] = "beach-house"
+  h.handler({"username": "alice", "restyle": True}, None, Deps(s3, ddb))
+  for key in (path(2020), path(2020, True), path(2026), CHART):
+    assert s3.json(key)["theme"] == "beach-house", key
+
+
+def test_only_the_default_listened_chart_removes_the_first_visit_wall(h):
+  s3, ddb = history_world()
+  ddb.users["alice"]["preview"] = '{"wall":[]}'
+  h.handler({"username": "alice", "year": 2020}, None, Deps(s3, ddb))
+  assert "preview" in ddb.users["alice"]
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert "preview" not in ddb.users["alice"]

@@ -870,7 +870,7 @@ def test_a_past_year_is_one_range_under_its_own_fields_and_matches_its_scrobbles
   assert user["state_2019"] == "done" and user["last_synced_at_2019"] == NOW
   assert "state" not in user and "last_synced_at" not in user  # 2026's fields are untouched
   assert user["registered_year"] == 2010
-  assert env.lam.charts == []  # no chart build: only the default year's chart exists yet
+  assert [c["year"] for c in env.lam.charts] == [2019]  # AOTY-119: every year's sync pokes the builder
   assert fm.recent_calls == []  # no cover harvest for a past year's range store
 
 
@@ -959,3 +959,30 @@ def test_a_settled_years_top_albums_missing_tracks_are_sent_for_their_count(h):
   env.sqs.sent.clear()
   env.run(msg={"username": "alice", "year": 2019})
   assert "q/hot" not in env.sqs.sent
+
+
+# ---- charts for any year (AOTY-119) ------------------------------------------------------------
+
+
+def test_the_poke_carries_the_chart_the_request_was_for(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019, "chart": {"year": 2018, "all": True}})
+  (poke,) = env.lam.charts
+  assert poke["year"] == 2019 and poke["chart"] == {"year": 2018, "all": True}
+
+
+def test_a_since_release_requests_year_gets_its_track_counts_from_later_stores(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019})
+  env.sqs.sent.clear()
+  env.ddb.items[key_2019(1)] = {"year": 2017}  # a 2017 album, hot in this 2019 store
+  env.run(msg={"username": "alice", "year": 2019, "chart": {"year": 2017, "all": True}})
+  (msg,) = env.sqs.sent["q/hot"]
+  assert join_key((msg["artist_key"], msg["title_key"])) == key_2019(1) and msg["year"] == 2017
+  # Without a since-release request for 2017, it isn't counted (the positive control).
+  env2 = Env(h, world_2019())
+  env2.run(msg={"username": "alice", "year": 2019})
+  env2.sqs.sent.clear()
+  env2.ddb.items[key_2019(1)] = {"year": 2017}
+  env2.run(msg={"username": "alice", "year": 2019})
+  assert "q/hot" not in env2.sqs.sent

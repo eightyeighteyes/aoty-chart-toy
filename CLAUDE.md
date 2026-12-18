@@ -1435,6 +1435,42 @@ Notes:
 - Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=wintermute`. Signed in as bob,
   `group/snow-day` starts with wintermute.
 
+## Charts for any year and window (AOTY-119, 2026-12-18)
+
+- **A user chart is (release year X, window).** Listened: the store for X. Since release (`all`):
+  the stores from `max(X, registered_year)` to now, summed (`chart_core.merge_stores`). Candidates
+  are albums dated X either way; the ranking rules are unchanged.
+- **Paths:** `data/users/<u>/<X>[/all]/chart.json`, with og.html and og.png beside each.
+  - The default year's listened chart is **also** written at the legacy `data/users/<u>/chart.json`
+    (+og), and its one card serves both og pages. Remove that once the page (AOTY-118) and kamp-site
+    (AOTY-121) read the per-year paths; uptime still reads the legacy path until then.
+  - chart.json gains `all`; a since-release chart carries `years` and, until each has synced once,
+    `waiting_years` (with an empty ranking).
+- **The index** `users/<u>/charts.json` (store bucket): `{year, all, built_at, read_at, pending,
+  stale?, card_stale?}` per built chart. A pre-M4 row with no index counts as having 2026's listened
+  chart. IAM: the chart role may write `users/*/charts.json` (`*` spans `/`).
+- **Events.** Sync pokes after **every** year `{"username", "year": Y, "requested_at", "chart"}`
+  (`chart` = the request's `{year, all}`, carried api → sync messages → poke). The builder builds the
+  requested chart, then every indexed chart that reads Y (listened X == Y; all X ≤ Y). It never creates
+  one nobody asked for. A POST that queues nothing (all in cooldown) sends
+  `{"username", "chart", "create": true}`, which makes the chart only if it isn't indexed.
+- **Skip rule per chart is read-time** (AOTY-55's): skip when the chart's `read_at >= (sync_finished_at
+  of Y + 1) * 1000`. Groups stay one chart, the default year's, until AOTY-122: only a default-year
+  event rebuilds them.
+- **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups; dependents use
+  cached covers and build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
+  and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass
+  Scans `pending_charts > 0 OR chart_pending > 0` and rebuilds stale charts and ones whose pending keys
+  now have items. A 22-year, 5,000-albums-a-year since-release build is ~1.6 s of CPU (fakes).
+- **Covers are cached per user** (`users/<u>/chart_covers.json`), seeded once from the per-year file.
+- **Track counts for since-release charts:** sync's track check also counts albums dated the request's
+  release year (`tracks_only`, year = the album's), so later stores' hot albums get counted.
+- **Status:** a single year's sync counts as charted; a window is `building` once every year is synced
+  and the chart's `all_built_at_<X>` (row) is older than the last finish. Only the default listened
+  chart removes the first-visit `preview`.
+- `tools/chart_check.py --year X --all` sums the stores and compares with M0; `tools/rebuild_charts.py`
+  rebuilds every indexed chart per user (`{"rebuild": "all"}`). Run it after deploy (ask before prod).
+
 ## Chart builder and user page (AOTY-21, 2026-11-22)
 
 - User decisions: the route is **`<base>user/<name>`**, so bare `<base><x>` stays free for other

@@ -322,6 +322,7 @@ def test_status_body():
     "albums": {"checked": 1680, "total": 1700, "hits": 560},
     "new_plays": 42,
     "last_synced_at": NOW - 290,
+    "finished_at": NOW - 30,
     "chart_built_at": NOW - 60,
     "cooldown_until": NOW - 300 + COOL,
   }
