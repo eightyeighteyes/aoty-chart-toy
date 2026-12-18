@@ -143,7 +143,9 @@ def _continue(deps, msg, info):
   try:
     deps.sqs.send_message(
       QueueUrl=deps.env["SYNC_QUEUE_URL"],
-      MessageBody=json.dumps({**msg, **({"year": info["year"]} if info.get("year") else {}), "continuation": n}),
+      MessageBody=json.dumps(
+        {**msg, **({"year": info["year"]} if info.get("year") else {}), "continuation": n}
+      ),
       MessageGroupId=username,
       MessageDeduplicationId=f"{username}-cont-{n}-{int(deps.clock())}",
     )

@@ -815,4 +815,8 @@ def test_a_continuation_carries_the_year_it_started_across_the_cutoff(h, monkeyp
 
   monkeypatch.setattr(h, "sync_user", run)
   env.record(msg={"username": "alice"})
-  assert json.loads(env.sqs.singles[-1]["MessageBody"]) == {"username": "alice", "year": 2026, "continuation": 1}
+  assert json.loads(env.sqs.singles[-1]["MessageBody"]) == {
+    "username": "alice",
+    "year": 2026,
+    "continuation": 1,
+  }

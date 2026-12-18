@@ -29,6 +29,7 @@ def valid_year(year, now):
   """Whether year is one the app can chart: an int from FIRST_YEAR to the current year."""
   return isinstance(year, int) and not isinstance(year, bool) and FIRST_YEAR <= year <= current_year(now)
 
+
 # The product name, undecided (AOTY-23): a plain description, not a brand. The page's copy is
 # scripts/build_shell.py NAME (tests/test_build_shell.py keeps them equal); the chart builder's
 # link preview titles use this one (AOTY-85).

@@ -57,7 +57,7 @@ import og
 from common import dynamo, lastfm
 from common import groups as grp
 from common.albumkey import join_key, split_key
-from common.config import FIRST_YEAR, current_year, default_year
+from common.config import default_year
 from common.username import USERNAME_RE
 
 log = logging.getLogger()
@@ -132,10 +132,14 @@ def handler(event, context, deps=None):
     rebuilt = []
     for row in _pending_users(deps):
       totals["checked"] += 1
-      _guarded(deps, row["username"], totals, lambda r=row: _rebuild_if_resolved(deps, r, year, totals, rebuilt))
+      _guarded(
+        deps, row["username"], totals, lambda r=row: _rebuild_if_resolved(deps, r, year, totals, rebuilt)
+      )
     # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
     for group_id in _groups_with(deps, *rebuilt):
-      _guarded(deps, group_id, totals, lambda g=group_id: _count(totals, build_group(deps, g, year, totals=totals)))
+      _guarded(
+        deps, group_id, totals, lambda g=group_id: _count(totals, build_group(deps, g, year, totals=totals))
+      )
   else:
     username = str(event.get("username") or "").strip().lower()
     if not USERNAME_RE.match(username):

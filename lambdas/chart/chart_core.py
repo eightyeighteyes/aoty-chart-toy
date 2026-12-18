@@ -91,7 +91,11 @@ def earliest_year(items, now, known=()):
   """
   top = current_year(now)
   years = [item.get("year") for item in items.values()] + list(known)
-  ok = [int(y) for y in years if isinstance(y, (int, float)) and not isinstance(y, bool) and FIRST_YEAR <= y <= top]
+  ok = [
+    int(y)
+    for y in years
+    if isinstance(y, (int, float)) and not isinstance(y, bool) and FIRST_YEAR <= y <= top
+  ]
   return min(ok) if ok else None
 
 
