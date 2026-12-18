@@ -50,7 +50,7 @@ from collections import OrderedDict
 import mb_core as core
 from common import dynamo, lastfm, musicbrainz
 from common import releaseindex as ri
-from common.config import TARGET_YEAR
+from common.config import current_year, default_year
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -365,7 +365,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
     albums,
     search=lambda entity, query, limit: deps.mb.search(entity, query, limit, deadline=deadline),
     lastfm_tracks=deps.lastfm.album_track_count,
-    target_year=TARGET_YEAR,
+    track_years={default_year(deps.clock()), current_year(deps.clock())},
     now=deps.clock(),
     year_from_index=year_from_index,
     previous=previous,

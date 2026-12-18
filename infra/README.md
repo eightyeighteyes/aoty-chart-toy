@@ -370,7 +370,7 @@ aws sqs send-message --queue-url "$(aws sqs get-queue-url --queue-name kamp-aoty
 ```
 
 Then check `users` (`state`, `progress`) and `s3://kamp-aoty-staging-store/users/alice/2026/weeks.json.gz`.
-`"full": true` refetches every week; `"year"` defaults to 2026.
+`"full": true` refetches every week; `"year"` defaults to the default year (`common.config.default_year`: last year until Feb 1 UTC, AOTY-116).
 
 The sync queues every undated album to `mb-hot`/`mb-cold` and starts the mb Lambda, which fills
 `kamp-aoty-<env>-albums`. To start it by hand (it exits at once if both queues are empty):

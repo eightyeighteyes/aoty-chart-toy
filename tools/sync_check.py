@@ -28,7 +28,7 @@ sys.path[:0] = [str(REPO), str(REPO / "lambdas"), str(REPO / "lambdas" / "sync")
 
 import sync_core as core  # noqa: E402
 from common import lastfm  # noqa: E402
-from common.config import TARGET_YEAR  # noqa: E402
+from common.config import default_year  # noqa: E402
 
 
 def load_dotenv(path):
@@ -81,7 +81,7 @@ def scrobble_total(client, user, year, now):
 def main():
   ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
   ap.add_argument("--rank", type=int, help="1 = lightest member; default: the heaviest")
-  ap.add_argument("--year", type=int, default=TARGET_YEAR)
+  ap.add_argument("--year", type=int, default=default_year(time.time()), help="default: the default year (common.config.default_year)")
   ap.add_argument("--tolerance", type=float, default=0.5, help="allowed difference, percent of plays")
   ap.add_argument("--dotenv", type=Path, default=REPO / ".env", help="the .env to read")
   args = ap.parse_args()

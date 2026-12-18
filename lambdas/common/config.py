@@ -1,7 +1,34 @@
 """Settings shared by the Lambdas that aren't per-environment (those come from Terraform env vars)."""
 
-# The chart year when a request doesn't name one. A parameter everywhere else, ready for M4.
-TARGET_YEAR = 2026
+import calendar
+import time
+
+# Years come from the clock, in UTC, the same clock as Last.fm's chart weeks (AOTY-116, user
+# decisions 2026-12-18). web/src/year.js holds the same rules; tests/test_year.py keeps them equal.
+#   - The latest year is the current UTC year.
+#   - A page opens on last year until DEFAULT_YEAR_GRACE into the new one (Feb 1 00:00 UTC): in
+#     January people share their year-end chart, and the new year has almost no plays.
+#   - The earliest is FIRST_YEAR (the phonograph), or a user's earliest_year once known.
+FIRST_YEAR = 1877
+DEFAULT_YEAR_GRACE = (2, 1)  # (month, day) the default year turns over, 00:00 UTC
+
+
+def current_year(now):
+  """The UTC calendar year of the epoch seconds now."""
+  return time.gmtime(now).tm_year
+
+
+def default_year(now):
+  """The year a page, sync or build means when nothing names one."""
+  year = current_year(now)
+  month, day = DEFAULT_YEAR_GRACE
+  return year - 1 if now < calendar.timegm((year, month, day, 0, 0, 0)) else year
+
+
+def valid_year(year, now):
+  """Whether year is one the app can chart: an int from FIRST_YEAR to the current year."""
+  return isinstance(year, int) and not isinstance(year, bool) and FIRST_YEAR <= year <= current_year(now)
+
 
 # The product name, undecided (AOTY-23): a plain description, not a brand. The page's copy is
 # scripts/build_shell.py NAME (tests/test_build_shell.py keeps them equal); the chart builder's
@@ -13,7 +40,7 @@ NAME = "albums of the year"
 # content hash, as build_shell names every asset, because the chart builder's og.html can't see the
 # build's hashes; tests/test_build_shell.py fails until it matches the committed file, so a changed
 # image always gets a new URL (assets are cached immutable for a year).
-OG_DEFAULT = "og-default.90011624302b.png"
+OG_DEFAULT = "og-default.c64f96b4225e.png"
 OG_DEFAULT_WIDTH, OG_DEFAULT_HEIGHT = 1200, 630
 OG_DEFAULT_ALT = f"{NAME}: your year in records · a kamp toy"
 # Only kamp.fm serves <base>assets/: sandbox's PUBLIC_ORIGIN is its API Gateway endpoint.

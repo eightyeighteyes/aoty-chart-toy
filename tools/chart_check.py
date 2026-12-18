@@ -28,6 +28,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -36,7 +37,7 @@ sys.path[:0] = [str(REPO), str(REPO / "lambdas")]
 import build_page  # noqa: E402  (imports aoty, which reads .env)
 from common import dynamo  # noqa: E402
 from common.albumkey import join_key, split_key  # noqa: E402
-from common.config import TARGET_YEAR  # noqa: E402
+from common.config import default_year  # noqa: E402
 
 REGION = "us-east-1"
 TOP_N = 100
@@ -56,7 +57,7 @@ def year_plays(store):
   return {k: n for k, n in total.items() if n > 0}
 
 
-def reference(store, items, year=TARGET_YEAR, n=TOP_N):
+def reference(store, items, year, n=TOP_N):
   """{"album": [(key, score)]} by M0's rules for one member."""
   plays = year_plays(store)
   meta = store.get("albums", {})
@@ -158,7 +159,7 @@ def main():
   p.add_argument("--env", choices=sorted(PREFIXES), required=True)
   p.add_argument("--user", required=True, help="Last.fm username (never printed)")
   p.add_argument("--label", default="m01", help="how the user is named in the output")
-  p.add_argument("--year", type=int, default=TARGET_YEAR)
+  p.add_argument("--year", type=int, default=default_year(time.time()), help="default: the default year (common.config.default_year)")
   args = p.parse_args()
   user = args.user.strip().lower()
 

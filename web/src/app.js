@@ -12,7 +12,10 @@
   // The placeholder product name (scripts/build_shell.py NAME) and the page's own title.
   const NAME = document.querySelector('meta[name="aoty-name"]').content;
   const TITLE = document.title;
-  const YEAR = document.querySelector('meta[name="aoty-year"]').content;
+  // The year a page means when nothing names one: the default year from the clock, in UTC (year.js,
+  // AOTY-116), not a build-time constant, because nothing deploys on Jan 1. Fixed for the page's life.
+  const years = globalThis.aotyYear;  // web/src/year.js, loaded first
+  const YEAR = years.defaultYear(years.now(document));
   const intro = globalThis.aotyIntro;  // web/src/intro.js, loaded first
   const lf = globalThis.aotyLastfm;  // web/src/lastfm.js, loaded first (AOTY-43)
   const share = globalThis.aotyShare;  // web/src/share.js, loaded first (AOTY-84)
@@ -425,6 +428,7 @@
     document.title = TITLE;
     clearBackground();
     clearTheme();
+    $("intro-year").textContent = String(years.introYear(years.now(document)));
     poster.hidden = true;
     $("intro").hidden = false;
     bindLookup($("intro-form"));

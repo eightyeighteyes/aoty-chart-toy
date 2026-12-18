@@ -22,9 +22,14 @@ import hashlib
 import json
 import re
 import shutil
+import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "lambdas"))
+from common.config import default_year  # noqa: E402  (standard library only, like this script)
+
 SRC = REPO / "web" / "src"
 OUT = REPO / "dist" / "web"
 # Each hashed asset and the index.html placeholder that gets its URL. The PNG touch icon is
@@ -43,6 +48,7 @@ ASSETS = {
   "group.js": "GROUP",
   "groupedit.js": "GROUPEDIT",
   "theme.js": "THEME",
+  "year.js": "YEAR_JS",  # the UTC year rules, before app.js (AOTY-116)
   "backgrounds.js": "BACKGROUNDS",  # what every first-visit background shares (AOTY-77)
   "favicon.svg": "ICON",
   "apple-touch-icon.png": "TOUCH",
@@ -68,7 +74,6 @@ ORIGIN = "https://kamp.fm"
 # Avoid "AOTY" alone (albumoftheyear.org) and "Wrapped".
 NAME = "albums of the year"  # lambdas/common/config.py NAME; test_build_shell keeps them equal
 TITLE = f"{NAME} · a kamp toy"
-TARGET_YEAR = 2026  # lambdas/common/config.py TARGET_YEAR; test_build_shell keeps them equal
 OG_ALT = f"{NAME}: your year in records · a kamp toy"  # config.OG_DEFAULT_ALT, likewise
 
 _SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
@@ -129,7 +134,9 @@ def build(base, src=SRC, out=OUT, ga_id="", short_host="", origin=ORIGIN):
     "BASE": base,
     "NAME": NAME,
     "TITLE": TITLE,
-    "YEAR": str(TARGET_YEAR),
+    # Only the intro headline's no-script fallback: the page fills it from year.js at runtime, because
+    # nothing deploys on Jan 1 (AOTY-116). Static tags that bots read carry no year at all.
+    "YEAR": str(default_year(time.time())),
     "GA": ga_id,
     "SHORT": short_host,
     "OGALT": OG_ALT,

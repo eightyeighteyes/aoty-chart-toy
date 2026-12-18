@@ -1,0 +1,56 @@
+// The year rules (web/src/year.js, AOTY-116). Run with: node --test web/test/
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const year = require("../src/year.js");
+
+const at = (y, mo = 1, d = 1, h = 0, mi = 0) => Date.UTC(y, mo - 1, d, h, mi);
+
+test("current and default years on both sides of Jan 1 and of the Feb 1 cutoff, in UTC", () => {
+  const cases = [
+    [at(2026, 12, 31, 23, 59), 2026, 2026],
+    [at(2027, 1, 1), 2027, 2026],
+    [at(2027, 1, 15), 2027, 2026],
+    [at(2027, 1, 31, 23, 59), 2027, 2026],
+    [at(2027, 2, 1), 2027, 2027],
+    [at(2027, 2, 2), 2027, 2027],
+  ];
+  for (const [now, current, def] of cases) {
+    assert.equal(year.currentYear(now), current, new Date(now).toISOString());
+    assert.equal(year.defaultYear(now), def, new Date(now).toISOString());
+  }
+});
+
+test("the intro names the default year: 2026 on 2027-01-15, 2027 on 2027-02-02", () => {
+  assert.equal(year.introYear(at(2027, 1, 15)), 2026);
+  assert.equal(year.introYear(at(2027, 2, 2)), 2027);
+  assert.equal(year.introYear(at(2026, 12, 31, 23, 59)), 2026);  // the control: 2027 isn't here yet
+});
+
+test("the picker runs from the page's earliest year, else 1877, to the current UTC year", () => {
+  assert.deepEqual(year.pickerRange(at(2027, 1, 15), 1967), [1967, 2027]);
+  assert.deepEqual(year.pickerRange(at(2027, 2, 2), undefined), [1877, 2027]);
+  assert.deepEqual(year.pickerRange(at(2026, 12, 31, 23, 59), null), [1877, 2026]);
+  for (const bad of [1066, 3000, "1967", 1967.5, NaN]) {
+    assert.deepEqual(year.pickerRange(at(2027, 1, 15), bad), [1877, 2027], String(bad));
+  }
+});
+
+test("valid years: integers from 1877 to now", () => {
+  const now = at(2027, 1, 15);
+  assert.ok(year.validYear(1877, now) && year.validYear(2027, now));
+  for (const bad of [1876, 2028, "2020", 2020.5, null]) assert.equal(year.validYear(bad, now), false, String(bad));
+});
+
+test("the page's clock is Date.now() unless serve_shell's aoty-now meta names a day", () => {
+  const doc = (content) => ({querySelector: (sel) => sel === 'meta[name="aoty-now"]' && content !== null
+    ? {content} : null});
+  assert.equal(year.now(doc("2027-02-02T12:00:00Z")), at(2027, 2, 2, 12));
+  const before = Date.now();
+  const got = year.now(doc(null));
+  assert.ok(got >= before && got <= Date.now());
+  const junk = year.now(doc("not a date"));
+  assert.ok(Math.abs(junk - Date.now()) < 1000);
+});

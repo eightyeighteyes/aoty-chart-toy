@@ -3,7 +3,7 @@
 Triggered by the sync FIFO queue (message group = username, so one sync per user at a time),
 batch size 1, with ReportBatchItemFailures. A message body is
 
-  {"username": "alice", "year": 2026?, "full": false?, "continuation": n?}
+  {"username": "alice", "year": 2026?, "full": false?, "continuation": n?}   (year: config.default_year when absent; continuations always carry it)
 
 (continuation: set by the worker itself when a run out of time hands on to a fresh message,
 _continue) and a direct invoke with that same object (no "Records") runs one sync, for manual testing.
@@ -40,7 +40,7 @@ import time
 import sync_core as core
 from common import emf, lastfm
 from common.albumkey import join_key, split_key
-from common.config import TARGET_YEAR
+from common.config import default_year
 from common.username import USERNAME_RE
 
 log = logging.getLogger()
@@ -143,7 +143,9 @@ def _continue(deps, msg, info):
   try:
     deps.sqs.send_message(
       QueueUrl=deps.env["SYNC_QUEUE_URL"],
-      MessageBody=json.dumps({**msg, "continuation": n}),
+      MessageBody=json.dumps(
+        {**msg, **({"year": info["year"]} if info.get("year") else {}), "continuation": n}
+      ),
       MessageGroupId=username,
       MessageDeduplicationId=f"{username}-cont-{n}-{int(deps.clock())}",
     )
@@ -189,8 +191,11 @@ def sync_user(msg, context, deps, info=None):
   if not USERNAME_RE.match(username):
     log.warning("invalid username in message; dropped")
     return "invalid"
-  year = int(msg.get("year") or TARGET_YEAR)
   now = int(deps.clock())
+  # Resolved once and pinned into continuations (_continue), so a sync running across the default
+  # year's turnover (Feb 1 00:00 UTC) finishes the year it started (AOTY-116).
+  year = int(msg.get("year") or default_year(now))
+  info["year"] = year
   tag = _tag(username)
 
   user = _get_user(deps, username)

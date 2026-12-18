@@ -58,7 +58,7 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 | `docs/architecture.md` | M1 infrastructure and per-actor sequence diagrams (Mermaid): built vs planned, who reads and writes what. Keep it current when a story adds a component. |
 | `lambdas/api/` | API (AOTY-22). `api_core.py` is pure (routing, `decide_sync`, status stages, the users-row field list in its docstring); `handler.py` serves health, `POST api/users/<name>/sync`, `GET .../status` and sign-in (AOTY-47) behind an injectable `Deps`. JSON-only POSTs, `no-store` on everything. |
 | `lambdas/chart/` | Chart builder (AOTY-21). `chart_core.py` is pure (year filter, By Play, covers, pending; the chart.json format in its docstring); `handler.py` handles the sync and mb events, the `requested_at` skip and the pending pass behind an injectable `Deps`. Reads the year from the `albums` table at build time, never the index. |
-| `web/src/` | The page shell: `index.html` template, `app.css`, `app.js` (the chart page, AOTY-21/22, ported from `build_page.py`; on group pages also Weighted, listener dots and the member filter), `intro.js` (the intro page's pure rules, AOTY-23), `lastfm.js` (Last.fm album URLs, AOTY-43: see "Last.fm links"), `share.js` (share links and the share button's rules, AOTY-84: see "Sharing"), `sharecard.js` (the share image's layout, text fitting and colours as draw operations, AOTY-70: see "Share images"), `firstvisit.js` (the banner's and first visit's rules, AOTY-24), `group.js` (the group page's member re-rank, AOTY-51), `groupedit.js` (group editing's answers-to-messages map, name check, owner rule and rebuild-watch rule, AOTY-52), `theme.js` (page themes, AOTY-65: see "User themes"), `consent.js` (the shared analytics choice, AOTY-28: see "Consent"), `backgrounds.js` (the first visit's background registry and what the backgrounds share, AOTY-77:
+| `web/src/` | The page shell: `index.html` template, `app.css`, `app.js` (the chart page, AOTY-21/22, ported from `build_page.py`; on group pages also Weighted, listener dots and the member filter), `intro.js` (the intro page's pure rules, AOTY-23), `lastfm.js` (Last.fm album URLs, AOTY-43: see "Last.fm links"), `share.js` (share links and the share button's rules, AOTY-84: see "Sharing"), `sharecard.js` (the share image's layout, text fitting and colours as draw operations, AOTY-70: see "Share images"), `firstvisit.js` (the banner's and first visit's rules, AOTY-24), `group.js` (the group page's member re-rank, AOTY-51), `groupedit.js` (group editing's answers-to-messages map, name check, owner rule and rebuild-watch rule, AOTY-52), `theme.js` (page themes, AOTY-65: see "User themes"), `year.js` (the UTC year rules, AOTY-116: see "Years come from the clock"), `consent.js` (the shared analytics choice, AOTY-28: see "Consent"), `backgrounds.js` (the first visit's background registry and what the backgrounds share, AOTY-77:
 see "Background registry"), `borealis.js` (the first aurora, ported from kamp, AOTY-67: see
 "Borealis"; loaded only when picked), `chapel.js` (kamp's colour fields, AOTY-103: see "Chapel"),
 `bokeh.js` (kamp's drifting orbs on Canvas 2D, AOTY-102: see "Bokeh"),
@@ -172,6 +172,29 @@ come from each member's **full** paginated 12-month list (500–5,500 albums, 10
 failed page aborts the run rather than silently truncating. fmbot's per-album breakdown
 (`.scratch/fmbot-album-plays.txt`) is a useful cross-check, but its member set differs from
 `LASTFM_USERS`.
+
+## Years come from the clock (AOTY-116, 2026-12-18)
+
+There's no `TARGET_YEAR` any more (M0's `aoty.py`/`build_page.py` keep their own). The rules are in
+`common/config.py` and `web/src/year.js`, both UTC; `tests/test_year.py` keeps their constants equal.
+- **Current year:** the UTC calendar year. **Default year** (what a page, sync or build means when
+  nothing names one): last year until Feb 1 00:00 UTC, then this year. In January people share
+  their year-end chart.
+- **Earliest year:** `FIRST_YEAR` (1877), or the user's `earliest_year`: the earliest release year
+  among their dated albums, which the chart builder keeps on the users row (a conditional write,
+  only ever lowered; years outside 1877..now ignored). chart.json and the status API carry it; a
+  group's chart carries its members' minimum. `year.pickerRange` is the picker's range.
+- **Sync pins its year into continuations**, so a sync across the Feb 1 cutoff finishes its year.
+- **Every chart builder path takes the year explicitly** (event, else the default); a member's
+  build rebuilds their groups for the same year.
+- **The mb lane counts tracks for the default and current years** (`track_years`), so a new year's
+  albums get counts in January. AOTY-36 replaces this with every year.
+- **Nothing static names a year:** the shell's description and og tags are year-free (bots read
+  them, and nothing deploys on Jan 1), the intro headline's year is filled from `year.introYear`,
+  and `og-default.png` is year-free. `tools/serve_shell.py --now YYYY-MM-DD` previews another day.
+- **Until AOTY-119, there's one chart per user or group, at a path with no year.** Released alone,
+  the first sync after 2027-02-01 would replace each 2026 chart with an empty 2027 one. Don't ship
+  this to prod without AOTY-119 before then.
 
 ## MusicBrainz — hard-won lessons
 
@@ -1491,9 +1514,10 @@ Notes:
   - The generator is manual only, never CI: canvas output varies by version and platform.
   - The layout:
     - kamp's mark and "a kamp toy", share-card size, top-left: an endorsement.
-    - "albums of the year 2026".
-    - "your year / in records" (AOTY-113; the year is in the line above), the second line coral→gold.
-    - A poster-coloured record off the right edge, never kamp's rim or label colours.
+    - "albums of the year" (the product name; year-free since AOTY-116, so no January redraw).
+    - "your year / in records" (AOTY-113), the second line coral→gold.
+    - A poster-coloured record off the right edge, never kamp's rim or label colours. Its label is
+      bare (it printed the year until AOTY-116).
 - **Where it shows:**
   - The shell's generic tags (the intro, and bots kamp-site's list misses), as `summary_large_image`.
   - og.html, when there's no card and no https #1 cover. That's nothing ranked yet, or a cover-less #1

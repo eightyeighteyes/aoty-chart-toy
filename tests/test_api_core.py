@@ -326,6 +326,13 @@ def test_status_body():
   }
 
 
+def test_status_carries_the_year_pickers_floor_when_its_sane():
+  # AOTY-116: the chart builder keeps it on the row; the page falls back to FIRST_YEAR without it.
+  assert core.status(done(earliest_year=1967), NOW, COOL)["earliest_year"] == 1967
+  for bad in (None, 1066, 3000, True, "1967"):
+    assert "earliest_year" not in core.status(done(earliest_year=bad), NOW, COOL), bad
+
+
 def test_status_carries_the_owners_theme_whatever_the_charts_state():
   # AOTY-65: a first visit has no chart to carry it, so the status does.
   assert core.status({"state": "syncing", "theme": "beach-house"}, NOW, COOL)["theme"] == "beach-house"

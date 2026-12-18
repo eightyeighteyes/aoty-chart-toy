@@ -24,7 +24,9 @@ chart.json (CHART_VERSION 1):
    "albums": [{"artist", "album", "lastfm", "plays", "tracks", "single", "art", "fallbacks": [...]}],
    "rankings": {"album": [[album index, album plays]]},
    "theme"?: the owner's page theme, a common.themes id; absent for the default (AOTY-65),
-   "background"?: the page's background, a common.backgrounds engine; absent for none (AOTY-96)}
+   "background"?: the page's background, a common.backgrounds engine; absent for none (AOTY-96),
+   "earliest_year"?: the earliest release year among the user's dated albums so far, the year
+     picker's floor; absent while none is dated (AOTY-116, see earliest_year)}
 albums holds each album once, only if the ranking shows it, by plays. "album" is the root title
 shown (base_title); "lastfm" is the Last.fm album name the store kept for the key, which the page
 links to (AOTY-43): the root title can be another album's page ("1989 (Taylor's Version)" vs
@@ -37,6 +39,7 @@ from collections import Counter
 
 from common import backgrounds, themes
 from common.albumkey import base_title
+from common.config import FIRST_YEAR, current_year
 from common.covers import cover
 from common.mbmatch import is_single
 
@@ -76,6 +79,33 @@ def pending_top(plays, items, n=HOT_N):
 def year_hits(plays, items, year):
   """How many of the user's played albums are known to be from `year`."""
   return sum(1 for k in plays if (items.get(k) or {}).get("year") == year)
+
+
+def earliest_year(items, now, known=()):
+  """The earliest release year among dated items and any known value, or None (AOTY-116).
+
+  The year picker's floor: the earliest year among the albums a user has played, not their
+  signup year. Years outside FIRST_YEAR..the current year are ignored (a bad match or a bad
+  value must not move the floor). known: earlier answers, such as the users row's, so a build that
+  reads fewer albums never publishes a later floor than one already found.
+  """
+  top = current_year(now)
+  years = [item.get("year") for item in items.values()] + list(known)
+  ok = [
+    int(y)
+    for y in years
+    if isinstance(y, (int, float)) and not isinstance(y, bool) and FIRST_YEAR <= y <= top
+  ]
+  return min(ok) if ok else None
+
+
+def with_earliest(chart, year):
+  """Set chart["earliest_year"], or leave it out while nothing is dated."""
+  if year is None:
+    chart.pop("earliest_year", None)
+  else:
+    chart["earliest_year"] = year
+  return chart
 
 
 def track_info(item):

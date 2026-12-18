@@ -14,6 +14,8 @@ The users row (written by api, sync and the chart builder) carries:
                      a chart ranks anything. It's the user's public recent listening, the same as
                      their Last.fm profile shows, served to anyone who asks for their status.
   chart_built_at, chart_pending, chart_plays, chart_albums, chart_hits   (chart builder)
+  earliest_year      the earliest release year among the user's dated albums, only ever lowered:
+                     the year picker's floor (chart builder, AOTY-116)
   display_name       Last.fm's casing (sync, or api on a new user)
   queue_ticket       the place in line handed out when the api queued the sync (AOTY-26); the
                      sync worker removes it when the sync starts (queue_place)
@@ -35,6 +37,7 @@ import re
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from common import backgrounds, themes
+from common.config import valid_year
 from common.lastfm import TOKEN_CODES
 from common.username import USERNAME_RE  # noqa: F401 (re-exported: api/handler.py, tools/preview_groups.py)
 
@@ -413,6 +416,10 @@ def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2):
   background = backgrounds.engine(row.get("background"))
   if background:
     out["background"] = background
+  # The year picker's floor (AOTY-116); absent until an album is dated (the page uses FIRST_YEAR).
+  earliest = row.get("earliest_year")
+  if isinstance(earliest, int) and not isinstance(earliest, bool) and valid_year(earliest, now):
+    out["earliest_year"] = earliest
   ticket = row.get("queue_ticket")
   if out["stage"] == "queued" and ticket is not None and queue is not None:
     out["queue"] = queue_place(ticket, queue_depth, queue, concurrency)
