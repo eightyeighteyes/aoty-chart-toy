@@ -78,6 +78,7 @@ def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("--env", required=True, choices=["sandbox", "staging", "prod"])
   ap.add_argument("--dry-run", action="store_true", help="count what would be rebuilt; invoke nothing")
+  ap.add_argument("--year", type=int, help="the chart year (default: the chart Lambda's default year)")
   args = ap.parse_args()
 
   users, slugs = users_with_charts(args.env), groups(args.env)
@@ -86,7 +87,8 @@ def main():
     return 0
 
   totals = {"built": 0, "skipped": 0, "failed": 0}
-  targets = [("user", u, {"username": u}) for u in users] + [("group", g, {"group": g}) for g in slugs]
+  year = {"year": args.year} if args.year else {}
+  targets = [("user", u, {"username": u, **year}) for u in users] + [("group", g, {"group": g, **year}) for g in slugs]
   for i, (kind, name, payload) in enumerate(targets, 1):
     started = time.monotonic()
     out = invoke(args.env, payload)

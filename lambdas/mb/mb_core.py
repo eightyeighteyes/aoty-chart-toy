@@ -19,7 +19,8 @@ gets the same answers:
      gets year_source "index_fallback" (AOTY-108): nothing newer turned up, and the phrase
      search misses some joined credits and editions the index matches.
   1. Year: one release-group search per MB_BATCH_SIZE albums, then one search per miss.
-  2. Track count, only for albums of the target year (as M0): one release search per
+  2. Track count, only for albums of `track_years` (AOTY-116: the default and current years, so a
+     new year's albums get counts in January; AOTY-36 replaces the rule): one release search per
      MB_TRACK_BATCH_SIZE albums, one per miss, then Last.fm's tracklist. A re-check
      (`previous` holds the stored item) keeps the stored count when the release group is
      the same, so correcting a year costs no track lookup.
@@ -51,7 +52,7 @@ def key_of(album):
   return album["artist_key"], album["title_key"]
 
 
-def resolve(albums, *, search, lastfm_tracks, target_year, now, year_from_index=None, previous=None):
+def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=None, previous=None):
   """Resolve a batch of queue messages (dicts with artist_key, title_key, artist, album, mbid).
 
   previous: key -> the stored albums-table item (plain values), for re-checked albums.
@@ -92,7 +93,8 @@ def resolve(albums, *, search, lastfm_tracks, target_year, now, year_from_index=
   stats["index_fallbacks"] = len(fallbacks)
 
   tracks = {}
-  want_tracks = [a for a in albums if (years.get(key_of(a)) or {}).get("year") == str(target_year)]
+  wanted = {str(y) for y in track_years}
+  want_tracks = [a for a in albums if (years.get(key_of(a)) or {}).get("year") in wanted]
   for a in want_tracks:
     prev = previous.get(key_of(a))
     if prev and "tracks" in prev and prev.get("rg_mbid") and prev["rg_mbid"] == years[key_of(a)].get("id"):

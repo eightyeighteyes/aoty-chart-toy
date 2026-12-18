@@ -1,7 +1,7 @@
 """The MusicBrainz release index (AOTY-20): format, sharding and lookup. Pure, standard library.
 
 The index holds every dated release group of any year, from the MusicBrainz JSON dump, so
-years are data: the same index serves any TARGET_YEAR (and M4's albums of any year).
+years are data: the same index serves any year (M4's albums of any year).
 
 Layout in the store bucket (written by jobs/index/build.py, read by the mb lane):
 

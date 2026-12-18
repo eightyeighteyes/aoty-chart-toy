@@ -791,3 +791,28 @@ def test_counter_trouble_never_fails_a_sync(h):
   env = Env(h, make_world(5), ddb=Broken())
   env.ddb.users["alice"] = {"username": "alice", "state": "queued", "queue_ticket": 3}
   assert env.run()[0] == "done"
+
+
+# ---- the year from the clock (AOTY-116) ------------------------------------------------------
+
+
+def test_a_message_with_no_year_syncs_the_default_year_and_says_which(h):
+  env = Env(h, make_world(5))
+  env.now = calendar.timegm((2027, 1, 31, 23, 59, 0))  # a minute before the default turns over
+  info = {}
+  h.sync_user({"username": "alice"}, None, env.deps(FakeLastfm(env.scrobbles)), info)
+  assert info["year"] == 2026
+  assert ("store", "users/alice/2026/weeks.json.gz") in env.s3.objects
+
+
+def test_a_continuation_carries_the_year_it_started_across_the_cutoff(h, monkeypatch):
+  env = Env(h, make_world(5))
+  env.now = calendar.timegm((2027, 1, 31, 23, 59, 0))
+
+  def run(msg, ctx, deps, info=None):
+    info["year"], info["weeks"] = 2026, 3  # resolved before Feb 1 00:00 UTC
+    return "partial"
+
+  monkeypatch.setattr(h, "sync_user", run)
+  env.record(msg={"username": "alice"})
+  assert json.loads(env.sqs.singles[-1]["MessageBody"]) == {"username": "alice", "year": 2026, "continuation": 1}

@@ -64,7 +64,7 @@ def single(text):
 
 
 def resolve(albums, mb, lastfm=lambda a, b: None, **kw):
-  return core.resolve(albums, search=mb, lastfm_tracks=lastfm, target_year=2026, now=NOW, **kw)
+  return core.resolve(albums, search=mb, lastfm_tracks=lastfm, track_years={2026}, now=NOW, **kw)
 
 
 def test_target_year_album_gets_year_ids_and_tracks_in_two_batched_searches():
@@ -89,6 +89,22 @@ def test_target_year_album_gets_year_ids_and_tracks_in_two_batched_searches():
     "tracks_source": "musicbrainz",
   }
   assert [c[0] for c in mb.calls] == ["release-group", "release"]
+
+
+def test_every_year_in_track_years_gets_tracks_and_others_dont():
+  # AOTY-116: in January the lane counts tracks for last year (the default) and the new year.
+  mb = FakeMB(
+    ("release-group", has("Old"), [rg("Old", "1999-03-01", id_="rg-o")]),
+    ("release-group", has("Last"), [rg("Last", "2026-03-01", id_="rg-l")]),
+    ("release-group", has("New"), [rg("New", "2027-01-09", id_="rg-n")]),
+    ("release", has("Last"), [rel("Last", 8)]),
+    ("release", has("New"), [rel("New", 11)]),
+  )
+  albums = [msg("Artist", "Old"), msg("Artist", "Last"), msg("Artist", "New")]
+  out = core.resolve(albums, search=mb, lastfm_tracks=lambda a, b: None, track_years={2026, 2027}, now=NOW)
+  assert out.items[("artist", "last")]["tracks"] == 8
+  assert out.items[("artist", "new")]["tracks"] == 11
+  assert "tracks" not in out.items[("artist", "old")]
 
 
 def test_a_the_credit_is_dated_with_its_tracks(mb_fixture):

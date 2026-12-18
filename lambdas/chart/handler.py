@@ -57,7 +57,7 @@ import og
 from common import dynamo, lastfm
 from common import groups as grp
 from common.albumkey import join_key, split_key
-from common.config import TARGET_YEAR
+from common.config import FIRST_YEAR, current_year, default_year
 from common.username import USERNAME_RE
 
 log = logging.getLogger()
@@ -112,27 +112,30 @@ def handler(event, context, deps=None):
   # The client lives as long as the warm container: count this run's calls as a difference.
   calls_before = _lastfm_calls(deps)
   totals = {"built": 0, "skipped": 0, "failed": 0, "checked": 0}
+  # An event's year, or the default year (AOTY-116). Until charts have per-year paths (AOTY-119)
+  # there's one chart per user or group, and it's the default year's.
+  year = int(event.get("year") or default_year(int(deps.clock())))
   if event.get("group"):
     group_id = str(event["group"])
     if event.get("deleted"):
-      _guarded(deps, group_id, totals, lambda: _count(totals, delete_group_chart(deps, group_id)))
+      _guarded(deps, group_id, totals, lambda: _count(totals, delete_group_chart(deps, group_id, year)))
     elif event.get("restyle"):  # before the build fall-through: a restyle must never rebuild (AOTY-76)
       _guarded(deps, group_id, totals, lambda: _count(totals, restyle_group(deps, group_id)))
     else:
       requested_at = int(event.get("requested_at") or 0)
 
       def build():
-        _count(totals, build_group(deps, group_id, requested_at=requested_at, totals=totals))
+        _count(totals, build_group(deps, group_id, year, requested_at=requested_at, totals=totals))
 
       _guarded(deps, group_id, totals, build)
   elif event.get("pending"):
     rebuilt = []
     for row in _pending_users(deps):
       totals["checked"] += 1
-      _guarded(deps, row["username"], totals, lambda r=row: _rebuild_if_resolved(deps, r, totals, rebuilt))
+      _guarded(deps, row["username"], totals, lambda r=row: _rebuild_if_resolved(deps, r, year, totals, rebuilt))
     # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
     for group_id in _groups_with(deps, *rebuilt):
-      _guarded(deps, group_id, totals, lambda g=group_id: _count(totals, build_group(deps, g, totals=totals)))
+      _guarded(deps, group_id, totals, lambda g=group_id: _count(totals, build_group(deps, g, year, totals=totals)))
   else:
     username = str(event.get("username") or "").strip().lower()
     if not USERNAME_RE.match(username):
@@ -142,7 +145,6 @@ def handler(event, context, deps=None):
       _guarded(deps, username, totals, lambda: _count(totals, restyle(deps, username)))
     else:
       requested_at = int(event.get("requested_at") or 0)
-      year = int(event.get("year") or TARGET_YEAR)
       _guarded(deps, username, totals, lambda: _build_requested(deps, username, year, requested_at, totals))
   _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
   return totals
@@ -174,11 +176,11 @@ def _build_requested(deps, username, year, requested_at, totals):
   finished = int(row.get("sync_finished_at") or 0)
   for group_id in _groups_with(deps, username):
     _guarded(deps, group_id, totals,
-             lambda g=group_id: _count(totals, build_group(deps, g, member_finished_at=finished, totals=totals)))  # fmt: skip
+             lambda g=group_id: _count(totals, build_group(deps, g, year, member_finished_at=finished, totals=totals)))  # fmt: skip
 
 
-def _rebuild_if_resolved(deps, row, totals, rebuilt=None):
-  username, year = row["username"], TARGET_YEAR
+def _rebuild_if_resolved(deps, row, year, totals, rebuilt=None):
+  username = row["username"]
   keys = _load_pending(deps, username, year)
   if keys and not _get_items(deps, keys, keys_only=True):
     totals["skipped"] += 1  # nothing new since the last build
@@ -222,7 +224,7 @@ def _cover_images(deps, username, year, store, items, now, totals=None):
   return {k: v["url"] for k, v in cache.items() if v.get("url")}
 
 
-def build(deps, username, row, year=TARGET_YEAR, totals=None):
+def build(deps, username, row, year, totals=None):
   """One user's chart. False when they have no store yet (never synced)."""
   store = _load_store(deps, username, year)
   if store is None:
@@ -235,6 +237,13 @@ def build(deps, username, row, year=TARGET_YEAR, totals=None):
     store, items, username=username, display_name=row.get("display_name"), now=now, images=images,
     theme=row.get("theme"), background=row.get("background"),
   )  # fmt: skip
+  # The year picker's floor (AOTY-116): this build's earliest dated album, kept on the row only
+  # ever lowered, and published as the lower of the two.
+  found = core.earliest_year(items, now)
+  stored = row.get("earliest_year")
+  core.with_earliest(chart, core.earliest_year({}, now, known=[v for v in (found, stored) if v is not None]))
+  if found is not None and (not isinstance(stored, int) or found < stored):
+    _lower_earliest(deps, username, found)
   _put_json(
     deps, deps.env["SITE_BUCKET"], chart_key(deps.env.get("SITE_PREFIX", ""), username), chart,
     CacheControl="no-cache",
@@ -324,7 +333,7 @@ def _restyle_published(deps, key, theme, background=None):
   return chart, after[0] != before[0]
 
 
-def build_group(deps, group_id, year=TARGET_YEAR, requested_at=0, member_finished_at=0, totals=None):
+def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, totals=None):
   """One group's chart from its ready members' stores (group_core). False for no such group, or
   when its chart already covers requested_at, or (for a member's build) member_finished_at.
 
@@ -363,12 +372,14 @@ def build_group(deps, group_id, year=TARGET_YEAR, requested_at=0, member_finishe
     return False
   started = deps.mono()
   read_at = int(deps.clock() * 1000)
-  stores, waiting, unavailable, images = {}, 0, 0, {}
+  stores, waiting, unavailable, images, floors = {}, 0, 0, {}, []
   for member in members:
     if not USERNAME_RE.match(member):
       continue
     row = _get_user(deps, member)
     state = grp.member_state(row)
+    if row.get("earliest_year") is not None:
+      floors.append(row["earliest_year"])  # the group's floor is its members' (AOTY-116)
     store = _load_store(deps, member, year) if state == "ready" else None
     if state == "unavailable":
       unavailable += 1
@@ -384,6 +395,7 @@ def build_group(deps, group_id, year=TARGET_YEAR, requested_at=0, member_finishe
     waiting=waiting, unavailable=unavailable, now=int(deps.clock()), images=images,
     theme=meta.get("theme"), background=meta.get("background"),
   )  # fmt: skip
+  core.with_earliest(chart, core.earliest_year(items, int(deps.clock()), known=floors))
   _put_json(
     deps, deps.env["SITE_BUCKET"], group_chart_key(deps.env.get("SITE_PREFIX", ""), group_id), chart,
     CacheControl="no-cache",
@@ -400,7 +412,7 @@ def build_group(deps, group_id, year=TARGET_YEAR, requested_at=0, member_finishe
   return True
 
 
-def delete_group_chart(deps, group_id):
+def delete_group_chart(deps, group_id, year):
   """A deleted or moved group's chart goes. If the slug is a group again by now, it's rebuilt
   instead, so a quick delete-and-recreate doesn't lose the new group's chart."""
   if not grp.SLUG_RE.match(group_id):
@@ -408,7 +420,7 @@ def delete_group_chart(deps, group_id):
     return False
   meta, _ = _load_group(deps, group_id)
   if meta is not None:
-    return build_group(deps, group_id)
+    return build_group(deps, group_id, year)
   prefix = deps.env.get("SITE_PREFIX", "")
   deps.s3.delete_object(Bucket=deps.env["SITE_BUCKET"], Key=group_chart_key(prefix, group_id))
   og_html = group_og_key(prefix, group_id)
@@ -659,6 +671,22 @@ def _update_user(deps, username, fields, remove=()):
     ExpressionAttributeNames=names,
     ExpressionAttributeValues=dynamo.to_item(values),
   )
+
+
+def _lower_earliest(deps, username, year):
+  """Set the users row's earliest_year to year only if it's absent or later (AOTY-116). Its own
+  update, so its condition can never block the build's. Losing the race to an earlier value is fine."""
+  try:
+    deps.ddb.update_item(
+      TableName=deps.env["USERS_TABLE"],
+      Key={"username": {"S": username}},
+      UpdateExpression="SET earliest_year = :y",
+      ConditionExpression="attribute_not_exists(earliest_year) OR earliest_year > :y",
+      ExpressionAttributeValues={":y": {"N": str(year)}},
+    )
+  except Exception as e:  # a missed floor is harmless: the next build tries again
+    if _error_code(e) != "ConditionalCheckFailedException":
+      log.warning("earliest_year not saved for %s: %s", _tag(username), _error_code(e) or type(e).__name__)
 
 
 def _pending_users(deps):

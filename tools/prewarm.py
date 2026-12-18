@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO / "lambdas"))
 
 from common import lastfm  # noqa: E402
 from common.albumkey import album_key, join_key, split_key  # noqa: E402
-from common.config import TARGET_YEAR  # noqa: E402
+from common.config import default_year  # noqa: E402
 
 REGION = "us-east-1"
 BATCH_GET = 100
@@ -141,7 +141,7 @@ def main(argv=None):
   ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   ap.add_argument("--env", choices=("staging", "prod", "sandbox"), required=True)
   ap.add_argument("--dry-run", action="store_true", help="count candidates and dated ones; queue nothing")
-  ap.add_argument("--year", type=int, default=TARGET_YEAR)
+  ap.add_argument("--year", type=int, default=default_year(time.time()), help="default: the default year (common.config.default_year)")
   ap.add_argument("--tag-pages", type=int, default=10, help="tag.getTopAlbums pages of 50")
   ap.add_argument("--artist-pages", type=int, default=4, help="chart.getTopArtists pages of 50")
   ap.add_argument("--albums-per-artist", type=int, default=10)

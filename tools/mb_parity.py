@@ -43,7 +43,7 @@ YEAR_CACHE = aoty.CACHE_FILE
 TRACK_CACHE = aoty.DATA_DIR / "mb_track_count_cache.json"
 OUT_DIR = aoty.DATA_DIR / "mb_parity"
 BATCH = 20
-TARGET_YEAR = int(aoty.TARGET_YEAR)
+M0_YEAR = int(aoty.TARGET_YEAR)  # M0's caches are this year's, so parity tracks this year only
 
 
 def sha256(path):
@@ -80,7 +80,7 @@ def run(run_dir, limit=None):
   for i in range(0, len(msgs), BATCH):
     batch = msgs[i : i + BATCH]
     result = mb_core.resolve(
-      batch, search=mb.search, lastfm_tracks=fm.album_track_count, target_year=TARGET_YEAR, now=time.time()
+      batch, search=mb.search, lastfm_tracks=fm.album_track_count, track_years={M0_YEAR}, now=time.time()
     )
     with open(items_file, "a", encoding="utf-8") as f:
       for item in result.items.values():

@@ -68,8 +68,8 @@ class FakeS3:
   def delete_object(self, Bucket, Key):
     self.objects.pop((Bucket, Key), None)
 
-  def put_store(self, plays, username="alice"):
-    store = sync_core.new_store(2026)
+  def put_store(self, plays, username="alice", year=2026):
+    store = sync_core.new_store(year)
     store["weeks"]["1767225600"] = {
       "to": 0,
       "fetched_at": NOW,
@@ -77,7 +77,7 @@ class FakeS3:
     }
     for a in plays:
       store["albums"][key(*a)] = {"artist": a[0], "album": a[1], "mbid": "", "image": ""}
-    self.objects[("store", f"users/{username}/2026/weeks.json.gz")] = gzip.compress(
+    self.objects[("store", f"users/{username}/{year}/weeks.json.gz")] = gzip.compress(
       json.dumps(store).encode()
     )
 
@@ -141,6 +141,14 @@ class FakeDDB:
         self.groups[key][field] = int(ExpressionAttributeValues[value]["N"])
       return
     row = self.users.setdefault(Key["username"]["S"], {"username": Key["username"]["S"]})
+    if ConditionExpression is not None:  # only the earliest_year floor's (AOTY-116)
+      assert UpdateExpression == "SET earliest_year = :y"
+      assert ConditionExpression == "attribute_not_exists(earliest_year) OR earliest_year > :y"
+      y = int(ExpressionAttributeValues[":y"]["N"])
+      if "earliest_year" in row and not row["earliest_year"] > y:
+        raise ConditionFailed()
+      row["earliest_year"] = y
+      return
     sets, _, removes = UpdateExpression.removeprefix("SET ").partition(" REMOVE ")
     for part in sets.split(", "):
       name, value = part.split(" = ")
@@ -944,3 +952,69 @@ def test_a_group_restyle_reads_access_denied_as_no_chart(h):
   s3.get_object = get_object
   out = h.handler({"group": GROUP, "restyle": True}, None, Deps(s3, ddb))
   assert out["skipped"] == 1 and out["failed"] == 0
+
+
+# ---- the year from the clock and earliest_year (AOTY-116) ----------------------------------
+
+JAN_2027 = calendar.timegm((2027, 1, 15, 12, 0, 0))
+FEB_2027 = calendar.timegm((2027, 2, 2, 12, 0, 0))
+
+
+@pytest.mark.parametrize("clock, year", [(JAN_2027, 2026), (FEB_2027, 2027)])
+def test_an_event_with_no_year_builds_the_default_years_chart(h, clock, year):
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("A", "Known"): 9}, year=year)
+  ddb.add_album("A", "Known", year=year)
+  ddb.users["alice"] = {"username": "alice"}
+  assert h.handler({"username": "alice"}, None, Deps(s3, ddb, clock=clock))["built"] == 1
+  assert s3.json(CHART)["year"] == year
+  # An event's own year wins over the default.
+  s3.put_store({("A", "Known"): 9}, year=2020)
+  ddb.add_album("A", "Known", year=2020)
+  h.handler({"username": "alice", "year": 2020}, None, Deps(s3, ddb, clock=clock))
+  assert s3.json(CHART)["year"] == 2020
+
+
+def test_a_build_keeps_the_earliest_dated_year_on_the_row_and_in_the_chart(h, world):
+  s3, ddb = world  # Known is 2026, Old is 1999, Waiting has no item
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert ddb.users["alice"]["earliest_year"] == 1999
+  assert s3.json(CHART)["earliest_year"] == 1999
+
+
+def test_earliest_year_is_only_ever_lowered_and_the_chart_publishes_the_lower(h, world):
+  s3, ddb = world
+  ddb.users["alice"]["earliest_year"] = 1967  # found by an earlier build
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert ddb.users["alice"]["earliest_year"] == 1967  # 1999 never raises it
+  assert s3.json(CHART)["earliest_year"] == 1967
+
+
+def test_out_of_range_years_never_move_the_floor(h, world):
+  s3, ddb = world
+  ddb.add_album("B", "Waiting", year=1066)  # a bad match
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert ddb.users["alice"]["earliest_year"] == 1999
+
+
+def test_nothing_dated_means_no_floor(h):
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("B", "Waiting"): 4})
+  ddb.users["alice"] = {"username": "alice"}
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert "earliest_year" not in ddb.users["alice"]
+  assert "earliest_year" not in s3.json(CHART)
+
+
+def test_a_group_chart_carries_its_members_earliest_year(h):
+  s3, ddb = group_world()
+  ddb.users["carol"]["earliest_year"] = 1958  # from carol's own builds
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  assert s3.json(GROUP_CHART)["earliest_year"] == 1958
+
+
+def test_a_members_build_rebuilds_their_groups_for_the_same_year(h):
+  s3, ddb = group_world()
+  s3.put_store({("A", "Shared"): 3}, username="bob", year=2020)
+  h.handler({"username": "bob", "year": 2020, "requested_at": NOW}, None, Deps(s3, ddb))
+  assert s3.json(GROUP_CHART)["year"] == 2020

@@ -34,7 +34,7 @@ def world(n=250, seed=7):
 def test_the_chart_builder_matches_m0s_rules():
   store, items = world()
   chart, _ = chart_core.build_chart(store, items, username="u", display_name="U", now=NOW)
-  ref, got = cc.reference(store, items), cc.chart_entries(chart, store)
+  ref, got = cc.reference(store, items, store["year"]), cc.chart_entries(chart, store)
   assert cc.compare(ref, got) == []
   assert 0 < len(ref["album"]) <= 100
   assert set(chart["rankings"]) == {"album"}  # By Play only (AOTY-63)
@@ -43,7 +43,7 @@ def test_the_chart_builder_matches_m0s_rules():
 def test_a_small_world_matches_exactly_in_scores():
   store, items = world(n=40, seed=3)
   chart, _ = chart_core.build_chart(store, items, username="u", display_name="U", now=NOW)
-  ref, got = cc.reference(store, items), cc.chart_entries(chart, store)
+  ref, got = cc.reference(store, items, store["year"]), cc.chart_entries(chart, store)
   assert [round(s, 3) for _, s in ref["album"]] == [s for _, s in got["album"]]
 
 
