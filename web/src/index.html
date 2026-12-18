@@ -5,17 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="aoty-base" content="{{BASE}}">
 <meta name="aoty-name" content="{{NAME}}">
-<meta name="aoty-year" content="{{YEAR}}">
 <meta name="aoty-ga" content="{{GA}}">
 <meta name="aoty-short" content="{{SHORT}}">
 <title>{{TITLE}}</title>
 <!-- Generic link preview tags (AOTY-85): the intro's, and the fallback for any preview bot that
      kamp-site's shell function doesn't send to a chart's own og.html. -->
-<meta name="description" content="the {{YEAR}} albums you adored. a chart that updates every time you visit.">
+<meta name="description" content="the albums you adored, in a chart that updates every time you visit.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="a kamp toy">
 <meta property="og:title" content="{{TITLE}}">
-<meta property="og:description" content="the {{YEAR}} albums you adored. a chart that updates every time you visit.">
+<meta property="og:description" content="the albums you adored, in a chart that updates every time you visit.">
 <!-- The default preview image (AOTY-90), 1.91:1 so X, Facebook and LinkedIn show it uncropped. -->
 <meta property="og:image" content="{{OGIMAGE}}">
 <meta property="og:image:type" content="image/png">
@@ -43,6 +42,7 @@
      picked (backgrounds.js load()); backgrounds.js itself is what they share. -->
 <script type="application/json" id="aoty-backgrounds">{{BGMAP}}</script>
 <script src="{{BACKGROUNDS}}" defer></script>
+<script src="{{YEAR_JS}}" defer></script>
 <script src="{{JS}}" defer></script>
 </head>
 <body>
@@ -83,7 +83,9 @@
      but one are hidden. showIntro hides the poster, and nothing shows it again after routing. -->
 <main class="intro" id="intro" hidden>
   <div class="eyebrow intro-eyebrow">{{NAME}}</div>
-  <h1 class="intro-title">your {{YEAR}} <span class="year">in records</span></h1>
+  <!-- The year is the default year from the clock (year.js, AOTY-116); {{YEAR}} is the build day's, for
+       a page without script. -->
+  <h1 class="intro-title">your <span id="intro-year">{{YEAR}}</span> <span class="year">in records</span></h1>
   <p class="intro-sub">type your last.fm username. we'll find the albums released this year that you adored and build a chart that updates every time you visit. start a group to find out which record your friends all loved.</p>
   <form class="lookup intro-form" id="intro-form" novalidate>
     <label class="lookup-label" for="intro-name">last.fm username</label>

@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from html.parser import HTMLParser
 
 import pytest
@@ -125,7 +126,10 @@ def test_placeholders_name_year_title_and_icon_are_filled(tmp_path):
   published = bs.build(BASE, out=tmp_path / "web")
   html = (tmp_path / "web" / "index.html").read_text()
   assert f"<title>{bs.NAME} · a kamp toy</title>" in html
-  assert f"your {bs.TARGET_YEAR} <span" in html
+  # The headline's year is year.js's at runtime; the shell carries the build day's default as a fallback.
+  from common.config import default_year
+
+  assert f'your <span id="intro-year">{default_year(time.time())}</span> <span' in html
   assert f'<meta name="aoty-name" content="{bs.NAME}">' in html
   assert f'<link rel="icon" type="image/svg+xml" href="{BASE}{published["favicon.svg"]}">' in html
   # intro.js and firstvisit.js load before app.js, which reads their globals.
@@ -133,7 +137,8 @@ def test_placeholders_name_year_title_and_icon_are_filled(tmp_path):
   assert html.index(published["firstvisit.js"]) < html.index(published["app.js"])
   assert html.index(published["backgrounds.js"]) < html.index(published["app.js"])  # AOTY-77
   assert html.index(published["lastfm.js"]) < html.index(published["app.js"])  # AOTY-43
-  assert f'<meta name="aoty-year" content="{bs.TARGET_YEAR}">' in html
+  assert html.index(published["year.js"]) < html.index(published["app.js"])  # AOTY-116
+  assert 'name="aoty-year"' not in html  # the year is the clock's, never baked in
 
 
 def test_backgrounds_are_published_but_loaded_only_from_the_map(tmp_path):
@@ -260,7 +265,10 @@ def test_the_shell_has_generic_link_preview_tags(tmp_path):
   html = (tmp_path / "web" / "index.html").read_text()
   assert f'<meta property="og:title" content="{bs.TITLE}">' in html
   assert '<meta property="og:site_name" content="a kamp toy">' in html
-  assert f"the {bs.TARGET_YEAR} albums you adored" in html
+  # Bots read these, and nothing deploys on Jan 1: no year in them (AOTY-116).
+  desc = "the albums you adored, in a chart that updates every time you visit."
+  assert f'<meta name="description" content="{desc}">' in html
+  assert f'<meta property="og:description" content="{desc}">' in html
   # AOTY-90: the default image, by an absolute URL (crawlers need one), large.
   from common.config import OG_DEFAULT
 
@@ -294,10 +302,9 @@ def test_the_origin_is_checked_and_used(tmp_path):
     bs.build(BASE, out=tmp_path / "web", origin="http://kamp.fm/")
 
 
-def test_the_year_and_name_match_the_lambdas():
-  from common.config import NAME, OG_DEFAULT_ALT, TARGET_YEAR
+def test_the_name_matches_the_lambdas():
+  from common.config import NAME, OG_DEFAULT_ALT
 
-  assert bs.TARGET_YEAR == TARGET_YEAR
   assert bs.NAME == NAME  # the chart builder's link preview titles (AOTY-85)
   assert bs.OG_ALT == OG_DEFAULT_ALT  # the default image's alt text (AOTY-90)
 
