@@ -164,3 +164,10 @@ def is_single(info):
   if info["type"] == "Single":
     return True
   return info["tracks"] < MIN_ALBUM_TRACKS
+
+
+def needs_tracks(item):
+  """An albums-table item that's dated but has never had a track lookup (AOTY-36): its year isn't
+  null and it has no `tracks` attribute at all. A lookup that found nothing stores tracks as null,
+  which counts as done (is_single reads it as a single), so such an album is never re-sent."""
+  return bool(item) and item.get("year") is not None and "tracks" not in item

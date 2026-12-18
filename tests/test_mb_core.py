@@ -333,12 +333,16 @@ def test_a_recheck_with_a_new_release_group_looks_tracks_up_again():
   assert out.items[("artist", "x")]["tracks"] == 9 and out.stats["tracks_reused"] == 0
 
 
-def test_a_recheck_that_leaves_the_target_year_drops_tracks():
+def test_a_recheck_never_drops_a_stored_count():
+  # AOTY-36 reversed the old rule (a re-check that left the target year dropped tracks): counts are
+  # for every year now, and the index build's cold re-checks replace the whole item.
   prev = {
     ("artist", "x"): {"rg_mbid": "rg-i", "tracks": 12, "tracks_type": "Album", "tracks_source": "musicbrainz"}
   }
-  out = resolve([msg("Artist", "X")], FakeMB(), year_from_index=lambda a: hit("2019"), previous=prev)
-  assert out.items[("artist", "x")]["year"] == 2019 and "tracks" not in out.items[("artist", "x")]
+  mb = FakeMB()
+  out = resolve([msg("Artist", "X")], mb, year_from_index=lambda a: hit("2019"), previous=prev)
+  item = out.items[("artist", "x")]
+  assert item["year"] == 2019 and item["tracks"] == 12 and mb.calls == []  # same release group: reused
 
 
 @pytest.mark.parametrize("mbid", ["", "abc-123"])
@@ -346,3 +350,57 @@ def test_lastfm_mbid_is_stored_not_used(mbid):
   mb = FakeMB(("release-group", has("X"), [rg("X", "1999")]))
   item = resolve([msg("Artist", "X", mbid=mbid)], mb).items[("artist", "x")]
   assert item["lastfm_mbid"] == (mbid or None)
+
+
+# ---- track counts for any year (AOTY-36) -------------------------------------------------------
+
+
+def test_a_hot_album_dated_the_year_it_was_hot_in_gets_tracks_and_catalog_doesnt():
+  mb = FakeMB(
+    ("release-group", has("Old"), [rg("Old", "2019-05-01", id_="rg-o")]),
+    ("release-group", has("Cat"), [rg("Cat", "1994-05-01", id_="rg-c")]),
+    ("release", has("Old"), [rel("Old", 9, date="2019-05-01")]),
+    ("release", has("Cat"), [rel("Cat", 10, date="1994-05-01")]),
+  )
+  albums = [msg("Artist", "Old"), msg("Artist", "Cat")]
+  hot = {("artist", "old"): 2019, ("artist", "cat"): 2019}  # both hot in a 2019 store
+  out = resolve(albums, mb, hot_years=hot)
+  assert out.items[("artist", "old")]["tracks"] == 9
+  assert "tracks" not in out.items[("artist", "cat")]  # 1994 can't rank on the 2019 chart: no lookup
+
+
+def test_a_cold_past_year_album_still_gets_no_lookup():
+  mb = FakeMB(("release-group", has("Old"), [rg("Old", "2019-05-01")]), ("release", has("Old"), [rel("Old", 9)]))
+  out = resolve([msg("Artist", "Old")], mb)
+  assert "tracks" not in out.items[("artist", "old")]
+  assert [c[0] for c in mb.calls] == ["release-group"]
+
+
+def test_the_track_only_path_keeps_the_stored_year_and_adds_the_count():
+  stored = {"artist_key": "artist", "title_key": "old", "artist": "Artist", "album": "Old", "year": 2019,
+            "rg_mbid": "rg-o", "primary_type": "Album", "lastfm_mbid": None, "looked_up_at": 111,
+            "year_source": "index_fallback"}  # fmt: skip
+  mb = FakeMB(("release", has("Old"), [rel("Old", 9, date="2019-05-01")]))
+  out = resolve([msg("Artist", "Old")], mb, tracks_only={("artist", "old"): stored},
+                year_from_index=lambda a: pytest.fail("no index lookup on the track-only path"))  # fmt: skip
+  item = out.items[("artist", "old")]
+  assert item == {**stored, "tracks": 9, "tracks_type": "Album", "tracks_source": "musicbrainz"}
+  assert [c[0] for c in mb.calls] == ["release"]  # no year search
+  assert out.stats["tracks_only"] == 1
+
+
+def test_a_failed_track_only_lookup_writes_nothing():
+  stored = {"artist_key": "artist", "title_key": "old", "artist": "Artist", "album": "Old", "year": 2019,
+            "rg_mbid": "rg-o", "primary_type": "Album"}  # fmt: skip
+  mb = FakeMB(("release", has("Old"), None))  # the search failed
+  out = resolve([msg("Artist", "Old")], mb, tracks_only={("artist", "old"): stored})
+  assert out.items == {} and ("artist", "old") in out.failed
+
+
+def test_needs_tracks_means_dated_and_never_looked_up():
+  from common.mbmatch import needs_tracks
+
+  assert needs_tracks({"year": 2019})
+  assert not needs_tracks({"year": 2019, "tracks": None})  # looked up, nothing found: done
+  assert not needs_tracks({"year": None})
+  assert not needs_tracks({})

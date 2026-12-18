@@ -51,6 +51,7 @@ import mb_core as core
 from common import dynamo, lastfm, musicbrainz
 from common import releaseindex as ri
 from common.config import current_year, default_year
+from common.mbmatch import needs_tracks
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -175,7 +176,7 @@ def run(deps, context):
   totals = {"messages": 0, "already_resolved": 0, "resolved": 0, "missed": 0, "failed": 0,
             "year_wasted": 0, "invalid": 0, "batches": 0, "rechecks": 0, "index_hits": 0,
             "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "index_fallbacks": 0,
-            "tracks_reused": 0, "written": 0, "chart_pokes": 0}  # fmt: skip
+            "tracks_reused": 0, "tracks_only": 0, "written": 0, "chart_pokes": 0}  # fmt: skip
   queues = [("hot", deps.env["MB_HOT_URL"]), ("cold", deps.env["MB_COLD_URL"])]
   out_of_time = False
   year_from_index, index_age = _open_index(deps, totals)
@@ -295,6 +296,11 @@ def _parse(body):
     return None
   msg.setdefault("mbid", "")
   msg["recheck"] = msg.get("recheck") is True
+  # AOTY-36: sync's mb-hot messages name the year they were hot in (the store's), and tracks_only
+  # marks a re-send for an album that's dated but has no count yet.
+  year = msg.get("year")
+  msg["year"] = year if isinstance(year, int) and not isinstance(year, bool) else None
+  msg["tracks_only"] = msg.get("tracks_only") is True
   return msg
 
 
@@ -336,7 +342,8 @@ def _depths(deps, queues):
 
 
 def _process(deps, msgs, deadline, totals, year_from_index=None):
-  handles, albums, recheck = {}, [], set()
+  handles, albums, recheck, hot_years = {}, [], set(), {}
+  hot_url = deps.env.get("MB_HOT_URL")
   for body, url, receipt in msgs:
     album = _parse(body)
     if album is None:
@@ -350,10 +357,19 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
     handles.setdefault(key, []).append((url, receipt))
     if album["recheck"]:
       recheck.add(key)  # any message for the key decides, not just the first
+    if url == hot_url and album["year"] is not None:
+      hot_years.setdefault(key, album["year"])  # likewise: any hot message with a year
   totals["messages"] += len(msgs)
   totals["rechecks"] += len(recheck)
 
-  done = set(_get_items(deps, [k for k in handles if k not in recheck], keys_only=True))
+  # An album that already has an item is resolved, unless it's hot, dated the year it was hot in,
+  # and has never had a track lookup (AOTY-36): then only its count is looked up. That also catches a
+  # hot album that a cold message dated first, and sync's tracks_only re-sends.
+  check = [k for k in handles if k not in recheck]
+  stored_hot = _get_items(deps, [k for k in check if k in hot_years])
+  tracks_only = {k: it for k, it in stored_hot.items() if needs_tracks(it) and it.get("year") == hot_years[k]}
+  done = set(_get_items(deps, [k for k in check if k not in hot_years], keys_only=True))
+  done |= set(stored_hot) - set(tracks_only)
   totals["already_resolved"] += len(done)
   _delete(deps, [h for k in done for h in handles[k]])
   albums = [a for a in albums if core.key_of(a) not in done]
@@ -369,6 +385,8 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
     now=deps.clock(),
     year_from_index=year_from_index,
     previous=previous,
+    hot_years=hot_years,
+    tracks_only=tracks_only,
   )
   if result.stats.get("index_errors"):
     log.warning("%d release index lookups failed; those albums went to the live search",
@@ -379,7 +397,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
   if deps.mono() + MIN_BATCH_S > deadline:
     _release(deps, [h for k in result.failed for h in handles[k]])
   for name in ("resolved", "missed", "failed", "year_wasted", "index_hits", "index_untrusted", "index_misses",
-               "index_errors", "index_fallbacks", "tracks_reused"):  # fmt: skip
+               "index_errors", "index_fallbacks", "tracks_reused", "tracks_only"):  # fmt: skip
     totals[name] += result.stats.get(name, 0)
 
 
@@ -485,6 +503,7 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     "chart_pokes": totals["chart_pokes"],
     # Untrusted index answers stored after a live miss (AOTY-108): a plain field, not a metric.
     "index_fallbacks": totals["index_fallbacks"],
+    "tracks_only": totals["tracks_only"],  # a plain field, not a metric (AOTY-36)
     "slept_s": round(mb["slept_s"], 1),
     "server_s": round(mb["server_s"], 1),
   }

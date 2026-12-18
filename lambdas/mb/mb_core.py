@@ -52,22 +52,36 @@ def key_of(album):
   return album["artist_key"], album["title_key"]
 
 
-def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=None, previous=None):
+def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=None, previous=None,
+            hot_years=None, tracks_only=None):  # fmt: skip
   """Resolve a batch of queue messages (dicts with artist_key, title_key, artist, album, mbid).
 
   previous: key -> the stored albums-table item (plain values), for re-checked albums.
+  hot_years (AOTY-36): key -> the year a hot message came from (the store sync was reading). A hot
+    album dated that year gets a track count whatever the year: it can rank on that year's chart.
+  tracks_only (AOTY-36): key -> the stored item of an album that's dated but has no `tracks`
+    (mbmatch.needs_tracks). Its year, release group and type are kept as they are (no index, no
+    year search); only the track lookup runs, and the item is written back with the count added.
   """
   unique = {}
   for a in albums:
     unique.setdefault(key_of(a), a)  # the first message for a key wins; order is kept
   albums = list(unique.values())
   previous = previous or {}
+  hot_years = hot_years or {}
+  tracks_only = tracks_only or {}
   stats = {"albums": len(albums), "index_hits": 0, "index_untrusted": 0, "index_misses": 0,
-           "index_errors": 0, "index_fallbacks": 0, "year_wasted": 0, "tracks_reused": 0}  # fmt: skip
+           "index_errors": 0, "index_fallbacks": 0, "year_wasted": 0, "tracks_reused": 0,
+           "tracks_only": 0}  # fmt: skip
   years, failed = {}, set()
 
   todo, untrusted = [], {}
   for a in albums:
+    stored = tracks_only.get(key_of(a))
+    if stored is not None:
+      years[key_of(a)] = {"year": str(stored["year"]), "id": stored.get("rg_mbid"), "type": stored.get("primary_type")}
+      stats["tracks_only"] += 1
+      continue
     hit = None
     if year_from_index:
       try:
@@ -94,7 +108,22 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
 
   tracks = {}
   wanted = {str(y) for y in track_years}
-  want_tracks = [a for a in albums if (years.get(key_of(a)) or {}).get("year") in wanted]
+
+  def wants(a):
+    """Track counts are for albums a chart can rank: the default and current years, a hot album
+    dated the year it was hot in, a track-only album, and any album that already has a count (a
+    re-check must never drop one: the write replaces the whole item)."""
+    k = key_of(a)
+    year = (years.get(k) or {}).get("year")
+    if not year:
+      return False
+    if year in wanted or k in tracks_only:
+      return True
+    if k in hot_years and year == str(hot_years[k]):
+      return True
+    return "tracks" in (previous.get(k) or {})
+
+  want_tracks = [a for a in albums if wants(a)]
   for a in want_tracks:
     prev = previous.get(key_of(a))
     if prev and "tracks" in prev and prev.get("rg_mbid") and prev["rg_mbid"] == years[key_of(a)].get("id"):
@@ -109,6 +138,11 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
   for a in albums:
     k = key_of(a)
     if k in failed or k not in years:
+      continue
+    if k in tracks_only:
+      # Only the count is new: the stored year, its source and when it was looked up all stay.
+      t = tracks[k]
+      result.items[k] = {**tracks_only[k], "tracks": t["tracks"], "tracks_type": t["type"], "tracks_source": t["source"]}
       continue
     result.items[k] = build_item(a, years[k], tracks.get(k), now)
     if k in fallbacks:
