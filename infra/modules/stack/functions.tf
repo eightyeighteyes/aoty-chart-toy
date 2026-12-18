@@ -172,11 +172,13 @@ locals {
         resources = ["${aws_s3_bucket.store.arn}/users/*", "${aws_s3_bucket.store.arn}/groups/*"]
       },
       {
-        # Its own files beside them: pending keys, and the album.getInfo cover cache.
+        # Its own files beside them: pending keys, the album.getInfo cover cache, and the user's
+        # charts index (AOTY-119). The * spans "/", so per-year and since-release paths match too.
         actions = ["s3:PutObject"]
         resources = [
           "${aws_s3_bucket.store.arn}/users/*/chart_pending.json",
           "${aws_s3_bucket.store.arn}/users/*/chart_covers.json",
+          "${aws_s3_bucket.store.arn}/users/*/charts.json",
         ]
       },
       {

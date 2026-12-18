@@ -396,6 +396,7 @@ def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2, char
     },
     "new_plays": new_plays(row),
     "last_synced_at": row.get("last_synced_at"),
+    "finished_at": row.get("sync_finished_at"),
     "chart_built_at": row.get("chart_built_at"),
     "cooldown_until": requested + cooldown if requested and now - requested < cooldown else None,
   }
@@ -468,11 +469,19 @@ def listening_years(year, all_, now, registered_year=None):
 _SLOWEST = {"queued": 0, "reading": 1, "building": 2, "error": 3, "dating": 4, "idle": 5}
 
 
-def window_status(statuses):
+def window_status(statuses, built_at=None, now=None):
   """One status for a since-release window: the slowest year's (queued before reading, before
-  building), plus years {done, total} (done: idle or dating, and synced at least once)."""
+  building), plus years {done, total} (done: idle or dating, and synced at least once).
+
+  built_at, now (AOTY-119): when the window's own chart was last built (the row's all_built_at_<X>).
+  Once every year is synced, the window is "building" until that chart is newer than the last
+  finish, within BUILDING_MAX, as one year's status is."""
   items = sorted(statuses.items(), key=lambda kv: (_SLOWEST.get(kv[1]["stage"], 9), -kv[0]))
   done = sum(1 for _, st in items if st["stage"] in ("idle", "dating") and st.get("last_synced_at"))
   slowest = dict(items[0][1])
   slowest["years"] = {"done": done, "total": len(items)}
+  if now is not None and done == len(items):
+    finished = max((st.get("finished_at") or 0) for _, st in items)
+    if finished and (not built_at or built_at < finished) and now - finished < BUILDING_MAX:
+      slowest["stage"] = "building"
   return slowest

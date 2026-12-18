@@ -81,10 +81,11 @@ export function cardTokens(themeId, pixels) {
   return th.complete(th.tokens(themeId) || th.THEMES[th.DEFAULT]);
 }
 
-// The key this card may be written to: a chart's og.png under the site prefix, nothing else.
+// The key this card may be written to: a chart's og.png under the site prefix, nothing else. A user
+// chart has one per year and window too (AOTY-119): data/users/<u>/<year>[/all]/og.png.
 export function validKey(key, prefix) {
   const rest = typeof key === "string" && key.startsWith(prefix) ? key.slice(prefix.length) : "";
-  return /^data\/(users\/[a-z0-9_][a-z0-9_.-]{0,63}|groups\/[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?)\/og\.png$/.test(rest)
+  return /^data\/(users\/[a-z0-9_][a-z0-9_.-]{0,63}(?:\/\d{4}(?:\/all)?)?|groups\/[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?)\/og\.png$/.test(rest)
     && !rest.includes("..");
 }
 
