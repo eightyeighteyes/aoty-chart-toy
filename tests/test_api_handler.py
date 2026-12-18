@@ -1,5 +1,6 @@
 """The API's sync and status routes (lambdas/api/handler.py) against in-memory fakes."""
 
+import calendar
 import importlib.util
 import json
 import re
@@ -65,9 +66,10 @@ class FakeDDB:
     row = self.rows.get(Key["username"]["S"])
     if row is None:
       return {}
-    item = dynamo.to_item({k: v for k, v in row.items() if k != "progress"})
-    if "progress" in row:
-      item["progress"] = {"M": dynamo.to_item(row["progress"])}
+    maps = {k for k in row if k == "progress" or k.startswith("progress_")}
+    item = dynamo.to_item({k: v for k, v in row.items() if k not in maps})
+    for k in maps:
+      item[k] = {"M": dynamo.to_item(row[k])}
     return {"Item": item}
 
   def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
@@ -85,7 +87,8 @@ class FakeDDB:
       if self.race:
         self.race(self.rows)
       row = self.rows.get(name, {})
-      req, st, state = row.get("sync_requested_at"), row.get("sync_started_at"), row.get("state")
+      # The year's own fields: names["#rq"] is sync_requested_at or sync_requested_at_<year> (AOTY-117).
+      req, st, state = row.get(names["#rq"]), row.get(names["#st"]), row.get(names["#s"])
       ok = (req is None or req < values[":cool"]) and (
         state is None
         or state not in (values[":q"], values[":sy"], values[":rt"])
@@ -123,14 +126,18 @@ class FakeSQS:
 
 
 class FakeLastfm:
-  def __init__(self, name="AliCe", error=None):
-    self.name, self.error, self.calls = name, error, 0
+  def __init__(self, name="AliCe", error=None, registered=calendar.timegm((2011, 3, 1, 0, 0, 0))):
+    self.name, self.error, self.calls, self.registered = name, error, 0, registered
 
   def user_info(self, user):
     self.calls += 1
     if self.error:
       raise self.error
     return self.name
+
+  def user_profile(self, user):  # AOTY-117: the same user.getInfo, with the registration time
+    name = self.user_info(user)
+    return {"name": name, "registered": self.registered} if name else None
 
 
 def deps(h, ddb=None, sqs=None, fm=None, now=NOW, env=None, secrets=(), **settings):
@@ -140,10 +147,15 @@ def deps(h, ddb=None, sqs=None, fm=None, now=NOW, env=None, secrets=(), **settin
                 origin_secrets=lambda: secrets)  # fmt: skip
 
 
-def call(h, d, method, name, action, ctype="application/json", ip="198.51.100.7", headers=None):
+def call(h, d, method, name, action, ctype="application/json", ip="198.51.100.7", headers=None, body=None,
+         query=None):  # fmt: skip
   event = {"rawPath": f"{BASE}api/users/{name}/{action}",
            "requestContext": {"http": {"method": method, "sourceIp": ip}},
            "headers": {**({"content-type": ctype} if ctype else {}), **(headers or {})}}  # fmt: skip
+  if body is not None:
+    event["body"] = json.dumps(body)
+  if query is not None:
+    event["queryStringParameters"] = query
   out = h.handler(event, None, d)
   assert out["headers"]["cache-control"] == "no-store"
   return out["statusCode"], json.loads(out["body"])
@@ -153,8 +165,8 @@ def sync(h, d, name="alice", **kw):
   return call(h, d, "POST", name, "sync", **kw)
 
 
-def status(h, d, name="alice"):
-  return call(h, d, "GET", name, "status", ctype=None)
+def status(h, d, name="alice", **query):
+  return call(h, d, "GET", name, "status", ctype=None, query={k: str(v) for k, v in query.items()} or None)
 
 
 # ---- POST sync --------------------------------------------------------------------------
@@ -165,7 +177,10 @@ def test_a_new_user_is_checked_queued_and_named(h):
   code, body = sync(h, d, "AliCe")
   assert code == 202 and body["queued"] is True and body["status"]["stage"] == "queued"
   (msg,) = d.sqs.sent
-  assert json.loads(msg["MessageBody"]) == {"username": "alice"}
+  assert json.loads(msg["MessageBody"]) == {
+    "username": "alice",
+    "year": 2026,
+  }  # the year rides along (AOTY-117)
   assert msg["MessageGroupId"] == "alice" and msg["QueueUrl"] == "q/sync"
   row = d.ddb.rows["alice"]
   assert row["state"] == "queued" and row["sync_requested_at"] == NOW and row["display_name"] == "AliCe"
@@ -857,3 +872,77 @@ def test_unreadable_sign_in_keys_count_as_auth_failures(h, capsys):
   auth_call(h, d, "GET", "auth/start")
   auth_call(h, d, "GET", "me")
   assert [x["AuthFailures"] for x in _emf(capsys)] == [1, 1]
+
+
+# ---- any listening year (AOTY-117) ------------------------------------------------------------
+
+
+def msgs(d):
+  return [json.loads(m["MessageBody"]) for m in d.sqs.sent]
+
+
+def test_a_past_year_is_queued_under_its_own_fields(h):
+  d = deps(h)
+  d.ddb.rows["alice"] = {"username": "alice", "state": "done", "last_synced_at": NOW - 60,
+                         "sync_requested_at": NOW - 60}  # a 2026 visit a minute ago  # fmt: skip
+  code, body = sync(h, d, body={"year": 2015})
+  assert code == 202 and body["queued"] is True  # 2026's cooldown doesn't refuse 2015
+  assert msgs(d) == [{"username": "alice", "year": 2015}]
+  row = d.ddb.rows["alice"]
+  assert row["state_2015"] == "queued" and row["sync_requested_at_2015"] == NOW
+  assert row["state"] == "done"  # 2026's fields untouched
+  # And 2015 has its own cooldown now.
+  code, body = sync(h, d, body={"year": 2015})
+  assert code == 200 and body["reason"] in ("in_progress", "cooldown") and len(d.sqs.sent) == 1
+
+
+def test_since_release_queues_one_message_a_year_default_first_then_newest(h):
+  d = deps(h)
+  d.ddb.rows["alice"] = {"username": "alice", "last_synced_at": NOW - 9999, "registered_year": 2023}
+  code, body = sync(h, d, body={"year": 2020, "all": True})
+  assert code == 202 and body["queued"] is True
+  assert [m["year"] for m in msgs(d)] == [2026, 2025, 2024, 2023]  # clipped at registration
+  assert body["years"] == {"2026": "queued", "2025": "queued", "2024": "queued", "2023": "queued"}
+  assert body["status"]["years"] == {"done": 0, "total": 4}
+  assert len({m["MessageDeduplicationId"] for m in d.sqs.sent}) == 4
+
+
+def test_the_current_years_since_release_is_just_the_year(h):
+  d = deps(h)
+  sync(h, d, body={"year": 2026, "all": True})
+  assert msgs(d) == [{"username": "alice", "year": 2026}]
+
+
+def test_a_bad_year_is_refused_before_anything_is_written(h):
+  d = deps(h)
+  for bad in (1800, 2999, "soon", 2020.5):
+    code, body = sync(h, d, body={"year": bad})
+    assert code == 400 and body == {"error": "bad year"}, bad
+  assert d.sqs.sent == [] and "alice" not in d.ddb.rows
+  assert status(h, d, year=1800)[0] in (400, 404)
+
+
+def test_a_new_user_asking_for_a_past_year_still_meets_the_new_user_guards(h):
+  d = deps(h, max_queue_for_new=0)
+  d.sqs.depth = 5
+  code, body = sync(h, d, body={"year": 2015})
+  assert code == 503 and body == {"error": "busy"}
+  d2 = deps(h)
+  code, _ = sync(h, d2, body={"year": 2015})
+  row = d2.ddb.rows["alice"]
+  assert code == 202 and row["registered_year"] == 2011 and row.get("background")  # a new page
+
+
+def test_status_reads_the_years_own_fields_and_a_window_reports_its_slowest_year(h):
+  d = deps(h)
+  d.ddb.rows["alice"] = {
+    "username": "alice", "registered_year": 2010,
+    "state": "done", "last_synced_at": NOW - 600, "sync_finished_at": NOW - 590, "chart_built_at": NOW - 580,
+    "state_2025": "done", "last_synced_at_2025": NOW - 500, "sync_finished_at_2025": NOW - 490,
+    "state_2024": "syncing", "sync_requested_at_2024": NOW - 30, "sync_started_at_2024": NOW - 20,
+    "progress_2024": {"weeks_done": 0, "weeks_total": 1, "plays": 0},
+  }  # fmt: skip
+  assert status(h, d)[1]["stage"] == "idle"
+  assert status(h, d, year=2025)[1]["stage"] == "idle"  # no chart is built for 2025 yet: never "building"
+  code, body = status(h, d, year=2024, all=1)
+  assert code == 200 and body["stage"] == "reading" and body["years"] == {"done": 2, "total": 3}

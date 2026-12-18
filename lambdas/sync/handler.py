@@ -293,7 +293,14 @@ def sync_user(msg, context, deps, info=None):
     terminal = _terminal_state(deps, username, e)
     if terminal is None:
       raise
-    put({"state": terminal, "error_code": str(e.code), "last_synced_at": now, "sync_finished_at": int(deps.clock())})
+    put(
+      {
+        "state": terminal,
+        "error_code": str(e.code),
+        "last_synced_at": now,
+        "sync_finished_at": int(deps.clock()),
+      }
+    )
     log.info("sync %s stopped: %s (Last.fm %s)", tag, terminal, e.code)
     return terminal
 

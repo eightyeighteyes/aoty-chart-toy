@@ -172,8 +172,9 @@ class FakeDDB:
     return {"Responses": {table: hits}, "UnprocessedKeys": {}}
 
   def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
-    assert FilterExpression == "chart_pending > :zero"
-    rows = [r for r in self.users.values() if r.get("chart_pending", 0) > 0]
+    field, op = FilterExpression.split(" ")[:2]  # chart_pending, or chart_pending_<year> (AOTY-117)
+    assert field.startswith("chart_pending") and op == ">"
+    rows = [r for r in self.users.values() if r.get(field, 0) > 0]
     # Two pages, to exercise LastEvaluatedKey.
     if "ExclusiveStartKey" not in kw and len(rows) > 1:
       return {
@@ -1018,3 +1019,18 @@ def test_a_members_build_rebuilds_their_groups_for_the_same_year(h):
   s3.put_store({("A", "Shared"): 3}, username="bob", year=2020)
   h.handler({"username": "bob", "year": 2020, "requested_at": NOW}, None, Deps(s3, ddb))
   assert s3.json(GROUP_CHART)["year"] == 2020
+
+
+def test_a_years_chart_fields_are_its_own_and_its_pending_pass_finds_them(h):
+  # AOTY-117: per-year row fields. After Feb 1 2027 the default year's are suffixed _2027.
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("A", "Known"): 9, ("B", "Waiting"): 4}, year=2027)
+  ddb.add_album("A", "Known", year=2027)
+  ddb.users["alice"] = {"username": "alice", "chart_built_at": 1, "chart_pending": 0}  # 2026's
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, clock=FEB_2027))
+  row = ddb.users["alice"]
+  assert row["chart_built_at_2027"] == FEB_2027 and row["chart_pending_2027"] == 1
+  assert (row["chart_built_at"], row["chart_pending"]) == (1, 0)  # 2026's untouched
+  ddb.add_album("B", "Waiting", year=2027)
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=FEB_2027 + 60))
+  assert out["built"] == 1 and ddb.users["alice"]["chart_pending_2027"] == 0

@@ -89,7 +89,10 @@ class FakeLastfm:
 
   def recent_tracks(self, user, frm, page=1, limit=200, to=None):
     self.recent_calls.append((frm, to))
-    rows = sorted((s for s in self.scrobbles if s["uts"] >= frm and (to is None or s["uts"] < to)), key=lambda s: -s["uts"])
+    rows = sorted(
+      (s for s in self.scrobbles if s["uts"] >= frm and (to is None or s["uts"] < to)),
+      key=lambda s: -s["uts"],
+    )
     total = max(1, -(-len(rows) // limit))
     tracks = [
       {

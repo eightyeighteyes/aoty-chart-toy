@@ -1,5 +1,6 @@
 """The API's pure core (lambdas/api/api_core.py): routing, the sync decision, status stages."""
 
+import calendar
 import json
 from urllib.parse import parse_qsl, urlsplit
 
@@ -409,3 +410,25 @@ def test_a_bad_or_empty_preview_means_no_wall(raw):
 )  # fmt: skip
 def test_auth_failure_is_only_ours(outcome, code, ours):
   assert core.auth_failure(outcome, code) is ours
+
+
+def test_listening_years_put_the_default_year_first_even_in_january():
+  # AOTY-117: on 2027-01-15 the default year is 2026, the current 2027; the page's own year goes first.
+  jan = calendar.timegm((2027, 1, 15, 12, 0, 0))
+  assert core.listening_years(2024, True, jan) == [2026, 2027, 2025, 2024]
+  assert core.listening_years(2024, False, jan) == [2024]
+  assert core.listening_years(2024, True, jan, registered_year=2026) == [2026, 2027]
+  assert core.parse_window(None, None, jan) == (2026, False)
+  assert core.parse_window("2027", "1", jan) == (2027, False)  # the current year has one window
+  with pytest.raises(core.BadYear):
+    core.parse_window(2028, None, jan)
+
+
+def test_window_status_is_the_slowest_year_and_counts_the_done_ones():
+  st = {
+    2026: {"stage": "idle", "last_synced_at": 5},
+    2025: {"stage": "queued"},
+    2024: {"stage": "reading"},
+  }
+  out = core.window_status(st)
+  assert out["stage"] == "queued" and out["years"] == {"done": 1, "total": 3}

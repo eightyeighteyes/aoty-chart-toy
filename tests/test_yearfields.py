@@ -37,4 +37,7 @@ def test_new_means_no_year_ever_synced():
   assert yf.is_new({"username": "alice", "state": "queued"})
   assert not yf.is_new({"last_synced_at": 5})
   assert not yf.is_new({"last_synced_at_2019": 5})
-  assert yf.synced_years({"last_synced_at": 1, "last_synced_at_2019": 2, "last_synced_at_x": 3}) == {2026, 2019}
+  assert yf.synced_years({"last_synced_at": 1, "last_synced_at_2019": 2, "last_synced_at_x": 3}) == {
+    2026,
+    2019,
+  }
