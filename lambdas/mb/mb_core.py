@@ -19,8 +19,9 @@ gets the same answers:
      gets year_source "index_fallback" (AOTY-108): nothing newer turned up, and the phrase
      search misses some joined credits and editions the index matches.
   1. Year: one release-group search per MB_BATCH_SIZE albums, then one search per miss.
-  2. Track count, only for albums of `track_years` (AOTY-116: the default and current years, so a
-     new year's albums get counts in January; AOTY-36 replaces the rule): one release search per
+  2. Track count, for albums a chart can rank: `track_years` (the default and current years), a hot
+     album dated the year its message names, a track-only album, and any album whose stored item
+     already has a count (AOTY-36): one release search per
      MB_TRACK_BATCH_SIZE albums, one per miss, then Last.fm's tracklist. A re-check
      (`previous` holds the stored item) keeps the stored count when the release group is
      the same, so correcting a year costs no track lookup.
@@ -79,7 +80,11 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
   for a in albums:
     stored = tracks_only.get(key_of(a))
     if stored is not None:
-      years[key_of(a)] = {"year": str(stored["year"]), "id": stored.get("rg_mbid"), "type": stored.get("primary_type")}
+      years[key_of(a)] = {
+        "year": str(stored["year"]),
+        "id": stored.get("rg_mbid"),
+        "type": stored.get("primary_type"),
+      }
       stats["tracks_only"] += 1
       continue
     hit = None
@@ -142,7 +147,12 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
     if k in tracks_only:
       # Only the count is new: the stored year, its source and when it was looked up all stay.
       t = tracks[k]
-      result.items[k] = {**tracks_only[k], "tracks": t["tracks"], "tracks_type": t["type"], "tracks_source": t["source"]}
+      result.items[k] = {
+        **tracks_only[k],
+        "tracks": t["tracks"],
+        "tracks_type": t["type"],
+        "tracks_source": t["source"],
+      }
       continue
     result.items[k] = build_item(a, years[k], tracks.get(k), now)
     if k in fallbacks:

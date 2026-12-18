@@ -42,6 +42,7 @@ from common import emf, lastfm
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
 from common.config import default_year
+from common.mbmatch import needs_tracks
 from common.username import USERNAME_RE
 
 log = logging.getLogger()
@@ -224,9 +225,13 @@ def sync_user(msg, context, deps, info=None):
   use_ticket = ("queue_ticket",) if ticket is not None else ()
 
   if core.settled(store, now):
-    # A past year that's final costs no Last.fm call at all (AOTY-117).
-    if loaded is None:
-      _save_store(deps, username, store)  # an empty pre-registration year, so the chart builder finds it
+    # A past year that's final costs no Last.fm call at all (AOTY-117), but its top albums may still
+    # need track counts (AOTY-36): one BatchGetItem, no Last.fm.
+    sent = _queue_tracks(deps, store, now)
+    if loaded is None or sent:
+      _save_store(deps, username, store)  # a new empty pre-registration year, or tracks_queued_at marks
+    if sent:
+      deps.lambda_.invoke(FunctionName=deps.env["MB_FUNCTION"], InvocationType="Event", Payload=b"{}")
     progress = {"weeks_done": 0, "weeks_total": 0, **_progress_stats(store)}
     put({"state": "done", "progress": progress, "last_synced_at": now, "sync_finished_at": int(deps.clock()),
          "sync_started_at": now, **profile}, remove=("error_code", *use_ticket))  # fmt: skip
@@ -309,9 +314,9 @@ def sync_user(msg, context, deps, info=None):
     # A past year's range charts carry no covers either way; its chart builder looks them up.
     _harvest_covers(deps, username, store, year, first_page, now)
   _save_store(deps, username, store)
-  queued = _queue_for_mb(deps, store, now)
+  queued = _queue_for_mb(deps, store, now) + _queue_tracks(deps, store, now)
   if queued:
-    _save_store(deps, username, store)  # queued_at / resolved marks
+    _save_store(deps, username, store)  # queued_at / resolved / tracks_queued_at marks
     deps.lambda_.invoke(FunctionName=deps.env["MB_FUNCTION"], InvocationType="Event", Payload=b"{}")
   progress.update(_progress_stats(store))
   # Before the chart build starts: it reads display_name, and the status API compares its
@@ -439,9 +444,26 @@ def _queue_for_mb(deps, store, now):
   for k in resolved:
     store["albums"][k]["resolved"] = True
   hot, cold = core.split_hot_cold(store, [k for k in candidates if k not in resolved])
-  return _send(deps, deps.env["MB_HOT_URL"], hot, store, now) + _send(
+  # Hot messages name the year they're hot in: the lane counts tracks for a hot album dated that
+  # year, whatever the year (AOTY-36). Cold ones keep the default-and-current-years rule.
+  return _send(deps, deps.env["MB_HOT_URL"], hot, store, now, {"year": store["year"]}) + _send(
     deps, deps.env["MB_COLD_URL"], cold, store, now
   )
+
+
+def _queue_tracks(deps, store, now):
+  """Re-send the year's top HOT_N albums that are dated this year but never had a track lookup
+  (mbmatch.needs_tracks) to mb-hot as tracks_only (AOTY-36). On every sync, settled or not, and
+  whatever the store's resolved marks, so a store synced before AOTY-36, a message lost to the DLQ,
+  or a hot album dated first by cold all get their count. At most once per REQUEUE_AFTER per album.
+  Returns how many were sent."""
+  keys = core.tracks_candidates(store, now)
+  if not keys:
+    return 0
+  items = _album_years(deps, keys)
+  todo = [k for k in keys if needs_tracks(items.get(k)) and items[k].get("year") == store["year"]]
+  return _send(deps, deps.env["MB_HOT_URL"], todo, store, now, {"year": store["year"], "tracks_only": True},
+               stamp="tracks_queued_at")  # fmt: skip
 
 
 def _resolved_keys(deps, keys):
@@ -469,16 +491,48 @@ def _resolved_keys(deps, keys):
   return found
 
 
-def _send(deps, queue_url, keys, store, now):
-  """SendMessageBatch in tens, retrying failed entries; stamps queued_at on each sent key."""
+def _album_years(deps, keys):
+  """key -> {"year", "tracks"?} for the keys that have an albums item ("year" is a reserved word)."""
+  table, found = deps.env["ALBUMS_TABLE"], {}
+  for i in range(0, len(keys), BATCH_GET):
+    pending = {
+      table: {
+        "Keys": [
+          {"artist_key": {"S": a}, "title_key": {"S": t}} for a, t in map(split_key, keys[i : i + BATCH_GET])
+        ],
+        "ProjectionExpression": "artist_key, title_key, #y, tracks",
+        "ExpressionAttributeNames": {"#y": "year"},
+      }
+    }
+    for attempt in range(RETRIES + 1):
+      out = deps.ddb.batch_get_item(RequestItems=pending)
+      for item in out.get("Responses", {}).get(table, []):
+        plain = {}
+        for attr in ("year", "tracks"):
+          if attr in item:
+            plain[attr] = int(item[attr]["N"]) if "N" in item[attr] else None
+        found[join_key((item["artist_key"]["S"], item["title_key"]["S"]))] = plain
+      pending = out.get("UnprocessedKeys") or {}
+      if not pending:
+        break
+      if attempt == RETRIES:
+        raise RuntimeError("BatchGetItem left unprocessed keys after retries")
+      deps.sleep(0.2 * 2**attempt)
+  return found
+
+
+def _send(deps, queue_url, keys, store, now, extra=None, stamp="queued_at"):
+  """SendMessageBatch in tens, retrying failed entries; stamps the store field named by stamp on each sent key. extra: fields
+  added to every message (a hot message's year, AOTY-36)."""
   sent = 0
   for i in range(0, len(keys), SEND_BATCH):
     batch = {str(j): k for j, k in enumerate(keys[i : i + SEND_BATCH])}
     for attempt in range(RETRIES + 1):
-      entries = [{"Id": j, "MessageBody": json.dumps(_mb_message(store, k))} for j, k in batch.items()]
+      entries = [{"Id": j, "MessageBody": json.dumps({**_mb_message(store, k), **(extra or {})})}
+                 for j, k in batch.items()]  # fmt: skip
       out = deps.sqs.send_message_batch(QueueUrl=queue_url, Entries=entries)
       for ok in out.get("Successful", []):
-        store["albums"][batch[ok["Id"]]]["queued_at"] = now
+        store["albums"][batch[ok["Id"]]][stamp] = now
         sent += 1
       batch = {f["Id"]: batch[f["Id"]] for f in out.get("Failed", [])}
       if not batch:

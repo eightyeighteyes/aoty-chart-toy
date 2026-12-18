@@ -564,7 +564,11 @@ def test_a_hot_album_dated_its_hot_year_gets_tracks_and_a_cold_one_doesnt(h):
 
 
 def test_a_stored_hot_album_without_tracks_gets_only_its_count(h):
-  item = {**stored(2019, "rg-Fixed-2019"), "year_source": {"S": "index_fallback"}, "looked_up_at": {"N": "111"}}
+  item = {
+    **stored(2019, "rg-Fixed-2019"),
+    "year_source": {"S": "index_fallback"},
+    "looked_up_at": {"N": "111"},
+  }
   deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "fixed"): item}))
   sqs.send("q/hot", {**msg("Fixed"), "year": 2019, "tracks_only": True})
   out = h.handler({}, Context(clock, 900), deps)

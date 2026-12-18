@@ -161,6 +161,7 @@ def _py(av):
 class FakeDDB:
   def __init__(self, resolved=(), unprocessed_once=False):
     self.users, self.resolved = {}, set(resolved)
+    self.items = {}  # key -> {"year": int | None, "tracks"?: int | None}: albums with more than a key (AOTY-36)
     self.unprocessed_once, self.batch_gets = unprocessed_once, 0
     self.guard = Counter()  # the guard table's queue item
 
@@ -199,7 +200,18 @@ class FakeDDB:
     if self.unprocessed_once:
       self.unprocessed_once = False
       return {"Responses": {table: []}, "UnprocessedKeys": RequestItems}
-    hits = [k for k in keys if join_key((k["artist_key"]["S"], k["title_key"]["S"])) in self.resolved]
+    names = req.get("ExpressionAttributeNames", {})
+    wanted = {names.get(a.strip(), a.strip()) for a in req.get("ProjectionExpression", "").split(",")}
+    hits = []
+    for k in keys:
+      key = join_key((k["artist_key"]["S"], k["title_key"]["S"]))
+      if key not in self.resolved and key not in self.items:
+        continue
+      out = dict(k)
+      for attr, v in self.items.get(key, {}).items():  # only what the projection names
+        if attr in wanted:
+          out[attr] = {"NULL": True} if v is None else {"N": str(v)}
+      hits.append(out)
     return {"Responses": {table: hits}, "UnprocessedKeys": {}}
 
 
@@ -912,3 +924,38 @@ def test_a_failed_past_year_marks_only_its_own_state(h, monkeypatch):
   env.record(msg={"username": "alice", "year": 2019})
   user = env.ddb.users["alice"]
   assert user["state_2019"] == "retrying" and "state" not in user
+
+
+# ---- track counts for any year (AOTY-36) -------------------------------------------------------
+
+
+def key_2019(i):
+  return join_key(album_key(f"Artist {i % 37}", f"Album {i:03d}"))
+
+
+def test_hot_messages_carry_the_year_and_cold_ones_dont(h):
+  env = Env(h, world_2019(200))
+  env.run(msg={"username": "alice", "year": 2019})
+  hot, cold = env.sqs.sent["q/hot"], env.sqs.sent.get("q/cold", [])
+  assert hot and all(m["year"] == 2019 and "tracks_only" not in m for m in hot)
+  assert all("year" not in m for m in cold)
+
+
+def test_a_settled_years_top_albums_missing_tracks_are_sent_for_their_count(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019})  # fetches, and dates nothing yet
+  env.sqs.sent.clear()
+  env.ddb.items[key_2019(1)] = {"year": 2019}  # dated, never looked up: needs a count
+  env.ddb.items[key_2019(2)] = {"year": 2019, "tracks": 11}  # has one
+  env.ddb.items[key_2019(3)] = {"year": 2019, "tracks": None}  # looked up, nothing found: done
+  env.ddb.items[key_2019(4)] = {"year": 1994}  # catalog: can't rank on the 2019 chart
+  result, fm = env.run(msg={"username": "alice", "year": 2019})  # settled: no Last.fm
+  assert result == "done" and fm.calls == 0
+  sent = env.sqs.sent["q/hot"]
+  assert [join_key((m["artist_key"], m["title_key"])) for m in sent] == [key_2019(1)]
+  assert sent[0]["tracks_only"] is True and sent[0]["year"] == 2019
+  assert env.lam.invokes  # the lane is poked
+  # Not again within REQUEUE_AFTER.
+  env.sqs.sent.clear()
+  env.run(msg={"username": "alice", "year": 2019})
+  assert "q/hot" not in env.sqs.sent

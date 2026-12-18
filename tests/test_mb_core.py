@@ -370,7 +370,9 @@ def test_a_hot_album_dated_the_year_it_was_hot_in_gets_tracks_and_catalog_doesnt
 
 
 def test_a_cold_past_year_album_still_gets_no_lookup():
-  mb = FakeMB(("release-group", has("Old"), [rg("Old", "2019-05-01")]), ("release", has("Old"), [rel("Old", 9)]))
+  mb = FakeMB(
+    ("release-group", has("Old"), [rg("Old", "2019-05-01")]), ("release", has("Old"), [rel("Old", 9)])
+  )
   out = resolve([msg("Artist", "Old")], mb)
   assert "tracks" not in out.items[("artist", "old")]
   assert [c[0] for c in mb.calls] == ["release-group"]
