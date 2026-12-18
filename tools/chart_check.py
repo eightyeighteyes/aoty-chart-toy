@@ -32,9 +32,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(REPO), str(REPO / "lambdas")]
+sys.path[:0] = [str(REPO), str(REPO / "lambdas"), str(REPO / "lambdas" / "chart")]
 
 import build_page  # noqa: E402  (imports aoty, which reads .env)
+import chart_core  # noqa: E402  (lambdas/chart: merge_stores for --all, AOTY-119)
 from common import dynamo  # noqa: E402
 from common.albumkey import join_key, split_key  # noqa: E402
 from common.config import default_year  # noqa: E402
@@ -159,12 +160,24 @@ def main():
   p.add_argument("--env", choices=sorted(PREFIXES), required=True)
   p.add_argument("--user", required=True, help="Last.fm username (never printed)")
   p.add_argument("--label", default="m01", help="how the user is named in the output")
+  p.add_argument("--all", action="store_true", help="the since-release chart (AOTY-119)")
   p.add_argument("--year", type=int, default=default_year(time.time()), help="default: the default year (common.config.default_year)")
   args = p.parse_args()
   user = args.user.strip().lower()
 
-  store = json.loads(gzip.decompress(s3_get(f"kamp-aoty-{args.env}-store", f"users/{user}/{args.year}/weeks.json.gz")))
-  chart = json.loads(s3_get(f"kamp-aoty-{args.env}-site", f"{PREFIXES[args.env]}data/users/{user}/chart.json"))
+  if args.all:
+    # A since-release chart (AOTY-119): every listening year's store from the release year on, summed.
+    stores = []
+    for y in range(args.year, time.gmtime().tm_year + 1):
+      try:
+        stores.append(json.loads(gzip.decompress(s3_get(f"kamp-aoty-{args.env}-store", f"users/{user}/{y}/weeks.json.gz"))))
+      except Exception:
+        pass  # a year never synced (or before registration): nothing to add
+    store = chart_core.merge_stores(stores, args.year)
+  else:
+    store = json.loads(gzip.decompress(s3_get(f"kamp-aoty-{args.env}-store", f"users/{user}/{args.year}/weeks.json.gz")))
+  window = f"{args.year}/" + ("all/" if args.all else "")
+  chart = json.loads(s3_get(f"kamp-aoty-{args.env}-site", f"{PREFIXES[args.env]}data/users/{user}/{window}chart.json"))
   items = get_items(args.env, sorted(year_plays(store)))
   ref, got = reference(store, items, args.year), chart_entries(chart, store)
 

@@ -971,7 +971,12 @@ def test_a_window_request_carries_its_chart_and_dedup_ids_tell_windows_apart(h):
 def test_a_request_that_queues_nothing_asks_the_builder_to_make_the_chart(h):
   d = deps(h, env={"CHART_FUNCTION": "chart"})
   d.lam = FakeLam()
-  d.ddb.rows["alice"] = {"username": "alice", "state": "done", "last_synced_at": NOW - 60, "sync_requested_at": NOW - 60}
+  d.ddb.rows["alice"] = {
+    "username": "alice",
+    "state": "done",
+    "last_synced_at": NOW - 60,
+    "sync_requested_at": NOW - 60,
+  }
   code, body = sync(h, d, body={"year": 2026})  # 2026 is in cooldown: nothing queued
   assert code == 200 and body["queued"] is False
   assert d.lam.calls == [{"username": "alice", "chart": {"year": 2026, "all": False}, "create": True}]

@@ -278,7 +278,11 @@ def year_store(year, plays):
 
 def test_listened_and_since_release_count_different_plays():
   # A 2020 album: played in 2019 (before release: never counts), 2020 and 2026.
-  s2019, s2020, s2026 = year_store(2019, {("A", "X"): 50}), year_store(2020, {("A", "X"): 4}), year_store(2026, {("A", "X"): 6})
+  s2019, s2020, s2026 = (
+    year_store(2019, {("A", "X"): 50}),
+    year_store(2020, {("A", "X"): 4}),
+    year_store(2026, {("A", "X"): 6}),
+  )
   items = {key("A", "X"): {"year": 2020, "tracks": 2, "tracks_type": "Album"}}
   listened, _ = core.build_chart(s2020, items, username="alice", display_name=None, now=NOW)
   merged = core.merge_stores([s2020, s2026], 2020)

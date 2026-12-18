@@ -465,7 +465,9 @@ def _queue_tracks(deps, store, now, chart=None):
   keys = core.tracks_candidates(store, now)
   if not keys:
     return 0
-  years = {store["year"]} | ({int(chart["year"])} if chart and chart.get("all") and chart.get("year") else set())
+  years = {store["year"]} | (
+    {int(chart["year"])} if chart and chart.get("all") and chart.get("year") else set()
+  )
   items = _album_years(deps, keys)
   sent = 0
   for y in sorted(years):

@@ -57,3 +57,20 @@ def test_compare_catches_a_wrong_score_and_a_wrong_album():
 def test_ties_at_the_cutoff_may_differ():
   ref = {"album": [("a", 9), ("b", 5)]}
   assert cc.compare(ref, {"album": [("a", 9), ("z", 5)]}) == []
+
+
+def test_a_since_release_chart_matches_m0s_rules_over_the_summed_plays():
+  # AOTY-119: chart_check --all sums the stores the same way and compares with score_rankings.
+  a, items = world(seed=11)
+  b, _ = world(seed=12)
+  a["year"], b["year"] = 2026, 2027
+  for it in items.values():
+    it["year"] = 2026 if it["year"] == 2026 else 2019
+  merged = chart_core.merge_stores([a, b], 2026)
+  chart, _ = chart_core.build_chart(merged, items, username="u", display_name="U", now=NOW, all_=True,
+                                    years=[2026, 2027])  # fmt: skip
+  ref, got = cc.reference(merged, items, 2026), cc.chart_entries(chart, merged)
+  assert cc.compare(ref, got) == [] and len(ref["album"]) > 0
+  # And the summed plays really differ from either store's (the window matters).
+  one, _ = chart_core.build_chart(a, items, username="u", display_name="U", now=NOW)
+  assert cc.chart_entries(one, a) != got

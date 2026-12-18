@@ -133,7 +133,9 @@ def handler(event, context, deps=None):
     rebuilt = []
     for row in _pending_users(deps):
       totals["checked"] += 1
-      _guarded(deps, row["username"], totals, lambda r=row: _rebuild_pending(deps, r, totals, context, rebuilt))
+      _guarded(
+        deps, row["username"], totals, lambda r=row: _rebuild_pending(deps, r, totals, context, rebuilt)
+      )
     # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
     for group_id in _groups_with(deps, *rebuilt):
       _guarded(
@@ -226,8 +228,11 @@ def _build_requested(deps, username, year, event, totals, context=None):
     if entry and finished and (entry.get("read_at") or 0) >= (finished + 1) * 1000:
       totals["skipped"] += 1  # already read this sync's store (AOTY-55's rule, per chart)
       continue
-    if entry and requested_at and (entry.get("built_at") or 0) >= requested_at and (
-      not finished or not entry.get("read_at")
+    if (
+      entry
+      and requested_at
+      and (entry.get("built_at") or 0) >= requested_at
+      and (not finished or not entry.get("read_at"))
     ):
       totals["skipped"] += 1  # a repeated or retried event (AOTY-21)
       continue
@@ -286,7 +291,9 @@ def _cover_images(deps, username, store, items, now, totals=None, lookups=True):
   so it's retried. lookups=False uses the cache only (a dependent rebuild, to keep the run short).
   """
   cache = _load_covers(deps, username, store.get("year"))
-  todo = core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS] if lookups else []
+  todo = (
+    core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS] if lookups else []
+  )
   if todo and deps.lastfm is not None:
     meta, stop_at, changed = store.get("albums", {}), deps.mono() + COVER_BUDGET_S, False
     for k in todo:
@@ -350,7 +357,9 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
   if found is not None and (not isinstance(stored, int) or found < stored):
     _lower_earliest(deps, username, found)
   prefix = deps.env.get("SITE_PREFIX", "")
-  _put_json(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, year, all_), chart, CacheControl="no-cache")
+  _put_json(
+    deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, year, all_), chart, CacheControl="no-cache"
+  )
   is_default = chart_id == (default_year(now), False)
   if is_default:
     # The legacy path too, until the page and kamp-site use the per-year ones. One card serves both
@@ -549,7 +558,9 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
       waiting += 1  # a first sync still running; a re-sync of a ready member keeps them ranked
     else:
       stores[member] = store
-      images.update({k: v["url"] for k, v in _load_covers(deps, member, year).items() if v.get("url")})  # per user
+      images.update(
+        {k: v["url"] for k, v in _load_covers(deps, member, year).items() if v.get("url")}
+      )  # per user
   keys = sorted({k for s in stores.values() for k in core.year_plays(s)})
   items = _get_items(deps, keys)
   chart, _ = group_core.build_group_chart(

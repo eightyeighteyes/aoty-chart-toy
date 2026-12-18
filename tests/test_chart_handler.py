@@ -1071,9 +1071,16 @@ def test_listened_and_since_release_charts_count_the_right_years(h):
   listened, since = s3.json(path(2020)), s3.json(path(2020, True))
   # The positive control: 2019's 50 plays (before release) count in neither; 2026's 6 only since release.
   assert (listened["all"], listened["albums"][0]["plays"]) == (False, 4)
-  assert (since["all"], since["albums"][0]["plays"], since["years"]) == (True, 10, [2020, 2021, 2022, 2023, 2024, 2025, 2026])
+  assert (since["all"], since["albums"][0]["plays"], since["years"]) == (
+    True,
+    10,
+    [2020, 2021, 2022, 2023, 2024, 2025, 2026],
+  )
   assert since["waiting_years"] == [2021, 2022, 2023, 2024, 2025]  # never synced: the page waits on them
-  assert path(2020, True, "og.html") in s3.objects and "/user/alice/2020/all" in s3.objects[path(2020, True, "og.html")].decode()
+  assert (
+    path(2020, True, "og.html") in s3.objects
+    and "/user/alice/2020/all" in s3.objects[path(2020, True, "og.html")].decode()
+  )
   index = json.loads(s3.objects[("store", "users/alice/charts.json")])
   assert {(c["year"], c["all"]) for c in index["charts"]} == {(2020, False), (2020, True)}
   assert ddb.users["alice"]["pending_charts"] == 0 and ddb.users["alice"]["all_built_at_2020"] == NOW
@@ -1118,11 +1125,17 @@ def test_out_of_time_dependents_are_marked_stale_and_the_pending_pass_builds_the
 
   ddb.users["alice"]["sync_finished_at"] = NOW + 10
   h.handler({"username": "alice", "year": 2026}, Short(), Deps(s3, ddb, clock=NOW + 20))
-  index = {(c["year"], c["all"]): c for c in json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]}
+  index = {
+    (c["year"], c["all"]): c for c in json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]
+  }
   assert index[(2020, True)].get("stale") is True and ddb.users["alice"]["pending_charts"] == 1
   out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 40))
-  index = {(c["year"], c["all"]): c for c in json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]}
-  assert out["built"] >= 1 and not index[(2020, True)].get("stale") and ddb.users["alice"]["pending_charts"] == 0
+  index = {
+    (c["year"], c["all"]): c for c in json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]
+  }
+  assert (
+    out["built"] >= 1 and not index[(2020, True)].get("stale") and ddb.users["alice"]["pending_charts"] == 0
+  )
 
 
 def test_a_restyle_reaches_every_chart_and_the_legacy_path(h):
