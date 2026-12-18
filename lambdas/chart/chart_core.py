@@ -26,7 +26,9 @@ chart.json (CHART_VERSION 1):
    "theme"?: the owner's page theme, a common.themes id; absent for the default (AOTY-65),
    "background"?: the page's background, a common.backgrounds engine; absent for none (AOTY-96),
    "earliest_year"?: the earliest release year among the user's dated albums so far, the year
-     picker's floor; absent while none is dated (AOTY-116, see earliest_year)}
+     picker's floor; absent while none is dated (AOTY-116, see earliest_year),
+   "all": since release (plays from year to now, summed) or listened that year (AOTY-119),
+   "years"?: a since-release chart's listening years, "waiting_years"?: those not synced yet}
 albums holds each album once, only if the ranking shows it, by plays. "album" is the root title
 shown (base_title); "lastfm" is the Last.fm album name the store kept for the key, which the page
 links to (AOTY-43): the root title can be another album's page ("1989 (Taylor's Version)" vs
@@ -70,10 +72,35 @@ def top_keys(plays, n=HOT_N):
   return [k for k, _ in sorted(plays.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
 
 
-def pending_top(plays, items, n=HOT_N):
+def pending_top(plays, items, n=HOT_N, hot=None):
   """Undated albums among the top n. Only these can move a chart much; the cold tail behind them
-  fills the shared albums table quietly, so pages show "still checking" only while this is > 0."""
-  return sum(1 for k in top_keys(plays, n) if k not in items)
+  fills the shared albums table quietly, so pages show "still checking" only while this is > 0.
+
+  hot (a since-release chart, AOTY-119): the keys sync actually sent to mb-hot, the union of each
+  listening year's own top n. An album that's only in the summed top n went cold, so it isn't
+  waited on.
+  """
+  return sum(1 for k in top_keys(plays, n) if k not in items and (hot is None or k in hot))
+
+
+def merge_stores(stores, year):
+  """One pseudo-store for a since-release chart of `year` (AOTY-119): each listening year's plays as
+  one bucket, so year_plays sums them, and every album's metadata, the first non-empty value of
+  each field winning (an image from any year serves them all)."""
+  merged = {"version": 1, "year": year, "weeks": {}, "albums": {}}
+  for s in stores:
+    merged["weeks"][str(s["year"])] = {"plays": year_plays(s)}
+    for k, m in s.get("albums", {}).items():
+      known = merged["albums"].setdefault(k, {})
+      for field, value in m.items():
+        if value and not known.get(field):
+          known[field] = value
+  return merged
+
+
+def hot_keys(stores, n=HOT_N):
+  """The union of each store's own top n: what sync sent to mb-hot for these listening years."""
+  return set().union(*(top_keys(year_plays(s), n) for s in stores)) if stores else set()
 
 
 def year_hits(plays, items, year):
@@ -171,8 +198,12 @@ def with_background(chart, background):
 
 
 def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=None, theme=None,
-                background=None):  # fmt: skip
+                background=None, all_=False, years=None, waiting_years=None, hot=None):  # fmt: skip
   """(chart dict, pending keys) for one user. display_name falls back to the username.
+
+  all_ (AOTY-119): a since-release chart; store is merge_stores' pseudo-store of the listening years
+  `years`, and waiting_years the ones not synced yet (the page waits while there are any). hot: the
+  keys sent to mb-hot, for pending_top.
 
   images: {key: cover URL} from album.getInfo, used when the store has no image for a key.
   theme: the users row's theme (AOTY-65), published as "theme" unless it's the default.
@@ -207,10 +238,15 @@ def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=No
     "year": year,
     "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
     "pending": len(pending),
-    "pending_top": pending_top(plays, items),
+    "pending_top": pending_top(plays, items, hot=hot),
+    "all": bool(all_),
     "top": n,
     "featured": FEATURED_N,
     "albums": albums,
     "rankings": {mode: [[index[k], round(s, 3)] for k, s in rankings[mode]] for mode in MODES},
   }
+  if all_:
+    chart["years"] = sorted(years or [])
+    if waiting_years:
+      chart["waiting_years"] = sorted(waiting_years)
   return with_background(with_theme(chart, theme), background), pending
