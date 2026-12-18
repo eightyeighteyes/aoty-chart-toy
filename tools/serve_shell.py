@@ -62,6 +62,7 @@ import api_core  # noqa: E402
 import chart_core  # noqa: E402
 import preview_groups  # noqa: E402  (tools/, beside this script)
 from common import backgrounds, session, themes  # noqa: E402
+from common.config import current_year, default_year  # noqa: E402
 from common.albumkey import album_key, join_key  # noqa: E402
 from scripts import build_shell  # noqa: E402
 
@@ -142,10 +143,11 @@ REAL = [("Taylor Swift", "1989 (Taylor's Version)"), ("AC/DC", "Back in Black"),
         ("Pg.99", "Document #8")]  # fmt: skip
 
 
-def sample_chart(username, n=120, background="borealis"):
+def sample_chart(username, n=120, background="borealis", year=2026):
   """A synthetic chart: n albums, a few singles, a few without covers or with a broken one. It
-  starts with a background, as a new page does (AOTY-96)."""
-  store = {"version": 1, "year": 2026, "weeks": {"0": {"plays": {}}}, "albums": {}}
+  starts with a background, as a new page does (AOTY-96). Two older albums (1967, 1994) give it an
+  earliest_year, the year picker's floor (AOTY-116)."""
+  store = {"version": 1, "year": year, "weeks": {"0": {"plays": {}}}, "albums": {}}
   items = {}
   for i in range(n):
     artist, album = REAL[i] if i < len(REAL) else (f"Sample Artist {i % 23}", f"Sample Album {i:03d}")
@@ -154,10 +156,17 @@ def sample_chart(username, n=120, background="borealis"):
     # Every 7th album has a Last.fm-style URL that 404s, to exercise the fallback chain.
     image = "https://lastfm.freetls.fastly.net/i/u/300x300/doesnotexist.jpg" if i % 7 == 0 else ""
     store["albums"][k] = {"artist": artist, "album": album, "mbid": "", "image": image}
-    items[k] = {"year": 2026, "tracks": 4 + i % 11, "tracks_type": "Single" if i % 9 == 4 else "Album",
+    items[k] = {"year": year, "tracks": 4 + i % 11, "tracks_type": "Single" if i % 9 == 4 else "Album",
                 "rg_mbid": None}  # fmt: skip
+  for artist, album, old in (("The Velvet Underground", "The Velvet Underground & Nico", 1967), ("Portishead", "Dummy", 1994)):
+    k = join_key(album_key(artist, album))
+    store["weeks"]["0"]["plays"][k] = 2
+    store["albums"][k] = {"artist": artist, "album": album, "mbid": "", "image": ""}
+    items[k] = {"year": old, "tracks": 11, "tracks_type": "Album", "rg_mbid": None}
+  now = calendar.timegm((year, 11, 22, 12, 0, 0))
   chart, _ = chart_core.build_chart(store, items, username=username.lower(), display_name=username,
-                                    now=calendar.timegm((2026, 11, 22, 12, 0, 0)), background=background)  # fmt: skip
+                                    now=now, background=background)  # fmt: skip
+  chart_core.with_earliest(chart, chart_core.earliest_year(items, now))
   chart["pending"] = 3
   return chart
 
@@ -182,8 +191,11 @@ def fake_status(started, now, chart_file):
   q, r, b = FAKE_SYNC_S
   row = {"username": chart_file.parent.name, "sync_requested_at": s, "chart_built_at": s - 3600,
          "chart_plays": 1000, "chart_albums": 120, "chart_pending": 0, "chart_hits": 120}  # fmt: skip
-  if chart_file.is_file():  # the row's background is the one its chart carries (AOTY-96)
-    row["background"] = json.loads(chart_file.read_text(encoding="utf-8")).get("background", "none")
+  if chart_file.is_file():  # the row's background and floor are the ones its chart carries (AOTY-96, -116)
+    published = json.loads(chart_file.read_text(encoding="utf-8"))
+    row["background"] = published.get("background", "none")
+    if published.get("earliest_year"):
+      row["earliest_year"] = published["earliest_year"]
   if e < q:
     row["state"] = "queued"
     return api_core.status(row, now, COOLDOWN, queue_depth=0)
@@ -614,6 +626,20 @@ def handler_for(base, out, data, proxy=None):
   return Handler
 
 
+def fake_now(day):
+  """Epoch seconds for --now: a date (noon UTC) or a full ISO time."""
+  if "T" not in day:
+    day += "T12:00:00Z"
+  return calendar.timegm(time.strptime(day.replace("Z", ""), "%Y-%m-%dT%H:%M:%S"))
+
+
+def set_page_clock(index_html, day):
+  """Put <meta name="aoty-now"> in the served shell, which year.js reads as the page's clock."""
+  ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fake_now(day)))
+  html = index_html.read_text(encoding="utf-8")
+  index_html.write_text(html.replace("<meta charset=\"utf-8\">", f'<meta charset="utf-8">\n<meta name="aoty-now" content="{ts}">', 1), encoding="utf-8")
+
+
 def main():
   p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   p.add_argument("--base", default="/toys/aoty/")
@@ -629,6 +655,9 @@ def main():
   p.add_argument("--ga-id", default="",
                  help="send analytics to this GA4 property (AOTY-38). Off kamp.fm every hit has "
                       "debug_mode, so it shows in DebugView and stays out of the reports")  # fmt: skip
+  p.add_argument("--now", metavar="YYYY-MM-DD",
+                 help="preview another day (AOTY-116): the page's clock (an aoty-now meta in the served shell, "
+                      "never in a real build) and the sample charts' year follow it")  # fmt: skip
   p.add_argument("--short-host", default="",
                  help="share links on this short host (AOTY-84; only aoty.kamp.fm, with the prod base). "
                       "Off by default: its links lead to prod, where the preview's users don't exist")  # fmt: skip
@@ -636,10 +665,17 @@ def main():
   if args.sign_in_as and args.proxy != "sandbox":
     p.error("--sign-in-as works only with --proxy sandbox")
   build_shell.build(args.base, out=OUT, ga_id=args.ga_id, short_host=args.short_host)
+  year = 2026
+  if args.now:
+    now = fake_now(args.now)
+    year = default_year(now)
+    preview_groups.YEAR = year  # the fake groups' charts follow the clock too
+    set_page_clock(OUT / "index.html", args.now)
+    print(f"page clock: {args.now} (default year {year}, current {current_year(now)})")
   if args.sample:
     f = args.data / "users" / args.sample.lower() / "chart.json"
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(sample_chart(args.sample)), encoding="utf-8")
+    f.write_text(json.dumps(sample_chart(args.sample, year=year)), encoding="utf-8")
     print(f"sample chart: {f}")
   proxy = make_proxy(args.proxy)
   if args.sign_in_as:
