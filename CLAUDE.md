@@ -42,6 +42,7 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 | `tools/mb_analyze.py` | Per-arm markdown tables for one or more `run-*` folders: 503 rate, server p50/p95, sleep vs server, retry cost, albums/s, rate-limit headers, years diff vs the real cache. |
 | `data/mb_requests.csv` | Per-attempt MusicBrainz stats appended by `mb_report` after normal runs (git-ignored). |
 | `tools/lastfm_spike.py` | Last.fm data-cost spike (AOTY-11): year-to-date distribution, `getRecentTracks` backfill, storage sizes, weekly/range album charts vs counted scrobbles, `extended=1` coverage. Writes `data/lastfm_spike/run-<ts>/report.md`, using member labels (`m01`, light/medium/heavy), never usernames. About 6 min; `--limit-pages 3` for a dry run, `--backfill-only` for a repeat timing run. |
+| `tools/history_spike.py` | Albums-of-any-year cost spike (AOTY-115): every member's whole history as range charts, every album against the local index shards, the mb lane's work modelled in requests, a tag pre-warm sized per year. Two controls (chart total vs counted scrobbles on a split year; the index's AOTY-20 answer on M0's candidates). Writes `data/lastfm_spike/history-<ts>/report.md` with member labels. About 30 min; `--members 2 --limit-years 2` for a dry run. Results: "Albums of any year: cost". |
 | `.env` | `LASTFM_API_KEY`, `LASTFM_USERS`, `MB_CONTACT` — git-ignored. `.env.example` documents it. |
 | `infra/` | Terraform for M1 (AOTY-14): `global/` (GitHub OIDC provider, CI roles, admin-only), `envs/{staging,prod,sandbox}/` (thin roots), `modules/stack/` (one environment). `infra/README.md` has the layout, ownership rules and bootstrap. `envs/sandbox/` (AOTY-33) is where an unmerged branch is tested: not on kamp.fm, its own data and Last.fm key; see "Testing a branch in sandbox". |
 | `tests/` | pytest (AOTY-16): matching rules against recorded MusicBrainz searches in `tests/fixtures/mb/`, track counts and singles, ranking orders. `conftest.py` blanks the `.env` keys before `aoty` is imported. |
@@ -386,6 +387,62 @@ Output goes to `data/mb_index/`.
 - The now-playing track is returned even for a pinned window in the past, so drop rows with no `date`.
   A nonexistent user returns error 6. The private-account error (17?) wasn't tested, because no member
   hides their listening.
+
+## Albums of any year: cost (AOTY-115 spike, 2026-12-18, 19 members)
+
+`tools/history_spike.py`, run against all 19 `.env` members from registration (2004–2026) to now.
+Both of its controls passed:
+- Last.fm: a split 2008 year's chart total equalled its counted scrobbles, 2,120 = 2,120.
+- Index: the shards reproduced AOTY-20 on M0's candidates, 1,183 agreeing and 0 disagreeing.
+
+**Last.fm: a whole history is cheap as year ranges.**
+- One range chart per year, split on the cap, takes 3 to 371 calls per member; the median is 36. The
+  heaviest member, with 520k plays over 22 years, took 371 calls in 8 min.
+- Calls take about 1.3 s each, mostly server time. So 0.5 s pacing isn't the limit, and the minutes
+  are roughly calls × 1.3 s.
+- In sync's weekly store format the same histories would be 51–1,221 calls, up to about 25 min:
+  3–10× more. **Settled past years want range buckets** (AOTY-117).
+- Back-dated plays before the registration year were negligible: 47 plays, one member.
+
+**Albums: the table grows by about 135k.**
+- The 19 histories hold 135,449 distinct albums. Only 19% are in two or more histories.
+- Each heavy member still adds 5.6k–26k albums nobody else has. Sharing the table doesn't save much
+  across histories, unlike a single year.
+- Light members (by plays) add 0.7k–5k albums each.
+
+**Index.** Trusted answers cover 34% of history albums, untrusted 18%, and 48% have no hit. Of the
+untrusted, 16.5k are typed Single, 5.7k EP, and 1.6k matched only on an edition-stripped title.
+
+**Lane hours: the per-miss retries dominate.** The model counts MusicBrainz requests at 1.27 s each.
+Year searches take a batch of 20 plus one request per miss; track lookups are batched (low) up to
+1.8 s per album (high).
+
+| work, on a cold table | year h | track h (low–high) | lane days (high) |
+|---|---|---|---|
+| every history album (135k) | 24.5 | 2.5–35.3 | 2.5 |
+| top 150 per member and listening year (14k) | 1.2 | 0.4–5.5 | 0.3 |
+
+- One heavy member alone is 2–6 year hours plus up to 9 track hours.
+- The 64.9k index misses cost one request each: about 23 h of the year searches.
+
+**Track counts: from the dump.** One `release.tar.xz` pass on AWS takes about 3 h (23 GB at 7.6 MB/s,
+plus parsing 5.0M records). It costs no MusicBrainz requests, whatever the album count. Doing the same
+live is up to 35 lane hours for 70k dated albums. The recommendation is on AOTY-36: live track lookups
+only for mb-hot, and the dump for the rest.
+
+**Trusting old years more saves almost nothing.**
+- 18.7k untrusted hits are dated 2024 or earlier. Trusting them skips about 0.3 lane hours, because a
+  found album shares its batch.
+- Where M0's cache had them (a sample leaning recent), 39 agree and 0 disagree.
+- The cost is in misses, not in trust.
+
+**Tag pre-warm per past year: cheap, and covers the plays that matter.**
+- `tag.getTopAlbums` for one year takes 20 calls and about 1k albums.
+- It covered 24% of the members' 2015 albums but 53% of their 2015 plays.
+- For 2020 the figures are 13% of albums and 38% of plays.
+
+"Already known" here is M0's local year cache, a weak proxy. The spike didn't read a real `albums`
+table, because that needs admin credentials.
 
 ## Sync worker (AOTY-18, 2026-11-21)
 
