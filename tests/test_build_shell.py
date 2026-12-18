@@ -438,3 +438,14 @@ def test_both_seam_fixes_stay():
   # AOTY-65: the gradient's other end is a token (themes set it 1/255 from their --bg), poster by default.
   assert "background-image: linear-gradient(var(--bg), var(--bg-seam))" in css
   assert "--bg: #0d0c12;" in css and "--bg-seam: #0d0c13;" in css
+
+
+def test_the_page_loads_charts_through_the_generation_loader(tmp_path):
+  # AOTY-118: every chart fetch goes through web/src/pageload.js, so a stale year never paints, and
+  # it loads before app.js. The before-signup line is quiet (no new live region).
+  published = bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  assert html.index(published["pageload.js"]) < html.index(published["app.js"])
+  js = (bs.SRC / "app.js").read_text()
+  assert "aotyPageLoad" in js and "createLoader(" in js and "userLoader.load(" in js
+  assert '<p class="year-note" id="year-note" hidden></p>' in html

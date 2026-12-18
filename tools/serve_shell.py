@@ -181,6 +181,16 @@ def _stamp(uts):
   return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(uts))
 
 
+PRESIGNUP_YEAR = 2015  # presignup*'s registration year (AOTY-118)
+
+
+def with_registration(name, status):
+  """presignup*'s status carries its registration year, as the real API's does (AOTY-118)."""
+  if isinstance(status, dict) and name.lower().startswith("presignup"):
+    status["registered_year"] = PRESIGNUP_YEAR
+  return status
+
+
 def fake_status(started, now, chart_file):
   """The status API's answer for a returning user's pretend sync that began at `started` (AOTY-22).
 
@@ -518,7 +528,7 @@ def handler_for(base, out, data, proxy=None):
         kind = first_visit_kind(name)
         if kind:
           return fake_first_status(kind, syncs[name], now, name)
-        return fake_status(syncs[name], now, data / "users" / name / "chart.json")
+        return with_registration(name, fake_status(syncs[name], now, data / "users" / name / "chart.json"))
 
       if action == "sync" and method == "POST":
         fresh = name not in syncs or now - syncs[name] > COOLDOWN
@@ -552,10 +562,21 @@ def handler_for(base, out, data, proxy=None):
         return self.send(200, json.dumps(status_for(name)).encode(), "application/json")
       return self.send(405, b'{"error":"method not allowed"}', "application/json")
 
+    def presignup_chart(self, rest):
+      """presignup* (AOTY-118): a user who registered in PRESIGNUP_YEAR, with a chart at any
+      <year>[/all] path, so a listened year before it previews the rewrite to since release."""
+      parts = rest.split("/")  # data, users, <name>, <year>, [all,] chart.json
+      if len(parts) not in (5, 6) or parts[1] != "users" or not parts[2].lower().startswith("presignup"):
+        return False
+      chart = sample_chart(parts[2], year=int(parts[3]) if parts[3].isdigit() else 2026)
+      chart["all"] = len(parts) == 6
+      self.send(200, json.dumps(chart).encode(), "application/json", "no-cache")
+      return True
+
     def first_visit_chart(self, rest):
       """Serve chart.json for newbie* / nothing* from the fake: True if this path was one."""
-      parts = rest.split("/")  # data, users, <name>, chart.json
-      if len(parts) != 4 or parts[3] != "chart.json" or not first_visit_kind(parts[2].lower()):
+      parts = rest.split("/")  # data, users, <name>[, <year>[, all]], chart.json (AOTY-118)
+      if not 4 <= len(parts) <= 6 or parts[-1] != "chart.json" or not first_visit_kind(parts[2].lower()):
         return False
       name = parts[2].lower()
       chart = fake_first_chart(first_visit_kind(name), syncs[name], time.time(), name) if name in syncs else None
@@ -597,6 +618,8 @@ def handler_for(base, out, data, proxy=None):
         return self.send(200, svg, "image/svg+xml", "no-store")
       if rest.startswith("data/"):
         if self.first_visit_chart(rest):
+          return None
+        if self.presignup_chart(rest):
           return None
         gparts = rest.split("/")  # data, groups, <slug>, chart.json
         if len(gparts) == 4 and gparts[1] == "groups" and gparts[3] == "chart.json" and gparts[2] in groups.groups:
@@ -676,6 +699,13 @@ def main():
     f = args.data / "users" / args.sample.lower() / "chart.json"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(sample_chart(args.sample, year=year)), encoding="utf-8")
+    # The per-year paths the page reads since AOTY-118: the default year, a past year and its since-release window.
+    for y, all_ in ((year, False), (2020, False), (2020, True)):
+      g = args.data / "users" / args.sample.lower() / str(y) / ("all" if all_ else "") / "chart.json"
+      g.parent.mkdir(parents=True, exist_ok=True)
+      chart = sample_chart(args.sample, year=y)
+      chart["all"] = all_
+      g.write_text(json.dumps(chart), encoding="utf-8")
     print(f"sample chart: {f}")
   proxy = make_proxy(args.proxy)
   if args.sign_in_as:

@@ -91,12 +91,15 @@
   // app.js sends every other path there.
   function template(pathname, base) {
     const rest = String(pathname || "").startsWith(base) ? pathname.slice(base.length) : null;
-    if (rest !== null && /^user\/[^/]+\/?$/.test(rest)) return {type: "user", path: `${base}user/:name`};
-    const g = rest === null ? null : rest.match(/^group\/([^/]+)\/?$/);
+    // A year (four digits only) and "/all" are fine to send (AOTY-118); any other segment is never
+    // copied, so a second name in the path can't leak.
+    const u = rest === null ? null : rest.match(/^user\/[^/]+(?:\/(\d{4})(\/all)?)?\/?$/);
+    if (u) return {type: "user", path: `${base}user/:name${u[1] ? `/${u[1]}${u[2] ? "/all" : ""}` : ""}`};
+    const g = rest === null ? null : rest.match(/^group\/([^/]+)(?:\/(\d{4}))?\/?$/);
     if (g) {
-      const slug = g[1].toLowerCase();
-      if (SLUG_RE.test(slug)) return {type: "group", path: `${base}group/${slug}`, group_id: slug};
-      return {type: "group", path: `${base}group/:id`};
+      const slug = g[1].toLowerCase(), year = g[2] ? `/${g[2]}` : "";
+      if (SLUG_RE.test(slug)) return {type: "group", path: `${base}group/${slug}${year}`, group_id: slug};
+      return {type: "group", path: `${base}group/:id${year}`};
     }
     return {type: "intro", path: base};
   }

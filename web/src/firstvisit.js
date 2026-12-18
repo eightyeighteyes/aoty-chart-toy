@@ -201,12 +201,14 @@
 
   // [title, text] for a firstVisitEnd kind. year is the chart's year. "stalled" keeps the page
   // watching (app.js, AOTY-79), so its text says the page catches up rather than "come back".
-  function endMessage(kind, year, s) {
+  // past (AOTY-118): a past year or a since-release page, where "play a few of this year's records"
+  // can't apply, so it's left out.
+  function endMessage(kind, year, s, past = false) {
     if (kind === "none") {
       const plays = (s && s.scrobbles) || 0;
+      const read = `we read ${plural(plays, "play", "plays")} and checked every album: none came out in ${year}.`;
       return ["no " + year + " albums here yet",
-              `we read ${plural(plays, "play", "plays")} and checked every album: none came out in ${year}. `
-              + "play a few of this year's records and your chart fills in on your next visit."];
+              past ? read : read + " play a few of this year's records and your chart fills in on your next visit."];
     }
     return ["still checking release years",
             "this one's taking longer than usual. it's still going, and this page will catch up on its own."];

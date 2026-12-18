@@ -232,3 +232,10 @@ test("each row drifts at its own pace, neighbours opposite ways", () => {
   assert.ok(rows.every(r => r.seconds >= 40 && r.seconds <= 90));  // slow
   assert.deepEqual(drift(4), {seconds: rows[0].seconds, reverse: false});
 });
+
+test("a past year's none end names that year and doesn't ask for this year's records (AOTY-118)", () => {
+  const [title, text] = endMessage("none", 2015, {scrobbles: 40}, true);
+  assert.equal(title, "no 2015 albums here yet");
+  assert.ok(text.includes("none came out in 2015") && !text.includes("this year's records"));
+  assert.ok(endMessage("none", 2026, {scrobbles: 40})[1].includes("this year's records"));
+});

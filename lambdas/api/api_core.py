@@ -421,6 +421,10 @@ def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2, char
   background = backgrounds.engine(row.get("background"))
   if background:
     out["background"] = background
+  # The account's registration year (AOTY-118): the page opens a year before it on since release.
+  registered = row.get("registered_year")
+  if isinstance(registered, int) and not isinstance(registered, bool):
+    out["registered_year"] = registered
   # The year picker's floor (AOTY-116); absent until an album is dated (the page uses FIRST_YEAR).
   earliest = row.get("earliest_year")
   if isinstance(earliest, int) and not isinstance(earliest, bool) and valid_year(earliest, now):
@@ -480,6 +484,8 @@ def window_status(statuses, built_at=None, now=None):
   done = sum(1 for _, st in items if st["stage"] in ("idle", "dating") and st.get("last_synced_at"))
   slowest = dict(items[0][1])
   slowest["years"] = {"done": done, "total": len(items)}
+  # The window's own chart, not one year's listened chart: the page refetches /all when it's newer (AOTY-118).
+  slowest["chart_built_at"] = built_at
   if now is not None and done == len(items):
     finished = max((st.get("finished_at") or 0) for _, st in items)
     if finished and (not built_at or built_at < finished) and now - finished < BUILDING_MAX:

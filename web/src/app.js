@@ -16,6 +16,19 @@
   // AOTY-116), not a build-time constant, because nothing deploys on Jan 1. Fixed for the page's life.
   const years = globalThis.aotyYear;  // web/src/year.js, loaded first
   const YEAR = years.defaultYear(years.now(document));
+  const pageLoad = globalThis.aotyPageLoad;  // web/src/pageload.js, loaded first (AOTY-118)
+
+  // The page's year and window from its path (AOTY-118): user/<name>/<year>[/all]. Routing has
+  // already rewritten a bare or junk path to its canonical form, so this is always a real year.
+  function routeWindow() {
+    const rest = location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length) : "";
+    const r = years.parseRoute(rest, years.now(document));
+    return {year: r.year || YEAR, all: !!r.all};
+  }
+  const windowPath = w => `/${w.year}${w.all ? "/all" : ""}`;
+  // Not the default year's listened chart: a past year, or a since-release window. Such a page has no
+  // first-visit cover wall: range charts carry no covers, and the wall is a new user's recent plays.
+  const isPastPage = () => { const w = routeWindow(); return w.all || w.year !== YEAR; };
   const intro = globalThis.aotyIntro;  // web/src/intro.js, loaded first
   const lf = globalThis.aotyLastfm;  // web/src/lastfm.js, loaded first (AOTY-43)
   const share = globalThis.aotyShare;  // web/src/share.js, loaded first (AOTY-84)
@@ -278,7 +291,7 @@
   function userLinks(name, user, cls) {
     const page = document.createElement("a");
     page.className = "user-link";
-    page.href = `${BASE}user/${encodeURIComponent(name)}`;
+    page.href = `${BASE}user/${encodeURIComponent(name)}${windowPath(routeWindow())}`;
     page.textContent = name;
     const wrap = document.createElement("span");
     wrap.className = cls;
@@ -438,14 +451,20 @@
   function routeName() {
     const path = location.pathname;
     if (!path.startsWith(BASE)) return null;
-    const m = path.slice(BASE.length).match(/^user\/([^/]+)\/?$/);
+    const m = path.slice(BASE.length).match(/^user\/([^/]+)(?:\/[^/]*){0,2}\/?$/);  // + /<year>[/all]
     if (!m) return null;
     try { return decodeURIComponent(m[1]); } catch (_) { return ""; }
   }
 
-  // The user's chart.json: the chart, null when there's none yet (404), or throws.
+  // The user's chart.json for the route's year and window (AOTY-119's paths): the chart, null when
+  // there's none yet (404), or throws. The default year's listened chart falls back to the legacy
+  // data/users/<u>/chart.json, which charts built before AOTY-119 have until rebuild_charts runs.
   async function loadChart(lower) {
-    const res = await fetch(`${BASE}data/users/${lower}/chart.json`, {cache: "no-cache"});
+    const w = routeWindow();
+    let res = await fetch(`${BASE}data/users/${lower}${windowPath(w)}/chart.json`, {cache: "no-cache"});
+    if (res.status === 404 && !w.all && w.year === YEAR) {
+      res = await fetch(`${BASE}data/users/${lower}/chart.json`, {cache: "no-cache"});
+    }
     if (res.status === 404) return null;
     const chart = res.ok ? await res.json() : null;
     if (!chart || chart.version !== CHART_VERSION || chart.username !== lower) throw new Error("bad chart");
@@ -482,7 +501,7 @@
         ? chart.display_name : lower;
     chart.display_name = display;
     if (display !== raw) {
-      try { history.replaceState(null, "", `${BASE}user/${encodeURIComponent(display)}${location.search}`); } catch (_) {}
+      try { history.replaceState(null, "", `${BASE}user/${encodeURIComponent(display)}${windowPath(routeWindow())}${location.search}`); } catch (_) {}
       track("setPage");
     }
     const repaint = current !== null;
@@ -521,6 +540,9 @@
     line.hidden = false;
   }
 
+  // Every user chart fetch goes through one loader (AOTY-118): an answer from an older load never paints.
+  const userLoader = pageLoad.createLoader({fetchChart: () => loadChart(routeName().toLowerCase()), onChart: () => {}});
+
   async function showUser(raw) {
     const lower = raw.toLowerCase();
     heading(raw, "");
@@ -533,7 +555,9 @@
     startRememberedBackground({kind: "user", id: lower});  // its engine starts loading now (AOTY-96)
     let chart;
     try {
-      chart = await loadChart(lower);
+      const got = await userLoader.load(routeWindow());
+      if (got.stale) return;  // a later load owns the page now
+      chart = got.chart;
     } catch (_) {
       state("couldn't load this chart", "check your connection, or try again in a minute.", false);
       return;
@@ -546,7 +570,8 @@
       paint(chart, raw, lower);
     }
     watchSync(lower, async () => {
-      const fresh = await loadChart(lower);
+      const got = await userLoader.load(routeWindow());
+      const fresh = got.stale ? null : got.chart;
       if (!fresh || fresh.generated_at === loadedAt) return;
       loadedAt = fresh.generated_at;
       // A chart that ranks nothing yet leaves the first-visit view up. The first one that ranks
@@ -565,7 +590,11 @@
   function showFirstVisit(name) {
     clearTheme();
     $("controls").hidden = true;
-    $("sub").textContent = `making ${name}'s first chart. it takes a few minutes: we read the year's `
+    const w = routeWindow();
+    $("sub").textContent = isPastPage()
+      ? `making ${name}'s ${w.year} chart${w.all ? ", every play since" : ""}. it takes a few minutes: we read `
+        + `${w.all ? "those years'" : "that year's"} scrobbles, then check every album's release year with musicbrainz.`
+      : `making ${name}'s first chart. it takes a few minutes: we read the year's `
         + "scrobbles, then check every album's release year with musicbrainz.";
     const box = document.createElement("section");
     box.className = "firstvisit";
@@ -681,7 +710,7 @@
     const text = fv.soFar(s);
     firstView.sofar.textContent = text;
     firstView.note.hidden = !text;
-    if (!firstView.walled && Array.isArray(s.wall) && s.wall.length) {
+    if (!isPastPage() && !firstView.walled && Array.isArray(s.wall) && s.wall.length) {
       firstView.walled = true;
       fillWall(firstView.wall, s.wall);
     }
@@ -1031,7 +1060,7 @@
       const end = fv.firstVisitEnd(s, timedOut());
       if (end) {
         track("event", "first_visit_end", {result: end});
-        const [title, text] = fv.endMessage(end, YEAR, s);
+        const [title, text] = fv.endMessage(end, routeWindow().year, s, isPastPage());
         state(title, text, false);
         if (end === "stalled") {
           // Not an end after all: the chart keeps pressing, so keep watching, quietly (AOTY-79).
@@ -1061,7 +1090,7 @@
     function stalledWatch(s) {
       if (fv.firstVisitEnd(s, false) === "none") {
         track("event", "first_visit_end", {result: "none"});
-        state(...fv.endMessage("none", YEAR, s), false);
+        state(...fv.endMessage("none", routeWindow().year, s, isPastPage()), false);
         stop("");
         return true;
       }
@@ -1083,6 +1112,16 @@
     }
 
     async function handle(s) {
+      const w = routeWindow();
+      if (typeof s.registered_year === "number" && w.year < s.registered_year) {
+        // Before the user's first scrobble (AOTY-118): listened that year can only be empty, so the
+        // page opens on since release, and says why in one quiet line (a reload keeps it: it follows
+        // from the route).
+        if (!w.all) { stop(""); location.replace(`${BASE}user/${lower}/${w.year}/all${location.search}`); return; }
+        const note = $("year-note");
+        note.textContent = `you weren't scrobbling yet in ${w.year}, so this counts every play since`;
+        note.hidden = false;
+      }
       themeFromStatus(s);
       backgroundFromStatus(s);  // AOTY-96
       if (watchFrom === null && s.stage !== "queued") watchFrom = Date.now();
@@ -1112,7 +1151,8 @@
       if (document.hidden) return;  // visibilitychange resumes it
       let res;
       try {
-        res = await fetch(`${BASE}api/users/${lower}/status`, {cache: "no-store"});
+        const w = routeWindow();
+        res = await fetch(`${BASE}api/users/${lower}/status?year=${w.year}${w.all ? "&all=1" : ""}`, {cache: "no-store"});
       } catch (_) { return quiet(); }
       if (res.status === 404) return stop("");
       if (res.status === 429 || res.status === 503) {
@@ -1137,7 +1177,8 @@
       let res, body = null;
       try {
         res = await fetch(`${BASE}api/users/${lower}/sync`, {
-          method: "POST", headers: {"content-type": "application/json"}, body: "{}", cache: "no-store",
+          method: "POST", headers: {"content-type": "application/json"}, cache: "no-store",
+          body: JSON.stringify({year: routeWindow().year, all: routeWindow().all}),
         });
       } catch (_) { return quiet(); }
       try { body = await res.json(); } catch (_) { body = null; }
@@ -1165,7 +1206,7 @@
   function routeGroup() {
     const path = location.pathname;
     if (!path.startsWith(BASE)) return null;
-    const m = path.slice(BASE.length).match(/^group\/([^/]+)\/?$/);
+    const m = path.slice(BASE.length).match(/^group\/([^/]+)(?:\/[^/]*){0,2}\/?$/);  // + /<year> (AOTY-118)
     return m ? m[1].toLowerCase() : null;
   }
 
@@ -2770,6 +2811,13 @@
     track("checkSignIn", me, signinFailed);
     startGroupOnReturn();
   });
+  // A bare or junk year, or a current year's /all, is rewritten to the canonical path before routing
+  // and the page view (AOTY-118), so the view's template carries the real year.
+  const parsedRoute = years.parseRoute(location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length) : "",
+                                       years.now(document));
+  if (parsedRoute.kind !== "other" && parsedRoute.rewrite) {
+    try { history.replaceState(null, "", `${BASE}${years.routePath(parsedRoute)}${location.search}`); } catch (_) {}
+  }
   const routedGroup = routeGroup();
   const name = routedGroup === null ? routeName() : null;
   if (routedGroup !== null) {
