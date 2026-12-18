@@ -1435,6 +1435,21 @@ Notes:
 - Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=wintermute`. Signed in as bob,
   `group/snow-day` starts with wintermute.
 
+## Sharing a year (AOTY-121, 2026-12-18)
+
+- **Every share link carries the page's year and window**, the default year's too, so a link keeps meaning
+  what it meant when shared: `aoty.kamp.fm/<Name>/<year>[/all]`, `aoty.kamp.fm/g/<slug>/<year>` on prod, the
+  page's own long path elsewhere (`share.shareUrl`, fed `routeWindow()` by `linkFor`; a member's link is their
+  page for the same year and window). The card Lambda passes the chart's year and `all` the same way.
+- **Since release says so** (Brand Guardian): titles and captions end ", since release" ("alice's albums of the
+  year 2020, since release", "alice's top 3 albums of 2020, since release"), in `captionRest`, so
+  `captionFitted` still cuts only a group's name. Files: `aoty-2020-all-alice-top3.png`.
+- **kamp-site PR #31** (user-approved, not merged by the factory) routes the short links and the preview bots'
+  `user/<name>/<year>[/all]` rewrite to each chart's og.html. **Release order: the toy, then
+  `rebuild_charts --env prod`, then kamp-site's merge**, before people share year links: until then prod's
+  `aoty.kamp.fm/<Name>/<year>` lands on the intro. People already get the shell on year pages (the `<base>*`
+  behaviour; kamp-site now has a test for it). The bare `user/<name>` keeps the default year's og.html.
+
 ## The year picker (AOTY-120, 2026-12-18)
 
 - **The heading's year is a button** on user pages (`#year-pick`, aria-label "pick a year, showing 2020"); a

@@ -619,3 +619,13 @@ test("the landscape's member count sits right of the brand, inside the column", 
     assert.ok(count.x - measure(count.text, count.font) >= brand.x + measure(brand.text, brand.font) + 32 - 0.01, played);
   }
 });
+
+test("a since-release card says so, and its file is named for it (AOTY-121)", () => {
+  assert.equal(caption("alice", 2020, "user", 1, true), "alice's album of the year 2020, since release");
+  assert.equal(caption("alice", 2020, "user", 3, true), "alice's top 3 albums of 2020, since release");
+  assert.equal(caption("Full House", 2020, "group", 10, true), "Full House · top 10 albums of 2020, since release");
+  assert.equal(caption("alice", 2020), "alice's album of the year 2020");  // listened: unchanged
+  assert.equal(fileName("alice", 2020, "top3_square", true), "aoty-2020-all-alice-top3.png");
+  assert.equal(fileName("alice", 2020, "top1_square", true), "aoty-2020-all-alice.png");
+  assert.equal(fileName("alice", 2020, "top1_square"), "aoty-2020-alice.png");
+});

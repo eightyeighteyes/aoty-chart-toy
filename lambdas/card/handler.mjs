@@ -64,8 +64,9 @@ export function cardInput(chart, {origin, base, short}) {
   const top = chart.kind === "group" ? grp.top(chart, "listener") : share.userTop(chart);
   const subject = share.previewSubject(chart, top);
   if (!subject) return null;
-  const url = share.shareUrl({origin, base, short, ...subject.link});
-  const texts = share.cardTexts(subject, chart.year, url, 1);
+  // The chart's own year and window (AOTY-121), as the page's share link and image say.
+  const url = share.shareUrl({origin, base, short, ...subject.link, year: chart.year, all: !!chart.all});
+  const texts = share.cardTexts(subject, chart.year, url, 1, !!chart.all);
   const a = subject.album;
   return {texts, urls: a.art ? [a.art, ...(a.fallbacks || [])] : []};
 }

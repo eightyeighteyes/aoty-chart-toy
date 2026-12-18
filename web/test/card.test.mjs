@@ -24,12 +24,17 @@ const groupChart = {
 
 test("the card's input is the page's: Everyone's #1, the name and the share link", () => {
   const u = card.cardInput(userChart(), {origin: "https://kamp.fm", base: "/toys/aoty/", short: "aoty.kamp.fm"});
+  // The link and caption carry the chart's year and window (AOTY-121).
   assert.deepEqual(u.texts, {albums: [{title: "Blue Lines", artist: "Massive Attack"}], name: "AliCe", year: 2026,
-                             url: "https://aoty.kamp.fm/AliCe", kind: "user", played: null});
+                             all: false, url: "https://aoty.kamp.fm/AliCe/2026", kind: "user", played: null});
+  const since = card.cardInput(userChart({year: 2020, all: true}),
+                               {origin: "https://kamp.fm", base: "/toys/aoty/", short: "aoty.kamp.fm"});
+  assert.equal(since.texts.url, "https://aoty.kamp.fm/AliCe/2020/all");
+  assert.equal(since.texts.all, true);
   assert.deepEqual(u.urls, ["https://lastfm.freetls.fastly.net/i/u/300x300/a.png",
                             "https://lastfm.freetls.fastly.net/i/u/ar0/a.png"]);
   const g = card.cardInput(groupChart, {origin: "https://kamp.fm", base: "/toys/aoty-staging/", short: ""});
-  assert.equal(g.texts.url, "https://kamp.fm/toys/aoty-staging/group/full-house");
+  assert.equal(g.texts.url, `https://kamp.fm/toys/aoty-staging/group/full-house/${groupChart.year}`);
   assert.equal(g.texts.played, "3 of 3 members");
   assert.deepEqual(g.urls, []);
   assert.equal(card.cardInput(userChart({rankings: {album: []}}), {origin: "", base: "/"}), null);
