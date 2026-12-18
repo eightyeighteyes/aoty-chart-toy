@@ -80,8 +80,38 @@
     return `${route.kind}/${encodeURIComponent(id)}/${route.year}${route.all ? "/all" : ""}`;
   }
 
+  // ---- the year picker (AOTY-120) ----
+
+  // The picker's decades and years: {decades: [newest first], years: {decade: [newest first]}, open: the
+  // decade the current pick is in}. The range is pickerRange's, extended down to the current pick when
+  // a shared link opened an older year than the floor.
+  function pickerYears(range, current) {
+    const [floor, latest] = range;
+    const low = Math.min(floor, current);
+    const decades = [], years = {};
+    for (let y = latest; y >= low; y--) {
+      const d = y - (y % 10);
+      if (!years[d]) { years[d] = []; decades.push(d); }
+      years[d].push(y);
+    }
+    return {decades, years, open: current - (current % 10)};
+  }
+
+  // The window switch shows only for a past year: the current year's two windows are the same chart.
+  function showsWindow(year, nowMs) {
+    return year < currentYear(nowMs);
+  }
+
+  // The path a pick goes to: a past year keeps the page's window; the current year has none; a year
+  // before the account's first scrobble opens on since release (listened that year can only be empty).
+  function pickPath(name, year, all, nowMs, registered) {
+    const before = typeof registered === "number" && year < registered;
+    const window = showsWindow(year, nowMs) && (all || before);
+    return routePath({kind: "user", name, year, all: window});
+  }
+
   const api = {FIRST_YEAR, DEFAULT_YEAR_GRACE, currentYear, defaultYear, validYear, pickerRange, introYear, now,
-               parseRoute, routePath};
+               parseRoute, routePath, pickerYears, showsWindow, pickPath};
   root.aotyYear = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

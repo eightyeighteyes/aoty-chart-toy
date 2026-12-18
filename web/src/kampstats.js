@@ -49,9 +49,12 @@
     group_loaded: {group_size: "count"},
     // "content" and "shape" are the share image's #1 | top 3 | top 10 (AOTY-73, AOTY-74) and
     // square | story (AOTY-72).
-    control_change: {control: ["view", "rank", "filter", "content", "shape"],
+    // "window" is the year's "in 2020 | since 2020" switch (AOTY-120): its value is all's "1"/"0".
+    control_change: {control: ["view", "rank", "filter", "content", "shape", "window"],
                      value: ["poster", "list", "listener", "album", "weighted", "member", "everyone",
-                             "top1", "top3", "top10", "square", "story"]},
+                             "top1", "top3", "top10", "square", "story", "1", "0"]},
+    // A year picked in the heading's picker (AOTY-120): the year and its window, never whose page.
+    year_pick: {year: "year", all: ["1", "0"]},
     share_copy: {},
     // The system share sheet shared a page's link (AOTY-84): which page is never sent.
     share_native: {},
@@ -139,6 +142,8 @@
       const allowed = spec[k];
       if (allowed === "count") {
         if (Number.isInteger(v) && v >= 0 && v <= 1000) out[k] = v;
+      } else if (allowed === "year") {  // AOTY-120: a year the app can chart, 1877 to well past now
+        if (Number.isInteger(v) && v >= 1877 && v <= 2200) out[k] = v;
       } else if (Array.isArray(allowed) && allowed.includes(v)) {
         out[k] = v;
       }

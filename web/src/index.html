@@ -112,7 +112,15 @@
     <div class="eyebrow" id="eyebrow"><a class="home-link" id="home-link" href="{{BASE}}">{{NAME}}</a></div>
     <h1 id="title">{{NAME}}</h1>
     <div class="sub" id="sub"></div>
+    <!-- The year's window (AOTY-120): a past year's switch, or, when the window is forced (a year
+         before the account's first scrobble), the note in its place. Neither for the current year. -->
+    <div class="year-row">
+      <div class="switch small" id="window-switch" role="group" aria-label="count plays" hidden>
+        <button type="button" data-all="0" aria-pressed="false"></button>
+        <button type="button" data-all="1" aria-pressed="false"></button>
+      </div>
     <p class="year-note" id="year-note" hidden></p>
+    </div>
     <div class="banner" id="banner"><span id="banner-msg" role="status" aria-live="polite"></span><span id="banner-detail" aria-hidden="true"></span></div>
     <noscript><div class="sub">this page needs javascript to show the rankings.</div></noscript>
     <div class="controls" id="controls" hidden>
@@ -282,6 +290,19 @@
      only with that many on screen) and its shape (square, or 9:16 for stories, AOTY-72), then save
      it or, where files go to the share sheet, share it. The dialog has no padding of its own: a
      click whose target is the dialog itself is on the backdrop. -->
+<!-- The year picker (AOTY-120): decades, then that decade's years as links to the page's year. -->
+<dialog class="sheet" id="years" aria-labelledby="years-title">
+  <div class="sheet-body">
+    <h2 class="sheet-title" id="years-title">pick a year</h2>
+    <p class="years-hint">albums released that year, ranked by your plays.</p>
+    <div class="decades" id="decades" role="group" aria-label="decades"></div>
+    <nav class="year-grid" id="year-grid" aria-label="years"></nav>
+    <div class="sheet-actions">
+      <button type="button" class="quiet" id="years-close">close</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog class="sheet preview" id="preview" aria-labelledby="preview-title" data-shape="square">
   <div class="sheet-body">
     <h2 class="sheet-title" id="preview-title">share image</h2>

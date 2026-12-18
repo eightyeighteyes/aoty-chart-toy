@@ -90,3 +90,35 @@ test("routePath builds the canonical path", () => {
   assert.equal(year.routePath({kind: "user", name: "AliCe", year: 2020, all: true}), "user/AliCe/2020/all");
   assert.equal(year.routePath({kind: "group", slug: "full-house", year: 2026, all: false}), "group/full-house/2026");
 });
+
+// ---- the year picker (AOTY-120) ----
+
+test("the picker lists decades newest first, and opens on the current pick's", () => {
+  const p = year.pickerYears([1967, 2026], 2020);
+  assert.deepEqual(p.decades, [2020, 2010, 2000, 1990, 1980, 1970, 1960]);
+  assert.deepEqual(p.years[2020], [2026, 2025, 2024, 2023, 2022, 2021, 2020]);
+  assert.deepEqual(p.years[1960], [1969, 1968, 1967]);
+  assert.equal(p.open, 2020);
+  assert.equal(year.pickerYears([1877, 2026], 2026).decades.length, 16);  // 1870s..2020s, ~150 years
+  assert.deepEqual(year.pickerYears([2023, 2026], 2026).decades, [2020]);  // one decade: no decade row needed
+});
+
+test("a shared link older than the floor still shows its year", () => {
+  const p = year.pickerYears([1990, 2026], 1975);
+  assert.ok(p.years[1970].includes(1975) && p.open === 1970);
+});
+
+test("the window switch shows for past years only (the positive control: the current year hides it)", () => {
+  const dec = at(2026, 12, 18), jan = at(2027, 1, 15);
+  assert.equal(year.showsWindow(2026, dec), false);
+  assert.equal(year.showsWindow(2020, dec), true);
+  assert.equal(year.showsWindow(2026, jan), true);  // January: last year is past, so the default page shows it
+});
+
+test("a pick keeps a past window, drops the current year's, and opens before signup on since release", () => {
+  const dec = at(2026, 12, 18);
+  assert.equal(year.pickPath("AliCe", 2020, true, dec), "user/AliCe/2020/all");
+  assert.equal(year.pickPath("AliCe", 2020, false, dec), "user/AliCe/2020");
+  assert.equal(year.pickPath("AliCe", 2026, true, dec), "user/AliCe/2026");
+  assert.equal(year.pickPath("AliCe", 2008, false, dec, 2011), "user/AliCe/2008/all");
+});

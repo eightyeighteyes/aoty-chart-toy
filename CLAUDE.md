@@ -1435,6 +1435,27 @@ Notes:
 - Preview: `tools/serve_shell.py --port 8001`, then `user/newbieN?bg=wintermute`. Signed in as bob,
   `group/snow-day` starts with wintermute.
 
+## The year picker (AOTY-120, 2026-12-18)
+
+- **The heading's year is a button** on user pages (`#year-pick`, aria-label "pick a year, showing 2020"); a
+  group's stays text until AOTY-122. It keeps the `.year` gradient: the text is transparent, so the underline
+  and caret take `--accent-2`, and the caret only changes opacity (no layout shift, no transform).
+- **The picker** is `#years`, a plain `.sheet` dialog ("pick a year", the hint "albums released that year,
+  ranked by your plays.", "close"): decade buttons (hidden when the range is one decade), then that decade's
+  years as links. It opens on the current pick's decade; the current year has `aria-current`. The range is
+  `year.pickerRange` from the page's floor (the lowest `earliest_year` any of its charts or statuses carried),
+  extended down to a year opened by a link (`year.pickerYears`). A year before the account's
+  `registered_year` links straight to `/all` (`year.pickPath`).
+- **The window switch** `#window-switch` ("in 2020 | since 2020", aria-label "count plays", Brand Guardian's
+  copy) shows only for a past year (`year.showsWindow`), driven by the URL, never localStorage. The before-signup
+  `#year-note` takes its row when the window is forced. **In January** the default page is last year, a past
+  year, so it shows the switch (the decided rule): the hero moves down one row then, not today.
+- **A pick (or the switch) is a page load** (`location.assign`), not pushState: the watcher, first-visit state
+  and loader start clean, and Back and Forward walk the years natively. The picked page focuses the year button
+  (a sessionStorage mark). Middle-click and modifier clicks open a new tab as links do.
+- Analytics: `year_pick` {year (an int, its own "year" param type), all "1"/"0"}; `control_change` with
+  `control: window`, value "1"/"0". No name.
+
 ## The page for any year (AOTY-118, 2026-12-18)
 
 - **Routes** (`year.parseRoute` / `routePath`, node-tested): `user/<name>/<year>` (listened) and
