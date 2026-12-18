@@ -552,10 +552,25 @@ not daily totals from paging scrobbles (the story text was revised to match).
 - **Items are keyed by the message's `artist_key`/`title_key`**, never recomputed: sync's
   `album_key` has a fallback for all-punctuation names that `norm` alone would miss.
 - Item fields: `year` (int or null), `rg_mbid`, `primary_type` (the year's release group),
-  `lastfm_mbid` (stored, not used for lookup), `looked_up_at`, and for target-year albums only
+  `lastfm_mbid` (stored, not used for lookup), `looked_up_at`, and, for albums a chart can rank,
   `tracks`, `tracks_type` (the matched release's group type, which `is_single` reads) and
-  `tracks_source` (`musicbrainz`, `lastfm` or null). **Other years have no tracks**, and sync
-  won't requeue them, so M4 needs a backfill (AOTY-36).
+  `tracks_source` (`musicbrainz`, `lastfm` or null).
+- **Track counts for any year (AOTY-36, 2026-12-18).** Following AOTY-115: live lookups for what
+  waiting users need, a release dump for the long tail (its own ticket).
+  - Counted: the default and current years (any queue), and a **hot** album dated the year its
+    message names (sync puts the store's year on every mb-hot message). A 1994 album in a 2026 top
+    150 isn't counted: it can't rank on the 2026 chart. mb-cold past-year albums wait for the dump.
+  - **"Needs tracks"** (`mbmatch.needs_tracks`) = a year and **no `tracks` attribute**. A lookup that
+    found nothing stores `tracks: null`, which counts as done, so nothing loops.
+  - **Track-only path:** a hot message whose item is dated that year and needs tracks keeps the
+    stored year, `rg_mbid`, type, `year_source` and `looked_up_at`, and only adds the count (no
+    index, no year search; release searches are by name). A failure writes nothing.
+  - **A stored count is never dropped:** a re-check (the index build's, on mb-cold) always wants
+    tracks for an item that has them, reusing the count when `rg_mbid` is unchanged.
+  - **Every sync, settled or not, checks its year's top 150** (`sync_core.tracks_candidates`, one
+    BatchGetItem projecting `#y, tracks`) and re-sends those dated that year that need tracks as
+    `{"tracks_only": true, "year"}`, at most once per `REQUEUE_AFTER` (`tracks_queued_at`). It
+    ignores `resolved` marks, so stores synced before AOTY-36 need no migration.
 - **An album is written whole or not at all.** If the year is found but the track lookup fails,
   nothing is written and the year is looked up again next time (`YearWasted` in EMF). Unlike M0,
   a failed Last.fm fallback is a failure, not a cached `None`.

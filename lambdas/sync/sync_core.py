@@ -217,6 +217,19 @@ def mb_candidates(store, now):
   return [k for k in ranked_keys(store) if wanted(k)]
 
 
+def tracks_candidates(store, now):
+  """The year's top HOT_N keys that may need a track count (AOTY-36): checked on every sync, settled
+  or not, and whatever their `resolved` mark, at most once per REQUEUE_AFTER (`tracks_queued_at`).
+  The handler keeps the ones whose item is dated this store's year with no count yet."""
+  albums = store["albums"]
+
+  def wanted(k):
+    a = albums.get(k, {})
+    return is_complete(split_key(k)) and now - (a.get("tracks_queued_at") or 0) >= REQUEUE_AFTER
+
+  return [k for k in ranked_keys(store)[:HOT_N] if wanted(k)]
+
+
 def split_hot_cold(store, unresolved):
   """(hot, cold): unresolved keys in the user's top HOT_N go hot, the rest cold, in play order."""
   ranked, wanted = ranked_keys(store), set(unresolved)

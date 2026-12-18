@@ -88,7 +88,13 @@ class FakeDDB:
     for k in req["Keys"]:
       item = self.items.get((k["artist_key"]["S"], k["title_key"]["S"]))
       if item is not None:
-        found.append(k if "ProjectionExpression" in req else {**item, **k})
+        if "ProjectionExpression" in req:  # honour it: only the attributes it names (AOTY-36)
+          names = req.get("ExpressionAttributeNames", {})
+          wanted = {names.get(a.strip(), a.strip()) for a in req["ProjectionExpression"].split(",")}
+          full = {**item, **k}
+          found.append({a: v for a, v in full.items() if a in wanted})
+        else:
+          found.append({**item, **k})
     return {"Responses": {"albums": found}}
 
   def batch_write_item(self, RequestItems):
@@ -543,3 +549,58 @@ def test_without_a_chart_function_nothing_is_poked(h):
   sqs.send("q/cold", msg("Solo"))
   out = h.handler({}, Context(clock, 900), deps)
   assert out["written"] == 1 and deps.lambda_.invokes == []
+
+
+# ---- track counts for any year (AOTY-36) -------------------------------------------------------
+
+
+def test_a_hot_album_dated_its_hot_year_gets_tracks_and_a_cold_one_doesnt(h):
+  deps, sqs, clock = world(h, years={"Hot": "2019-04-01", "Cold": "2019-04-01"})
+  sqs.send("q/hot", {**msg("Hot"), "year": 2019})
+  sqs.send("q/cold", msg("Cold"))
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.ddb.items[("artist", "hot")]["tracks"] == {"N": "10"}
+  assert "tracks" not in deps.ddb.items[("artist", "cold")]  # the long tail waits for the dump pass
+
+
+def test_a_stored_hot_album_without_tracks_gets_only_its_count(h):
+  item = {
+    **stored(2019, "rg-Fixed-2019"),
+    "year_source": {"S": "index_fallback"},
+    "looked_up_at": {"N": "111"},
+  }
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "fixed"): item}))
+  sqs.send("q/hot", {**msg("Fixed"), "year": 2019, "tracks_only": True})
+  out = h.handler({}, Context(clock, 900), deps)
+  written = deps.ddb.items[("artist", "fixed")]
+  assert written["tracks"] == {"N": "10"} and written["year"] == {"N": "2019"}
+  assert written["year_source"] == {"S": "index_fallback"} and written["looked_up_at"] == {"N": "111"}
+  assert [c[0] for c in deps.mb.calls] == ["release"]  # no year search
+  assert out["tracks_only"] == 1 and sqs.left("q/hot") == 0
+
+
+def test_a_hot_message_for_an_album_dated_another_year_or_counted_is_just_deleted(h):
+  ddb = FakeDDB({("artist", "cat"): {**stored(1994, "rg-c"), "title_key": {"S": "cat"}},
+                 ("artist", "done"): {**stored(2019, "rg-d", tracks=9), "title_key": {"S": "done"}}})  # fmt: skip
+  deps, sqs, clock = world(h, ddb=ddb)
+  sqs.send("q/hot", {**msg("Cat"), "year": 2019})
+  sqs.send("q/hot", {**msg("Done"), "year": 2019, "tracks_only": True})
+  out = h.handler({}, Context(clock, 900), deps)
+  assert deps.mb.calls == [] and out["already_resolved"] == 2 and sqs.left("q/hot") == 0
+
+
+def test_a_null_count_is_done_and_never_looked_up_again(h):
+  item = {**stored(2019, "rg-n"), "title_key": {"S": "nul"}, "tracks": {"NULL": True}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "nul"): item}))
+  sqs.send("q/hot", {**msg("Nul"), "year": 2019, "tracks_only": True})
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.mb.calls == [] and sqs.left("q/hot") == 0
+
+
+def test_a_failed_track_only_lookup_leaves_the_item_and_the_message(h):
+  item = {**stored(2019, "rg-f"), "title_key": {"S": "gone"}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "gone"): item}))
+  deps.mb.search = lambda entity, query, limit, deadline=None: None  # MusicBrainz down
+  sqs.send("q/hot", {**msg("Gone"), "year": 2019, "tracks_only": True})
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.ddb.items[("artist", "gone")] == item and sqs.left("q/hot") == 1
