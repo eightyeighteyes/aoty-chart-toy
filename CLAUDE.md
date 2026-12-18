@@ -68,6 +68,7 @@ see "Background registry"), `borealis.js` (the first aurora, ported from kamp, A
 and `kampstats.js` (analytics, AOTY-38: see "Analytics"), all tested by `node --test web/test/*.test.mjs` in CI. Routes client-side: `<base>user/<name>` is a chart, `<base>group/<id>` a group chart (`?user=` picks a member), anything else the intro. kamp.fm's CSP allows no inline script or handlers: keep code in the JS files, use `addEventListener`. `scripts/build_shell.py --base <base> [--ga-id G-…] [--short-host aoty.kamp.fm]` fills `{{NAME}}`/`{{TITLE}}`/`{{YEAR}}`/`{{GA}}`/`{{SHORT}}` and hashes the assets (and fails on inline script); `tools/serve_shell.py` previews it with kamp.fm's routing and CSP (`--sample alice`, or `--proxy sandbox|staging|prod`; fake sign-in and groups from `tools/preview_groups.py`, or `--proxy sandbox --sign-in-as <name>`). |
 | `lambdas/common/guardrails.py` | AOTY-26 runtime knobs from SSM (`pause_new_users`, `pause_syncs`, `sync_cooldown_seconds`, `new_users_per_ip_hour`, `max_queue_for_new`; AOTY-53's `pause_groups`, `max_groups_per_owner`, `max_group_member_adds_per_hour`), cached ~30 s, and the kamp.fm origin-secret check. Runbook: `infra/README.md`, "Guardrails". |
 | `lambdas/common/session.py` | AOTY-47 sign-in, pure: signed session (`v1`) and state (`s1`) tokens, cookie parsing and `Set-Cookie` values. The api's `auth/start`, `auth/callback/<nonce>`, `me`, `auth/signout` are in `api/handler.py`; `handler.session_user` is what AOTY-48's writes call. Runbook: `infra/README.md`, "Sign-in". |
+| `lambdas/common/yearfields.py` | AOTY-117 per-year fields on the users row, pure: 2026 under the names every row had, any other year as `<field>_<year>`; `view(row, year)` reads one year, `fields(values, year)` names a write. See "Sync any listening year". |
 | `lambdas/common/fakelastfm.py`, `tools/load_test.py` | AOTY-26 load test: a stand-in Last.fm `urlopen` (only when `LASTFM_FAKE=1` and `AOTY_ENV=sandbox`) and the driver that switches it on in sandbox, POSTs `loadtest-*` users and writes `data/load_test/run-<ts>/report.md`. Admin credentials; restores everything after. |
 | `lambdas/uptime/` | Hourly uptime check (AOTY-27). `uptime_core.py` is pure (URLs, what counts as up); `handler.py` fetches `kamp.fm<base>`, `api/health` and the SSM `uptime_user`'s chart.json, and emits `UptimeChecks`/`UptimeFailures` even on a crash. |
 | `infra/modules/stack/dashboard.tf`, `lambdas/common/emf.py` | AOTY-41: the per-env CloudWatch dashboard (at most 50 metrics, checked by a precondition) and the shared EMF line builder. |
@@ -466,6 +467,43 @@ only for mb-hot, and the dump for the rest.
 
 "Already known" here is M0's local year cache, a weak proxy. The spike didn't read a real `albums`
 table, because that needs admin credentials.
+
+## Sync any listening year (AOTY-117, 2026-12-18)
+
+- **POST sync takes `{"year", "all"}`** (no body: the default year). `api_core.listening_years`:
+  `[year]`, or for since-release `year..current`, never before the user's `registered_year`. **One
+  message per year, the default year first, then newest first**, each `{"username", "year"}` (the year
+  always rides along, so a message queued Jan 31 still syncs its year on Feb 1). Several years answer
+  `{"queued", "years": {year: "queued" | reason}, "status"}`; one year answers as before.
+- **Per-year fields are flat on the users row** (`common/yearfields`): 2026 keeps the names every row
+  had; any other year is `<field>_<year>` (`state_2027`, `progress_2020`, `chart_built_at_2027`).
+  - Not a nested map: `dynamo.from_item` drops maps, nested SETs fail without the parent, and a
+    map would need a hand-off at the Feb 1 turnover. Not `alice#2020` rows: Scans would need filters.
+  - Per year: state, the sync timestamps, progress, error_code, `last_full_sync_at`, `chart_*`. The
+    account's: display name, `registered_year`, `earliest_year`, theme, background, `preview`,
+    `queue_ticket`. Read a year with `yf.view(row, year)`; write with `yf.fields`.
+  - `yf.is_new(row)` = no year ever synced: a new user meets the new-user guards and gets a ticket
+    and a random background **whatever year they ask for**.
+- **Cooldown and status are per year.** `GET status?year=&all=`: one year's view, or the window's
+  slowest year plus `years: {done, total}`. A year whose sync isn't followed by a chart build (any
+  but the default year, until AOTY-119) is never "building".
+- **Ranges.** A past year never fetched is **one whole-year range**, split on the cap
+  (`sync_core.ranges_for`, `store["ranges"] = "year"`). A year already in weeks (every year synced
+  before, and the year that just ended) stays weekly. `fetch_range` checks the time before each
+  call (`OutOfTime`): a heavy year is never half kept; the message continues.
+- **Settled past years are free** (`sync_core.settled`): no Last.fm call, the year's fields marked
+  done. The monthly full pass is the current year's only; back-dated imports into a settled year are
+  ignored. A year before `registered_year` is an empty, settled store.
+- `registered_year` comes from `user.getInfo` (`lastfm.Client.user_profile`): the api's new-user
+  check, and sync whenever the row lacks it (with the 30-day display-name refresh).
+- **Only the default year's sync starts a chart build, writes the first-visit wall, or counts as a
+  first-sync timing**: there's one chart.json per user until AOTY-119. The cover harvest is bounded to
+  the year (`to=`), and skipped for range stores (their covers come from the chart builder).
+- **Not solved here (AOTY-123):** each past year sends its top 150 to mb-hot. A heavy history is
+  hours of lane time (AOTY-115) and can delay other users' hot work until priority lands.
+- `tools/sync_check.py --year 2019 --year-range` checks the new path: the heaviest member's 2019 was
+  16 calls, 25,635 plays = 25,635 counted scrobbles (2026-12-18). The tool now counts scrobbles to the
+  year's end, not to now.
 
 ## Sync worker (AOTY-18, 2026-11-21)
 

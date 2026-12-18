@@ -44,17 +44,20 @@ def load_dotenv(path):
 
 def ranked_members(client, users, year, now):
   """Users sorted by year-to-date scrobbles, lightest first (limit=1, so totalPages = count)."""
-  start, _ = core.year_bounds(year)
+  start, end = core.year_bounds(year)
   counted = []
   for user in users:
-    _, total = client.recent_tracks(user, start, limit=1, to=now)
+    _, total = client.recent_tracks(user, start, limit=1, to=min(end, now))
     counted.append((total, user))
   return [u for _, u in sorted(counted, key=lambda c: c[0])]
 
 
-def chart_total(client, user, year, now):
+def chart_total(client, user, year, now, year_range=False):
+  """(ranges, plays, largest response). year_range: the whole year as one range split on the cap,
+  the way sync fetches a past year it has never fetched (AOTY-117), instead of chart weeks."""
   weeks, total, rows_max = 0, 0, 0
-  for frm, to in core.week_ranges(year, now):
+  ranges = [core.year_bounds(year)] if year_range else core.week_ranges(year, now)
+  for frm, to in ranges:
     rows = core.fetch_range(lambda f, t: client.weekly_album_chart(user, f, t), frm, min(to, now))
     plays, _ = core.chart_plays(rows)
     total += sum(plays.values())
@@ -65,10 +68,10 @@ def chart_total(client, user, year, now):
 
 def scrobble_total(client, user, year, now):
   """(scrobbles with an album, scrobbles without one, pages). Album charts can't count the latter."""
-  start, _ = core.year_bounds(year)
+  start, end = core.year_bounds(year)
   with_album, without, page, pages = 0, 0, 1, 1
   while page <= pages:
-    tracks, pages = client.recent_tracks(user, start, page=page, to=now)
+    tracks, pages = client.recent_tracks(user, start, page=page, to=min(end, now))  # the year only
     for t in core.dated(tracks):
       if core._text(t.get("album")).strip():
         with_album += 1
@@ -82,6 +85,8 @@ def main():
   ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
   ap.add_argument("--rank", type=int, help="1 = lightest member; default: the heaviest")
   ap.add_argument("--year", type=int, default=default_year(time.time()), help="default: the default year (common.config.default_year)")
+  ap.add_argument("--year-range", action="store_true",
+                  help="fetch a past year as one split range, as sync does for a past year (AOTY-117)")
   ap.add_argument("--tolerance", type=float, default=0.5, help="allowed difference, percent of plays")
   ap.add_argument("--dotenv", type=Path, default=REPO / ".env", help="the .env to read")
   args = ap.parse_args()
@@ -99,14 +104,16 @@ def main():
   user, label = members[rank - 1], f"m{rank:02d}"
 
   t0, calls0 = time.monotonic(), client.calls
-  weeks, charted, rows_max = chart_total(client, user, args.year, now)
+  if args.year_range and args.year >= time.gmtime(now).tm_year:
+    raise SystemExit("--year-range is for a past year")
+  weeks, charted, rows_max = chart_total(client, user, args.year, now, args.year_range)
   chart_s, chart_calls = time.monotonic() - t0, client.calls - calls0
   counted, no_album, pages = scrobble_total(client, user, args.year, now)
 
   diff = charted - counted
   pct = 100 * abs(diff) / (counted or 1)
   ok = pct <= args.tolerance
-  print(f"{label} {args.year}: {weeks} chart weeks in {chart_s:.0f} s ({chart_calls} calls, "
+  print(f"{label} {args.year}: {weeks} chart {'ranges' if args.year_range else 'weeks'} in {chart_s:.0f} s ({chart_calls} calls, "
         f"largest week {rows_max} rows)")
   print(f"  chart plays   {charted:>8,}")
   print(f"  scrobbles     {counted:>8,}  with an album ({pages} pages; {no_album:,} more have none)")

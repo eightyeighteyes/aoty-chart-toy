@@ -863,7 +863,9 @@ def group_sync(deps, slug, info):
     row = rows.get(name) or {"username": name}
     # Left alone (AOTY-60): Last.fm doesn't know them, their listening is hidden, or they opted out
     # of group adds (AOTY-49). Their own page visit still syncs them.
-    skip = row.get("state") if row.get("state") in ("not_found", "private") else None
+    # Any year's sync that found them gone or hidden counts: it's the account's, not the year's.
+    terminal = {s for s in (yf.view(row, y).get("state") for y in yf.synced_years(row) | {default_year(now)})}
+    skip = next((s for s in ("not_found", "private") if s in terminal), None)
     skip = skip or ("blocked" if row.get("block_group_adds") else None)
     if skip:
       words.append(skip)
