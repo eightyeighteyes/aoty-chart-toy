@@ -31,7 +31,7 @@ const FONTS = [
 ];
 for (const [file, family] of FONTS) canvas.GlobalFonts.registerFromPath(`${REPO}lambdas/card/fonts/${file}`, family);
 
-const W = 1200, H = 630, YEAR = 2026;
+const W = 1200, H = 630;  // year-free (AOTY-116): the default year moves on Feb 1, and nothing redraws this
 const C = {bg: "#0d0c12", ink: "#f4f1ea", muted: "#9c97a8", coral: "#ff6b4a", gold: "#ffc24b", kamp: "#7c86e1",
            disc: "#16141b", groove: "#24212b"};
 const COL_X = 80, COL_W = 620;
@@ -61,12 +61,7 @@ for (let r = 112; r <= 248; r += 14) circle(r, null, C.groove, 2);
 const label = ctx.createLinearGradient(REC.x - REC.label, REC.y - REC.label, REC.x + REC.label, REC.y + REC.label);
 label.addColorStop(0, C.coral);
 label.addColorStop(1, C.gold);
-circle(REC.label, label);
-ctx.font = "800 52px 'Bricolage Grotesque'";
-ctx.fillStyle = C.bg;
-ctx.textAlign = "center";
-ctx.textBaseline = "middle";
-ctx.fillText(String(YEAR), REC.x, REC.y - 40);  // clear of the spindle
+circle(REC.label, label);  // a bare label still reads as a record (Brand Guardian, AOTY-116)
 circle(6, C.bg);
 
 // The endorsement: kamp's mark at 40 px and "a kamp toy", as on the share card.
@@ -81,7 +76,7 @@ ctx.textBaseline = "alphabetic";
 // The eyebrow.
 ctx.font = "600 30px Inter";
 ctx.fillStyle = C.muted;
-ctx.fillText(`albums of the year ${YEAR}`, COL_X, 205);
+ctx.fillText("albums of the year", COL_X, 205);  // build_shell NAME
 
 // The headline: 80 px unless its widest line won't fit the column.
 // The year is in the eyebrow above, so the headline needn't repeat it (AOTY-113).
