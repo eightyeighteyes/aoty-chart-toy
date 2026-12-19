@@ -582,6 +582,20 @@ not daily totals from paging scrobbles (the story text was revised to match).
     150 never got a count, read as a single, and silently fell off X's chart (staging 2025: 129
     dated, 24 charted). The cost is bounded by the albums dated that year (~100–130 per user-year).
     A heavy since-release history is AOTY-123's; the dump (AOTY-125) is still the long-term route.
+  - **AOTY-141 (2026-12-19, user decision) narrowed it: live counts for each past year's top 150 only**
+    (what sync sends to mb-hot; the lane knows a batch's queue). A past year's cold album is dated but its
+    count waits for the release dump (twice a week, AOTY-125, fixed by AOTY-135). Staging: 1,315 of
+    3,025 lane messages in one window were live count-only lookups of one history's cold tail.
+    - **The bound:** once a cold item's `looked_up_at` is `COLD_LIVE_AFTER_S` (3 days) old, sync's
+      weekly re-send gets the live lookup (Last.fm fallback, a null settles it), so names the dump
+      can't match never wait forever. The dump task isn't re-run between dumps: something is always
+      uncounted, so it would stream 23 GB a day.
+    - A dump answer in the same batch as the album's own message is used, for the release group the
+      lane matched (`tracks_source: "dump"`). EMF plain field `tracks_deferred`.
+    - **`pending_top` counts uncounted albums in the top only** (users: `top_keys`/`hot`; groups:
+      each member's top, ∩ the union of their per-year tops for since release), so a past-year page
+      stops saying "still checking" once its top is counted. `pending` still counts them all. The
+      pending file's `top` matches (AOTY-139's "every counting key" narrowed).
   - **"Needs tracks"** (`mbmatch.needs_tracks`) = a year and **no `tracks` attribute**. A lookup that
     found nothing stores `tracks: null`, which counts as done, so nothing loops.
   - **Track-only path:** a message (either queue) whose item is dated one of its years and needs

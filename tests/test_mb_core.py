@@ -497,3 +497,12 @@ def test_is_past_needs_every_year_to_have_ended_thirty_days_before_the_dump():
   assert core.is_past({2025}, jan31) and not core.is_past({2025}, jan31 - 1)
   assert not core.is_past({2024, 2025}, jan31 - 1) and not core.is_past(set(), DUMP)
   assert not core.is_past({2019}, None) and core.is_past({"2019"}, DUMP)
+
+
+def test_a_year_a_message_names_is_counted_live_only_for_hot_keys():
+  """AOTY-141: hot (a year's top 150) is counted; the same album from mb-cold waits for the dump."""
+  for hot, calls in ((None, ["release-group", "release"]), ({KEY}, ["release-group", "release"]),
+                     (set(), ["release-group"])):  # fmt: skip
+    mb = FakeMB(("release-group", has("X"), [rg("X", "2019-04-01")]), ("release", has("X"), [rel("X", 9)]))
+    resolve([msg("Artist", "X")], mb, msg_years={KEY: {2019}}, hot=hot)
+    assert [c[0] for c in mb.calls] == calls, hot
