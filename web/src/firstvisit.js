@@ -247,8 +247,38 @@
     return {seconds: DRIFT_PERIODS_S[i % DRIFT_PERIODS_S.length], reverse: i % 2 === 1};
   }
 
+  // ---- keep checking (AOTY-133) ----
+  //
+  // A chart on screen that's still being filled in ("still checking…": pending_top > 0) keeps the page
+  // watching quietly where the watcher used to stop: the sync went idle (a since-release window's usual
+  // end), the 2-minute dating cap, or the 10-minute timeout. Every CHECKING_POLL_MS for CHECKING_FOR_MS
+  // from the first time it kept going: a status poll, and the existing in-place repaint when the
+  // window's chart was rebuilt (the pending pass included). No banner. Failures meanwhile (a fetch
+  // throw, a bad answer, the retries used up, an error stage from another tab's sync) stay quiet too,
+  // but only once checking has started: before that they still say "Couldn't update right now."
+  // At the cap it stops without a word (user-visible copy left as is: "still checking…" stays, and a
+  // reload shows the latest).
+  const CHECKING_POLL_MS = 30 * 1000, CHECKING_FOR_MS = 30 * 60 * 1000;
+  const CHECKING_REASONS = ["idle", "dating_cap", "timeout", "failure"];
+
+  // {ms, since} to keep polling quietly, or null to stop. since: when checking started (null before).
+  function checkingNext({reason, chart, since = null, now}) {
+    if (!CHECKING_REASONS.includes(reason)) return null;
+    if (!chart || !(chart.pending_top > 0)) return null;
+    if (reason === "failure" && since === null) return null;
+    const started = since === null ? now : since;
+    if (now - started >= CHECKING_FOR_MS) return null;
+    return {ms: CHECKING_POLL_MS, since: started};
+  }
+
+  // The checking clock for a new status: a sync moving again (any stage but idle or dating) starts over.
+  function checkingReset(stage, since) {
+    return stage === "idle" || stage === "dating" ? since : null;
+  }
+
   const api = {isFirstVisit, describe, makeProgress, soFar, firstVisitEnd, endMessage, makeQueue, waitText,
-               queueLines, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift};
+               queueLines, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
+               CHECKING_POLL_MS, CHECKING_FOR_MS, checkingNext, checkingReset};
   root.aotyFirstVisit = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
