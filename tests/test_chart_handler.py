@@ -1742,3 +1742,39 @@ def test_terraform_sends_failed_chart_requests_to_the_queue(h):
   assert "depends_on = [aws_iam_role_policy.fn]" in block
   assert "CHART_FAILED_URL = aws_sqs_queue.chart_failed.url" in tf
   assert re.search(r'"sqs:SendMessage"[^\]]*\]\s*resources\s*=\s*\[aws_sqs_queue\.chart_failed\.arn\]', tf)
+
+
+# ---- finished charts for a still-checking page's offer (AOTY-142) -------------------------------------
+
+
+def test_real_builds_mark_which_years_are_finished_on_the_users_row(h):
+  """The control for yearfields: chart_ready is a per-year field, so 2019's build can't stand in for
+  2020's. 2020 is finished; 2019 still has an undated album in its top."""
+  import api_core
+
+  s3, ddb = FakeS3(), FakeDDB()
+  ddb.users["alice"] = {"username": "alice", "registered_year": 2015}
+  s3.put_store({("A", "Known"): 9}, year=2020)
+  s3.put_store({("A", "Known"): 9, ("B", "Waiting"): 4}, year=2019)
+  ddb.add_album("A", "Known", year=2020)
+  for y in (2020, 2019):
+    ddb.users["alice"] |= {
+      f"last_synced_at_{y}": NOW - 60,
+      f"sync_finished_at_{y}": NOW - 50,
+      f"state_{y}": "done",
+    }
+    h.handler({"username": "alice", "year": y, "chart": {"year": y, "all": False}}, None, Deps(s3, ddb))
+  row = ddb.users["alice"]
+  assert row["chart_ready_2020"] is True and row["chart_ready_2019"] is False
+  assert api_core.complete_windows(row) == [{"year": 2020, "all": False}]
+
+
+def test_a_group_chart_with_a_waiting_member_isnt_finished(h):
+  s3, ddb = group_world()  # dave is still on his first sync
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  entry = json.loads(gmeta(ddb)["charts"])[0]
+  assert entry["ready"] is False
+  del ddb.users["dave"]  # gone: the rest are ready and the chart ranks
+  ddb.groups.pop((f"group#{GROUP}", "member#dave"))
+  h.handler({"group": GROUP, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 10))
+  assert json.loads(gmeta(ddb)["charts"])[0]["ready"] is True

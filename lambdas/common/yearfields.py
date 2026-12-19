@@ -34,6 +34,9 @@ YEAR_FIELDS = (
   "chart_plays",
   "chart_albums",
   "chart_hits",
+  # The year's listened chart is finished for the page (AOTY-142): built, nothing in its top still being
+  # checked, something ranked. The since-release window's twin is the account field all_ready_<X>.
+  "chart_ready",
 )
 
 

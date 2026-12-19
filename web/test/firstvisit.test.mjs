@@ -248,7 +248,7 @@ const fv = require("../src/firstvisit.js");
 
 test("a chart still being checked keeps the page watching quietly from idle, the dating cap and the timeout", () => {
   for (const reason of ["idle", "dating_cap", "timeout"]) {
-    assert.deepEqual(fv.checkingNext({reason, chart: checking, since: null, now: T0}), {ms: 30000, since: T0});
+    assert.deepEqual(fv.checkingNext({reason, chart: checking, since: null, now: T0}), {ms: 30000, since: T0, slow: false});
   }
 });
 
@@ -258,15 +258,18 @@ test("nothing left to check, or no chart, stops", () => {
   }
 });
 
-test("checking lasts 30 minutes from when it started", () => {
+test("after 30 minutes checking slows to every 5 minutes instead of stopping (AOTY-142)", () => {
   const next = fv.checkingNext({reason: "idle", chart: checking, since: T0, now: T0 + fv.CHECKING_FOR_MS - 1});
-  assert.deepEqual(next, {ms: fv.CHECKING_POLL_MS, since: T0});
-  assert.equal(fv.checkingNext({reason: "idle", chart: checking, since: T0, now: T0 + fv.CHECKING_FOR_MS}), null);
+  assert.deepEqual(next, {ms: fv.CHECKING_POLL_MS, since: T0, slow: false});
+  assert.deepEqual(fv.checkingNext({reason: "idle", chart: checking, since: T0, now: T0 + fv.CHECKING_FOR_MS}),
+                   {ms: fv.CHECKING_SLOW_MS, since: T0, slow: true});
+  assert.equal(fv.checkingNext({reason: "idle", chart: {pending_top: 0}, since: T0, now: T0 + 1e9}), null);
+  assert.equal(fv.checkingNext({reason: "idle", chart: checking, since: T0, now: T0 + 20000, forMs: 20000}).slow, true);
 });
 
 test("a failure is quiet only once checking has started", () => {
   assert.equal(fv.checkingNext({reason: "failure", chart: checking, since: null, now: T0}), null);
-  assert.deepEqual(fv.checkingNext({reason: "failure", chart: checking, since: T0, now: T0 + 5}), {ms: 30000, since: T0});
+  assert.deepEqual(fv.checkingNext({reason: "failure", chart: checking, since: T0, now: T0 + 5}), {ms: 30000, since: T0, slow: false});
   assert.equal(fv.checkingNext({reason: "failure", chart: {pending_top: 0}, since: T0, now: T0 + 5}), null);
 });
 
@@ -277,4 +280,26 @@ test("an unknown reason never keeps polling", () => {
 test("a sync moving again starts the checking clock over; idle and dating keep it", () => {
   for (const stage of ["queued", "reading", "building", "error"]) assert.equal(fv.checkingReset(stage, T0), null);
   for (const stage of ["idle", "dating"]) assert.equal(fv.checkingReset(stage, T0), T0);
+});
+
+// ---- the offer after 30 minutes (AOTY-142) ----
+
+test("the offer is the nearest finished year, same window first, never the page's own year", () => {
+  const complete = [{year: 2015, all: false}, {year: 2019, all: false}, {year: 2019, all: true},
+                    {year: 2021, all: true}, {year: 2023, all: false}];
+  assert.deepEqual(fv.nudgeOffer({complete, year: 2020, all: false}), {kind: "year", year: 2019, all: false});
+  assert.deepEqual(fv.nudgeOffer({complete, year: 2020, all: true}), {kind: "year", year: 2021, all: true});
+  assert.deepEqual(fv.nudgeOffer({complete, year: 2019, all: true}), {kind: "year", year: 2021, all: true});
+  assert.deepEqual(fv.nudgeOffer({complete: [{year: 2019, all: false}, {year: 2021, all: false}], year: 2020, all: false}),
+                   {kind: "year", year: 2021, all: false});  // a tie goes to the newer
+  // Only the other window finished: linked anyway.
+  assert.deepEqual(fv.nudgeOffer({complete: [{year: 2018, all: true}], year: 2020, all: false}),
+                   {kind: "year", year: 2018, all: true});
+});
+
+test("with no finished year, the groups prompt if it's on show, else nothing", () => {
+  assert.deepEqual(fv.nudgeOffer({complete: [{year: 2020, all: true}], year: 2020, all: false, groupsPrompt: true}),
+                   {kind: "groups"});
+  assert.equal(fv.nudgeOffer({complete: [], year: 2020, all: false}), null);
+  assert.equal(fv.nudgeOffer({complete: undefined, year: 2020, all: false}), null);
 });

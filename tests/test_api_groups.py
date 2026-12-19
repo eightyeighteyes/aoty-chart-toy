@@ -307,7 +307,7 @@ def test_get_is_public_and_counts_ready_members(h):
   assert status == 200
   assert body == {"id": "the-server", "name": "The Server", "owner": "alice",
                   "members": ["alice", "bob", "carol", "dave"], "ready": 2, "total": 4,
-                  "syncing": 1}  # fmt: skip
+                  "syncing": 1, "complete": []}  # fmt: skip
   assert call(h, d, "GET", "groups/nope", user=None)[0] == 404
   assert call(h, d, "GET", "groups/..%2Fusers", user=None)[0] == 404
 
@@ -1478,3 +1478,11 @@ def test_a_member_resyncing_a_year_only_a_group_built_reads_as_waiting(h):
   d.ddb.rows["alice"] |= {"state_2020": "queued", "sync_requested_at_2020": NOW - 5}
   out = call(h, d, "GET", "groups/g?year=2020", user=None)[1]
   assert (out["ready"], out["syncing"]) == (0, 1)
+
+
+def test_group_status_lists_finished_windows_never_stale_ones(h):
+  d = deps(h)
+  charts = json.dumps([{"year": 2024, "all": False, "ready": True}, {"year": 2019, "all": True, "ready": True, "stale": True},
+                       {"year": 2020, "all": False, "ready": False}, {"year": 2018, "all": False}])  # fmt: skip
+  d.ddb.seed("g", "alice", ["alice"], charts=charts)
+  assert call(h, d, "GET", "groups/g", user=None)[1]["complete"] == [{"year": 2024, "all": False}]

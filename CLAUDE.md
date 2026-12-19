@@ -1639,8 +1639,21 @@ Notes:
   or dating starts the clock over (`checkingReset`).
 - **A 30-minute poll is the usual case on a deep since-release page**: counting keys wait on cold
   track lookups or the hot backlog. About 60 status GETs per open tab, paused while hidden.
-- **At the cap it says nothing new** (a default, not yet a user decision): "still checking…" stays, and a
-  reload shows the latest.
+- **Past the 30 minutes it offers a finished year instead of going quiet** (AOTY-142, user decision
+  2026-12-19; copy by the Brand Guardian). `checkingNext` slows to every 5 minutes for as long as the tab
+  is open (paused while hidden; a count that keeps failing costs 12 status reads an hour per visible tab,
+  accepted), and the sub line becomes "still checking older albums… · your 2024 is ready" (a link that
+  switches the year in place; a group's reads "the group's 2024 is ready"), or, with no finished year on
+  a user page, "· compare with friends while you wait" (to `#groups-cta`). Past pages only.
+  - **Finished** is stored at build time: `chart_ready` (a yearfields field, listened) and
+    `all_ready_<X>` (since release) on the users row, `ready` on a group's index entry. It means
+    `pending_top` 0, no waiting years or members, something ranked. The status API's `complete` and
+    `GET api/groups/<id>`'s `complete` list them; `fv.nudgeOffer` picks the nearest, same window first,
+    never the page's own year.
+  - A group page reads its `complete` at most every 5 minutes once its own 30-minute clock has run.
+  - The offer is per window (reset by a switch in place or a rename), keeps focus across repaints, and
+    is counted once (`checking_nudge`, `checking_nudge_click`, `offer` only). `serve_shell.py --sample
+    alice --checking-ms 20000`: `user/alice/2019` offers 2020 after 20 s (a meta tag no build writes).
 - A since-release window has no "dating" stage of its own, but reports its slowest year's, which can
   be a listened year's. The dating cap defers either way.
 - Deliberate stops with no checking: POST sync 404 or refusal, status 404. A first session's dating

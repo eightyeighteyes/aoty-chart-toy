@@ -313,10 +313,14 @@ def get_status(deps, name, event=None):
   except core.BadYear:
     return _response(400, {"error": "bad year"})
   years = core.listening_years(year, all_, now, row.get("registered_year"))
+  # The user's finished charts (AOTY-142), from the full row: a still-checking page offers one.
+  complete = core.complete_windows(row)
   if len(years) == 1:
-    return _response(200, _year_status(deps, row, years[0], now, cooldown))
+    return _response(200, {**_year_status(deps, row, years[0], now, cooldown), "complete": complete})
   statuses = {y: _year_status(deps, row, y, now, cooldown, charted=False) for y in years}
-  return _response(200, core.window_status(statuses, row.get(f"all_built_at_{year}"), now))
+  return _response(
+    200, {**core.window_status(statuses, row.get(f"all_built_at_{year}"), now), "complete": complete}
+  )
 
 
 def _year_status(deps, row, year, now, cooldown, charted=True):
@@ -858,6 +862,16 @@ def group_get(deps, slug, year=None, all_=False):
     syncing += any(core.decide_sync(v, now, 0) == "in_progress" for v in views)
   out = {"id": slug, "name": meta.get("name", ""), "owner": meta.get("owner"), "members": members,
          "ready": ready, "total": len(members), "syncing": syncing}  # fmt: skip
+  # The group's finished charts (AOTY-142): a still-checking page offers one. Its index entries' ready,
+  # set at build time; never a stale one.
+  out["complete"] = sorted(
+    (
+      {"year": y, "all": a}
+      for (y, a), e in grp.chart_windows(meta).items()
+      if e.get("ready") is True and not e.get("stale")
+    ),
+    key=lambda w: (w["year"], w["all"]),
+  )
   # The owner's page theme (AOTY-76): fresher than a chart.json the restyle hasn't reached.
   theme = meta.get("theme")
   if themes.valid(theme) and theme != themes.DEFAULT:
