@@ -2211,6 +2211,18 @@ Notes:
   (and, for `auth.getSession`, the token answers 4, 14 and 15: anyone can send the callback a
   made-up token, which would otherwise trip the alarm at will; 13, a bad signature, counts). It is
   printed only inside a Lambda (`AWS_LAMBDA_FUNCTION_NAME`).
+- **Chart requests are never dropped silently** (AOTY-140, 2026-12-19). The chart invoke config's max
+  event age is 6 hours (the maximum, was 1), with an `on_failure` destination, the SQS queue
+  `kamp-aoty-<env>-chart-dlq`. The chart builder drains it at the end of each run (not restyle or delete
+  runs), while time allows, up to `FAILED_PER_RUN` (5):
+  - `EventAgeExceeded` records are replayed through the same dispatch, deduped by target, each deleted
+    just before its replay (at most once);
+  - `RetriesExhausted` records (a run that timed out or ran out of memory) are logged and dropped, never
+    replayed: they'd kill the next run too;
+  - pending passes aren't replayed (the 10-minute schedule runs one).
+  - No new alarm: prod's `chart-events-dropped` (`AsyncEventsDropped`) fires on an expiry anyway. EMF plain
+    fields `failed_replayed`, `failed_crashed`, `failed_skipped`. The invoke config `depends_on` the role
+    policy: Lambda checks the role's SendMessage when the destination is written.
 - **Lambda's `AsyncEventAge` is in milliseconds**, unlike SQS ages (seconds). The `chart-event-age`
   threshold was first written as 1800, meaning 1.8 s; it's 1,800,000 now (fixed in AOTY-41).
 
