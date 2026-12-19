@@ -1396,7 +1396,7 @@
     if (groupInfo !== null) visitSync();
   }
 
-  // A visit syncs the group's members (AOTY-55): once per page load, quietly. The api decides
+  // A visit syncs the group's members (AOTY-55): once per window shown (AOTY-130), quietly. The api decides
   // who's due (each member's cooldown, the group's own, pause_syncs); a refusal or a failure
   // changes nothing on the page. When it queued someone, keep re-reading while they sync.
   async function visitSync() {

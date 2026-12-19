@@ -58,7 +58,7 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 | `docs/architecture.md` | M1 infrastructure and per-actor sequence diagrams (Mermaid): built vs planned, who reads and writes what. Keep it current when a story adds a component. |
 | `lambdas/api/` | API (AOTY-22). `api_core.py` is pure (routing, `decide_sync`, status stages, the users-row field list in its docstring); `handler.py` serves health, `POST api/users/<name>/sync`, `GET .../status` and sign-in (AOTY-47) behind an injectable `Deps`. JSON-only POSTs, `no-store` on everything. |
 | `lambdas/chart/` | Chart builder (AOTY-21). `chart_core.py` is pure (year filter, By Play, covers, pending; the chart.json format in its docstring); `handler.py` handles the sync and mb events, the `requested_at` skip and the pending pass behind an injectable `Deps`. Reads the year from the `albums` table at build time, never the index. |
-| `web/src/` | The page shell: `index.html` template, `app.css`, `app.js` (the chart page, AOTY-21/22, ported from `build_page.py`; on group pages also Weighted, listener dots and the member filter), `intro.js` (the intro page's pure rules, AOTY-23), `lastfm.js` (Last.fm album URLs, AOTY-43: see "Last.fm links"), `share.js` (share links and the share button's rules, AOTY-84: see "Sharing"), `sharecard.js` (the share image's layout, text fitting and colours as draw operations, AOTY-70: see "Share images"), `firstvisit.js` (the banner's and first visit's rules, AOTY-24), `group.js` (the group page's member re-rank, AOTY-51), `groupedit.js` (group editing's answers-to-messages map, name check, owner rule and rebuild-watch rule, AOTY-52), `theme.js` (page themes, AOTY-65: see "User themes"), `stylepick.js` (the theme and background pickers' shared state, AOTY-128), `year.js` (the UTC year rules, AOTY-116: see "Years come from the clock"), `consent.js` (the shared analytics choice, AOTY-28: see "Consent"), `backgrounds.js` (the first visit's background registry and what the backgrounds share, AOTY-77:
+| `web/src/` | The page shell: `index.html` template, `app.css`, `app.js` (the chart page, AOTY-21/22, ported from `build_page.py`; on group pages also Weighted, listener dots and the member filter), `intro.js` (the intro page's pure rules, AOTY-23), `lastfm.js` (Last.fm album URLs, AOTY-43: see "Last.fm links"), `share.js` (share links and the share button's rules, AOTY-84: see "Sharing"), `sharecard.js` (the share image's layout, text fitting and colours as draw operations, AOTY-70: see "Share images"), `firstvisit.js` (the banner's and first visit's rules, AOTY-24), `group.js` (the group page's member re-rank, AOTY-51), `groupedit.js` (group editing's answers-to-messages map, name check, owner rule and rebuild-watch rule, AOTY-52), `theme.js` (page themes, AOTY-65: see "User themes"), `stylepick.js` (the theme and background pickers' shared state, AOTY-128), `yearswitch.js` (changing year in place, AOTY-130), `year.js` (the UTC year rules, AOTY-116: see "Years come from the clock"), `consent.js` (the shared analytics choice, AOTY-28: see "Consent"), `backgrounds.js` (the first visit's background registry and what the backgrounds share, AOTY-77:
 see "Background registry"), `borealis.js` (the first aurora, ported from kamp, AOTY-67: see
 "Borealis"; loaded only when picked), `chapel.js` (kamp's colour fields, AOTY-103: see "Chapel"),
 `bokeh.js` (kamp's drifting orbs on Canvas 2D, AOTY-102: see "Bokeh"),
@@ -948,7 +948,8 @@ Notes:
 
 ## Group visit sync (AOTY-55, also AOTY-60, 2026-11-24)
 
-- **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per page load. It's
+- **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per window shown (a page load, or a year
+  or window changed in place, AOTY-130). It's
   **public and on in prod** (it's syncs, not edits), so it branches out in `_group_dispatch` before the
   session check. Each member goes through `request_sync` (`lean=True`: no status re-read, so 25
   members fit the api's 30 s). This is also how members who never visit stay fresh (AOTY-60).
@@ -1004,11 +1005,13 @@ Notes:
   are**.
 - **The guarantee is in `kampstats.js`, not in GA settings.** Everything sent comes from templates
   (`/toys/aoty/user/:name`, fixed titles, referrers cut to an origin or templated) and the `EVENTS`
-  allowlist. Every `replaceState` that changes the path is followed by `track("setPage")`. A new
+  allowlist. Every `replaceState` or `pushState` that changes the path (and every `popstate` the page
+  handles in place, AOTY-130) is followed by `track("setPage")`. A new
   event or param means adding it to `EVENTS`, and the sentinel test checks that no username leaks.
 - **One page view per load**, sent by hand after routing (`send_page_view: false`). GA's "page
   changes based on browser history events" must stay off in the stream (shared with kamp.fm,
-  which makes no history calls): the member filter alone would be a page view per pick.
+  which makes no history calls): the member filter alone would be a page view per pick, and since
+  AOTY-130 every year pick and window switch too.
 - The file is called `kampstats.js` because filter lists block same-origin `analytics.` paths. app.js
   reaches it only through `track()`, which does nothing when it's missing and swallows its errors.
 - Events that navigate away (`intro_submit` ok, `group_create`, `kamp_click`) rely on gtag's beacon
@@ -1521,11 +1524,37 @@ Notes:
   copy) shows only for a past year (`year.showsWindow`), driven by the URL, never localStorage. The before-signup
   `#year-note` takes its row when the window is forced. **In January** the default page is last year, a past
   year, so it shows the switch (the decided rule): the hero moves down one row then, not today.
-- **A pick (or the switch) is a page load** (`location.assign`), not pushState: the watcher, first-visit state
-  and loader start clean, and Back and Forward walk the years natively. The picked page focuses the year button
-  (a sessionStorage mark). Middle-click and modifier clicks open a new tab as links do.
+- **A pick (or the switch) changes the page in place** (AOTY-130, below; it was a page load until then).
+  Middle-click and modifier clicks open a new tab as links do.
 - Analytics: `year_pick` {year (an int, its own "year" param type), all "1"/"0"}; `control_change` with
   `control: window`, value "1"/"0". No name.
+
+## Changing year in place (AOTY-130, 2026-12-19)
+
+- **User decision:** a year pick or the window switch must feel like changing a setting, not loading a
+  page: **only the chart changes**. With "album of the year", the colours fade to the default while the
+  new window loads, then to its #1.
+- `switchWindow(route)` (app.js) pushes the new path, keeping `location.search` (`?user=` on groups),
+  sends `setPage`, then `showWindow()`. `popstate` between a page's windows does the same; any other
+  entry (another page, a slug a rename has since moved) is `location.reload()`. The rules are
+  `web/src/yearswitch.js` (`inPlace`, `samePage`, `themeWhileLoading`), node-tested.
+- **What a page load used to reset is reset by hand** in `showWindow`:
+  - the user watcher (`watchSync` returns `{stop}`; every step after an await checks `stopped`, because
+    `routeWindow()` reads the address, which already names the new window);
+  - a group's poller (`groupGen`, its timer, `syncW`, `watch`), then the window's visit sync again;
+  - `current`, `loadedAt`, `firstView`, the wall feed, `#year-note`, the banner, an open preview;
+  - `no-anim`, so the new chart plays its entrance animation.
+- **Nothing outside `#ranking` is rebuilt.** `heading()` updates `#year-pick` in place when the name is
+  the same (focus stays on it through every paint), and a group's first-paint wiring (the member filter's
+  listener, `group_loaded`) runs once per page (`groupWired`). The old chart dims under
+  `#ranking.switching` until the new chart or panel replaces it.
+- **`inPlaceMode`**, set by the first change for the page's life: `state()` and `showFirstVisit` then
+  replace only the chart (no `clearTheme()`, `#controls` stays, only the ranking switch and member
+  filter hide), and the background never goes back to full strength for a window with no chart.
+- The before-signup move to since release is `switchWindow(…, {push: false, force: true})`.
+- `test_build_shell` has the wiring guards (`test_a_year_or_window_changes_in_place`).
+- Known edges: Back across a group rename reloads to the old slug ("there's no group here"); a page whose
+  first window never had a chart rebuilds its heading on the first paint (focus moves to the page).
 
 ## The page for any year (AOTY-118, 2026-12-18)
 
@@ -1541,8 +1570,8 @@ Notes:
   falls back to the legacy path on a 404 (charts built before AOTY-119). `status?year=&all=1`, POST sync
   `{year, all}`.
 - **Every chart fetch goes through `web/src/pageload.js`'s loader**, which drops an answer from an older load,
-  so a stale year never paints (AOTY-52's lesson); `test_build_shell` checks app.js uses it. There's no
-  in-page navigation between years yet (popstate is AOTY-120's picker).
+  so a stale year never paints (AOTY-52's lesson); `test_build_shell` checks app.js uses it. Years change
+  in place since AOTY-130 (below).
 - **Before signup:** status carries the account's `registered_year`. A listened year before it can only be
   empty, so the page reloads on `/all` (`location.replace`), and an `/all` page for a year before it shows
   "you weren't scrobbling yet in 1994, so this counts every play since" (`#year-note`, not a live region).
@@ -2107,7 +2136,7 @@ Notes:
   (`api_core.sync_outcome`), so every return path is covered. Status polls aren't counted.
 - API Gateway graphs are per stage. Per-route metrics would need detailed metrics, which are billed.
 - **Visits (AOTY-64, 2026-11-27)** are counted from the API access log, because ad blockers drop
-  gtag. Every page load POSTs its sync.
+  gtag. Every page load, and every year or window changed in place (AOTY-130), POSTs its sync.
   - The user query only sums: never `stats by` the path, which would put usernames on the
     dashboard.
   - Group slugs show only for 2xx answers, so a made-up slug (a 404) never appears.
