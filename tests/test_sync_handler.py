@@ -933,12 +933,13 @@ def key_2019(i):
   return join_key(album_key(f"Artist {i % 37}", f"Album {i:03d}"))
 
 
-def test_hot_messages_carry_the_year_and_cold_ones_dont(h):
+def test_hot_and_cold_messages_both_carry_the_year(h):
+  """AOTY-124: a past year's tail is counted in the same write that dates it, so cold names the year too."""
   env = Env(h, world_2019(200))
   env.run(msg={"username": "alice", "year": 2019})
   hot, cold = env.sqs.sent["q/hot"], env.sqs.sent.get("q/cold", [])
-  assert hot and all(m["year"] == 2019 and "tracks_only" not in m for m in hot)
-  assert all("year" not in m for m in cold)
+  assert hot and cold
+  assert all(m["year"] == 2019 and "tracks_only" not in m for m in hot + cold)
 
 
 def test_a_settled_years_top_albums_missing_tracks_are_sent_for_their_count(h):
@@ -959,6 +960,66 @@ def test_a_settled_years_top_albums_missing_tracks_are_sent_for_their_count(h):
   env.sqs.sent.clear()
   env.run(msg={"username": "alice", "year": 2019})
   assert "q/hot" not in env.sqs.sent
+
+
+def sent_keys(msgs):
+  return [join_key((m["artist_key"], m["title_key"])) for m in msgs]
+
+
+def test_a_past_years_tail_past_rank_150_is_sent_cold_for_its_count(h):
+  """AOTY-124: an album dated the year at rank ~180 used to never get a count, so it read as a single."""
+  env = Env(h, world_2019(200))
+  env.run(msg={"username": "alice", "year": 2019})
+  env.sqs.sent.clear()
+  env.ddb.items[key_2019(1)] = {"year": 2019}  # top 150: hot
+  env.ddb.items[key_2019(180)] = {"year": 2019}  # the tail: cold
+  env.ddb.items[key_2019(181)] = {"year": 1994}
+  env.run(msg={"username": "alice", "year": 2019})
+  assert sent_keys(env.sqs.sent["q/hot"]) == [key_2019(1)]
+  (tail,) = env.sqs.sent["q/cold"]
+  assert sent_keys([tail]) == [key_2019(180)] and tail["tracks_only"] is True and tail["year"] == 2019
+  env.sqs.sent.clear()
+  env.run(msg={"username": "alice", "year": 2019})
+  assert env.sqs.sent == {}  # not again within REQUEUE_AFTER
+
+
+def test_a_checked_past_year_isnt_re_read_in_full_on_every_sync(h):
+  env = Env(h, world_2019(200))
+  env.run(msg={"username": "alice", "year": 2019})
+  for i in range(200):
+    env.ddb.items[key_2019(i)] = {"year": 1994, "tracks": 10} if i % 2 else {"year": 1994}
+  env.ddb.items[join_key(album_key("Various Artists", "Album 000"))] = {"year": 1994}  # album 0's real key
+  env.run(msg={"username": "alice", "year": 2019})  # reads every key once, and marks them
+  before = env.ddb.batch_gets
+  env.run(msg={"username": "alice", "year": 2019})
+  assert env.ddb.batch_gets == before  # counted or seen as another year: nothing to read
+  env.now += 8 * 86400  # past REQUEUE_AFTER: the uncounted ones are read again, the counted never
+  env.run(msg={"username": "alice", "year": 2019})
+  assert 0 < env.ddb.batch_gets - before <= 2  # ~100 uncounted keys (plus any _queue_for_mb read)
+
+
+def test_a_since_release_request_still_reads_keys_seen_dated_its_year(h):
+  env = Env(h, world_2019(200))
+  env.run(msg={"username": "alice", "year": 2019})
+  env.ddb.items[key_2019(170)] = {"year": 2017}
+  env.run(msg={"username": "alice", "year": 2019})  # checked: seen 2017, not a year looked for
+  env.sqs.sent.clear()
+  env.run(msg={"username": "alice", "year": 2019, "chart": {"year": 2017, "all": True}})
+  (m,) = env.sqs.sent["q/cold"]
+  assert sent_keys([m]) == [key_2019(170)] and m["year"] == 2017
+
+
+def test_a_current_year_store_still_checks_only_its_top_150(h):
+  """The control: the lane counts the default and current years' albums from any queue, so their
+  tail costs no reads."""
+  env = Env(h, make_world(200))
+  env.run()
+  env.sqs.sent.clear()
+  env.ddb.items[join_key(album_key("Artist 12", "Album 012"))] = {"year": 2026}
+  env.ddb.items[join_key(album_key("Artist 28", "Album 180"))] = {"year": 2026}
+  env.run()
+  sent = [m for msgs in env.sqs.sent.values() for m in msgs if m.get("tracks_only")]
+  assert sent_keys(sent) == [join_key(album_key("Artist 12", "Album 012"))]
 
 
 # ---- charts for any year (AOTY-119) ------------------------------------------------------------

@@ -41,7 +41,7 @@ import sync_core as core
 from common import emf, lastfm
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
-from common.config import default_year
+from common.config import current_year, default_year
 from common.mbmatch import needs_tracks
 from common.username import USERNAME_RE
 
@@ -229,9 +229,9 @@ def sync_user(msg, context, deps, info=None):
   if core.settled(store, now):
     # A past year that's final costs no Last.fm call at all (AOTY-117), but its top albums may still
     # need track counts (AOTY-36): one BatchGetItem, no Last.fm.
-    sent = _queue_tracks(deps, store, now, chart)
-    if loaded is None or sent:
-      _save_store(deps, username, store)  # a new empty pre-registration year, or tracks_queued_at marks
+    sent, marked = _queue_tracks(deps, store, now, chart)
+    if loaded is None or sent or marked:
+      _save_store(deps, username, store)  # a new empty pre-registration year, or the track marks
     if sent:
       deps.lambda_.invoke(FunctionName=deps.env["MB_FUNCTION"], InvocationType="Event", Payload=b"{}")
     progress = {"weeks_done": 0, "weeks_total": 0, **_progress_stats(store)}
@@ -315,9 +315,12 @@ def sync_user(msg, context, deps, info=None):
     # A past year's range charts carry no covers either way; its chart builder looks them up.
     _harvest_covers(deps, username, store, year, first_page, now)
   _save_store(deps, username, store)
-  queued = _queue_for_mb(deps, store, now) + _queue_tracks(deps, store, now, chart)
+  queued = _queue_for_mb(deps, store, now)
+  tracks_sent, marked = _queue_tracks(deps, store, now, chart)
+  queued += tracks_sent
+  if queued or marked:
+    _save_store(deps, username, store)  # queued_at / resolved / track marks
   if queued:
-    _save_store(deps, username, store)  # queued_at / resolved / tracks_queued_at marks
     deps.lambda_.invoke(FunctionName=deps.env["MB_FUNCTION"], InvocationType="Event", Payload=b"{}")
   progress.update(_progress_stats(store))
   # Before the chart build starts: it reads display_name, and the status API compares its
@@ -445,36 +448,48 @@ def _queue_for_mb(deps, store, now):
   for k in resolved:
     store["albums"][k]["resolved"] = True
   hot, cold = core.split_hot_cold(store, [k for k in candidates if k not in resolved])
-  # Hot messages name the year they're hot in: the lane counts tracks for a hot album dated that
-  # year, whatever the year (AOTY-36). Cold ones keep the default-and-current-years rule.
-  return _send(deps, deps.env["MB_HOT_URL"], hot, store, now, {"year": store["year"]}) + _send(
-    deps, deps.env["MB_COLD_URL"], cold, store, now
+  # Every message names the store's year: the lane counts tracks for an album dated the year a
+  # message names, whatever the year and whichever queue (AOTY-36, AOTY-124), so a past year's tail
+  # is counted in the same write that dates it.
+  year = {"year": store["year"]}
+  return _send(deps, deps.env["MB_HOT_URL"], hot, store, now, year) + _send(
+    deps, deps.env["MB_COLD_URL"], cold, store, now, year
   )
 
 
 def _queue_tracks(deps, store, now, chart=None):
-  """Re-send the year's top HOT_N albums that are dated this year but never had a track lookup
-  (mbmatch.needs_tracks) to mb-hot as tracks_only (AOTY-36). On every sync, settled or not, and
-  whatever the store's resolved marks, so a store synced before AOTY-36, a message lost to the DLQ,
-  or a hot album dated first by cold all get their count. At most once per REQUEUE_AFTER per album.
+  """Re-send albums dated this store's year that never had a track lookup (mbmatch.needs_tracks)
+  as tracks_only (AOTY-36): the top HOT_N to mb-hot, the rest to mb-cold, so a waiting user's top
+  albums keep priority (AOTY-124). On every sync, settled or not, and whatever the store's resolved
+  marks, so a store synced before AOTY-36, a message lost to the DLQ, or an album dated by a message
+  with no year all get their count. At most once per REQUEUE_AFTER per album.
+
+  Which keys are read: core.tracks_candidates. A default- or current-year store checks its top
+  HOT_N; any other year checks the whole store (AOTY-124), with each key's last check remembered.
 
   chart (AOTY-119): the chart the request was for. A since-release chart of X ranks albums dated X
   from every later year's store, so albums dated X count too, each message naming the album's own
-  year (the lane's track-only path checks the item is dated the message's year). Returns how many
-  were sent."""
-  keys = core.tracks_candidates(store, now)
-  if not keys:
-    return 0
+  year (the lane's track-only path checks the item is dated the message's year).
+
+  Returns (sent, marked): messages sent and keys whose check was recorded (either changes the store)."""
   years = {store["year"]} | (
     {int(chart["year"])} if chart and chart.get("all") and chart.get("year") else set()
   )
+  top_only = years <= {default_year(now), current_year(now)}
+  keys = core.tracks_candidates(store, now, years, top_only)
+  if not keys:
+    return 0, 0
   items = _album_years(deps, keys)
+  marked = core.mark_tracks_checked(store, items, now)
+  top = set(core.ranked_keys(store)[: core.HOT_N])
   sent = 0
   for y in sorted(years):
     todo = [k for k in keys if needs_tracks(items.get(k)) and items[k].get("year") == y]
-    sent += _send(deps, deps.env["MB_HOT_URL"], todo, store, now, {"year": y, "tracks_only": True},
-                  stamp="tracks_queued_at")  # fmt: skip
-  return sent
+    extra = {"year": y, "tracks_only": True}
+    for url, part in ((deps.env["MB_HOT_URL"], [k for k in todo if k in top]),
+                      (deps.env["MB_COLD_URL"], [k for k in todo if k not in top])):  # fmt: skip
+      sent += _send(deps, url, part, store, now, extra, stamp="tracks_queued_at")
+  return sent, marked
 
 
 def _resolved_keys(deps, keys):

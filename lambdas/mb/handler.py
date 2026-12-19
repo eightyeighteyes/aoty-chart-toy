@@ -15,7 +15,8 @@ A message is one album, as the sync worker sends it (AOTY-18):
   {"artist_key", "title_key", "artist", "album", "mbid"}
 
 plus "recheck": true when the index build (jobs/index/build.py, AOTY-20) asks for an album
-to be looked up again. Messages can repeat (several users, or a crash in sync), so a run is
+to be looked up again, and from sync "year" (the store it was reading) and "tracks_only" (AOTY-36,
+AOTY-124: a dated album that still needs a count), on either queue. Messages can repeat (several users, or a crash in sync), so a run is
 idempotent: an album with an albums-table item is resolved and its messages are just deleted,
 unless any of its messages is a re-check, which overwrites the item.
 
@@ -296,8 +297,8 @@ def _parse(body):
     return None
   msg.setdefault("mbid", "")
   msg["recheck"] = msg.get("recheck") is True
-  # AOTY-36: sync's mb-hot messages name the year they were hot in (the store's), and tracks_only
-  # marks a re-send for an album that's dated but has no count yet.
+  # AOTY-36/124: sync's messages name the year of the store they came from, on either queue, and
+  # tracks_only marks a re-send for an album that's dated but has no count yet.
   year = msg.get("year")
   msg["year"] = year if isinstance(year, int) and not isinstance(year, bool) else None
   msg["tracks_only"] = msg.get("tracks_only") is True
@@ -342,8 +343,7 @@ def _depths(deps, queues):
 
 
 def _process(deps, msgs, deadline, totals, year_from_index=None):
-  handles, albums, recheck, hot_years = {}, [], set(), {}
-  hot_url = deps.env.get("MB_HOT_URL")
+  handles, albums, recheck, msg_years = {}, [], set(), {}
   for body, url, receipt in msgs:
     album = _parse(body)
     if album is None:
@@ -357,19 +357,21 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
     handles.setdefault(key, []).append((url, receipt))
     if album["recheck"]:
       recheck.add(key)  # any message for the key decides, not just the first
-    if url == hot_url and album["year"] is not None:
-      hot_years.setdefault(key, album["year"])  # likewise: any hot message with a year
+    if album["year"] is not None:
+      # Every year any message names, hot or cold (AOTY-124): several users' stores can send one
+      # album with different years, and only the one it's dated matters.
+      msg_years.setdefault(key, set()).add(album["year"])
   totals["messages"] += len(msgs)
   totals["rechecks"] += len(recheck)
 
-  # An album that already has an item is resolved, unless it's hot, dated the year it was hot in,
-  # and has never had a track lookup (AOTY-36): then only its count is looked up. That also catches a
-  # hot album that a cold message dated first, and sync's tracks_only re-sends.
+  # An album that already has an item is resolved, unless a message names the year it's dated and
+  # it has never had a track lookup (AOTY-36/124): then only its count is looked up. That covers an
+  # album another message dated first, and sync's tracks_only re-sends.
   check = [k for k in handles if k not in recheck]
-  stored_hot = _get_items(deps, [k for k in check if k in hot_years])
-  tracks_only = {k: it for k, it in stored_hot.items() if needs_tracks(it) and it.get("year") == hot_years[k]}
-  done = set(_get_items(deps, [k for k in check if k not in hot_years], keys_only=True))
-  done |= set(stored_hot) - set(tracks_only)
+  stored = _get_items(deps, [k for k in check if k in msg_years])
+  tracks_only = {k: it for k, it in stored.items() if needs_tracks(it) and it.get("year") in msg_years[k]}
+  done = set(_get_items(deps, [k for k in check if k not in msg_years], keys_only=True))
+  done |= set(stored) - set(tracks_only)
   totals["already_resolved"] += len(done)
   _delete(deps, [h for k in done for h in handles[k]])
   albums = [a for a in albums if core.key_of(a) not in done]
@@ -385,7 +387,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
     now=deps.clock(),
     year_from_index=year_from_index,
     previous=previous,
-    hot_years=hot_years,
+    msg_years=msg_years,
     tracks_only=tracks_only,
   )
   if result.stats.get("index_errors"):

@@ -265,8 +265,9 @@ def _build_requested(deps, username, year, event, totals, context=None):
 
 
 def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
-  """The pending pass for one user: each indexed chart that's stale, or whose pending keys now have
-  an albums item, is rebuilt; a card left undrawn by a restyle is drawn."""
+  """The pending pass for one user: each indexed chart that's stale, whose undated keys now have an
+  albums item, or whose counting keys' items now have a track count (AOTY-124), is rebuilt; a card
+  left undrawn by a restyle is drawn. A chart waiting only on counts isn't rebuilt on every pass."""
   username = row["username"]
   full = _get_user(deps, username)
   index = _load_index(deps, username, full)
@@ -275,8 +276,13 @@ def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
     if not _time_left(context):
       break
     if entry.get("stale") or entry.get("pending"):
-      keys = _load_pending(deps, username, *chart_id)
-      if entry.get("stale") or not keys or _get_items(deps, keys, keys_only=True):
+      undated, counting = _load_pending(deps, username, *chart_id)
+      if (
+        entry.get("stale")
+        or not (undated or counting)
+        or (undated and _get_items(deps, undated, keys_only=True))
+        or (counting and any("tracks" in it for it in _get_items(deps, counting).values()))
+      ):
         _count(totals, build(deps, username, full, chart_id, index, totals, lookups=False))
         did = True
         continue
@@ -355,7 +361,7 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
   plays = core.year_plays(store)
   items = _get_items(deps, sorted(plays))
   images = _cover_images(deps, username, store, items, now, totals, lookups)
-  chart, pending = core.build_chart(
+  chart, (undated, counting) = core.build_chart(
     store, items, username=username, display_name=row.get("display_name"), now=now, images=images,
     theme=row.get("theme"), background=row.get("background"), all_=all_, years=years,
     waiting_years=waiting, hot=hot,
@@ -380,7 +386,11 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, None, card)
   else:
     _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals)
-  _put_json(deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_), {"keys": pending})
+  # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124).
+  _put_json(
+    deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_), {"keys": undated, "tracks": counting}
+  )
+  pending = len(undated) + len(counting)
   if all_:
     # The window's status reads this (api_core.window_status): building until it's newer.
     _update_user(deps, username, {f"all_built_at_{year}": now})
@@ -390,12 +400,12 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     # Once the default chart ranks anything, the first-visit cover wall (sync's `preview`,
     # AOTY-24) is done with, so status polls stop carrying it. No other chart removes it.
     _update_user(deps, username, yf.fields({
-      "chart_built_at": now, "chart_pending": len(pending), "chart_plays": sum(plays.values()),
+      "chart_built_at": now, "chart_pending": pending, "chart_plays": sum(plays.values()),
       "chart_albums": len(plays), "chart_hits": core.year_hits(plays, items, year),
     }, year), remove=("preview",) if is_default and chart["rankings"]["album"] else ())  # fmt: skip
-  index[chart_id] = {"built_at": now, "read_at": read_at, "pending": len(pending)}
-  log.info("chart %s %s%s: %d albums shown, %d pending", _tag(username), year, "/all" if all_ else "",
-           len(chart["albums"]), len(pending))  # fmt: skip
+  index[chart_id] = {"built_at": now, "read_at": read_at, "pending": pending}
+  log.info("chart %s %s%s: %d albums shown, %d undated, %d counting", _tag(username), year,
+           "/all" if all_ else "", len(chart["albums"]), len(undated), len(counting))  # fmt: skip
   return True
 
 
@@ -905,8 +915,12 @@ def _load_store(deps, username, year):
 
 
 def _load_pending(deps, username, year, all_=False):
+  """(undated keys, counting keys). A file written before AOTY-124 has no "tracks"."""
   body = _get_object(deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_))
-  return json.loads(body)["keys"] if body else []
+  if not body:
+    return [], []
+  saved = json.loads(body)
+  return saved.get("keys") or [], saved.get("tracks") or []
 
 
 def _put_json(deps, bucket, key, obj, **extra):

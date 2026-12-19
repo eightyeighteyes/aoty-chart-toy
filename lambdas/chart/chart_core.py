@@ -43,7 +43,7 @@ from common import backgrounds, themes
 from common.albumkey import base_title
 from common.config import FIRST_YEAR, current_year
 from common.covers import cover
-from common.mbmatch import is_single
+from common.mbmatch import is_single, needs_tracks
 
 CHART_VERSION = 1
 TOP_N = 100
@@ -65,6 +65,13 @@ def year_plays(store):
 def pending_keys(plays, items):
   """Keys the user played that have no albums item yet: the mb lane hasn't answered."""
   return sorted(k for k in plays if k not in items)
+
+
+def counting_keys(plays, items, year):
+  """Keys the user played whose item is dated `year` but has never had a track lookup (AOTY-124):
+  they can rank once counted, and until then is_single leaves them out. A lookup that found nothing
+  stores tracks as null, which counts as done (mbmatch.needs_tracks), so nothing waits on it."""
+  return sorted(k for k in plays if needs_tracks(items.get(k)) and items[k].get("year") == year)
 
 
 def top_keys(plays, n=HOT_N):
@@ -199,7 +206,12 @@ def with_background(chart, background):
 
 def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=None, theme=None,
                 background=None, all_=False, years=None, waiting_years=None, hot=None):  # fmt: skip
-  """(chart dict, pending keys) for one user. display_name falls back to the username.
+  """(chart dict, (undated keys, counting keys)) for one user. display_name falls back to the username.
+
+  Pending (AOTY-124): "pending" counts both the undated keys and the counting ones (dated the year,
+  no track count yet); "pending_top" is the undated top-n rule plus every counting key, since each
+  is dated the chart's year and can rank, so the page says "still checking" rather than showing a
+  short chart as final.
 
   all_ (AOTY-119): a since-release chart; store is merge_stores' pseudo-store of the listening years
   `years`, and waiting_years the ones not synced yet (the page waits while there are any). hot: the
@@ -231,14 +243,15 @@ def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=No
       "fallbacks": fallbacks,
     })  # fmt: skip
   pending = pending_keys(plays, items)
+  counting = counting_keys(plays, items, year)
   chart = {
     "version": CHART_VERSION,
     "username": username,
     "display_name": display_name or username,
     "year": year,
     "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-    "pending": len(pending),
-    "pending_top": pending_top(plays, items, hot=hot),
+    "pending": len(pending) + len(counting),
+    "pending_top": pending_top(plays, items, hot=hot) + len(counting),
     "all": bool(all_),
     "top": n,
     "featured": FEATURED_N,
@@ -249,4 +262,4 @@ def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=No
     chart["years"] = sorted(years or [])
     if waiting_years:
       chart["waiting_years"] = sorted(waiting_years)
-  return with_background(with_theme(chart, theme), background), pending
+  return with_background(with_theme(chart, theme), background), (pending, counting)

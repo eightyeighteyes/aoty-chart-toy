@@ -1,0 +1,378 @@
+"""AOTY-124 end to end: a past year's album past rank 150 gets a track count and ranks.
+
+The real sync, mb and chart handlers, joined through one small in-memory AWS (DynamoDB, S3, SQS,
+Lambda invokes routed by hand) and a fake MusicBrainz. Before AOTY-124 sync only re-sent a past
+year's top 150 for a count, and the lane only counted hot albums, so an album dated the year at rank
+180 read as a single (no count) and never reached the chart, which said nothing about it.
+"""
+
+import calendar
+import gzip
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+import sync_core
+from common import dynamo
+from common.albumkey import album_key, join_key, split_key
+
+ROOT = Path(__file__).resolve().parent.parent / "lambdas"
+NOW = calendar.timegm((2026, 12, 18, 12, 0, 0))
+YEAR = 2019
+ENV = {
+  "AOTY_ENV": "test",
+  "USERS_TABLE": "users",
+  "ALBUMS_TABLE": "albums",
+  "GUARD_TABLE": "guard",
+  "GROUPS_TABLE": "groups",
+  "STORE_BUCKET": "store",
+  "SITE_BUCKET": "site",
+  "SITE_PREFIX": "toys/aoty-test/",
+  "BASE_PATH": "/toys/aoty-test/",
+  "PUBLIC_ORIGIN": "https://kamp.fm",
+  "SYNC_QUEUE_URL": "q/sync",
+  "MB_HOT_URL": "q/hot",
+  "MB_COLD_URL": "q/cold",
+  "MB_FUNCTION": "mb",
+  "CHART_FUNCTION": "chart",
+}
+
+
+def load(name, path):
+  spec = importlib.util.spec_from_file_location(name, path)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
+@pytest.fixture(scope="module")
+def handlers():
+  return (
+    load("e2e_sync_handler", ROOT / "sync" / "handler.py"),
+    load("e2e_mb_handler", ROOT / "mb" / "handler.py"),
+    load("e2e_chart_handler", ROOT / "chart" / "handler.py"),
+  )
+
+
+# ---- one small AWS ----------------------------------------------------------------------------
+
+
+def py(av):
+  """An attribute value as Python, maps and lists included (dynamo.from_item drops them)."""
+  ((t, v),) = av.items()
+  if t == "M":
+    return {k: py(x) for k, x in v.items()}
+  if t == "L":
+    return [py(x) for x in v]
+  if t == "NULL":
+    return None
+  if t == "N":
+    return int(v) if v.lstrip("-").isdigit() else float(v)
+  return v
+
+
+class NoSuchKey(Exception):
+  response = {"Error": {"Code": "NoSuchKey"}}
+
+
+class AWS:
+  def __init__(self):
+    self.users, self.albums, self.objects = {}, {}, {}
+    self.queues = {"q/hot": [], "q/cold": []}  # [receipt, body, in flight]
+    self.invokes, self.n = [], 0
+
+  # DynamoDB
+  def get_item(self, TableName, Key, **kw):
+    row = self.users.get(Key["username"]["S"]) if TableName == "users" else None
+    if not row:
+      return {}
+    return {"Item": dynamo.to_item({k: v for k, v in row.items() if isinstance(v, int | str)})}
+
+  def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeValues=None,
+                  ExpressionAttributeNames=None, ConditionExpression=None, **kw):  # fmt: skip
+    if TableName != "users":
+      return {}  # the guard table's counters
+    names, values = ExpressionAttributeNames or {}, ExpressionAttributeValues or {}
+    row = self.users.setdefault(Key["username"]["S"], {"username": Key["username"]["S"]})
+    sets, _, removes = UpdateExpression.removeprefix("SET ").partition(" REMOVE ")
+    for part in sets.split(", "):
+      name, value = part.split(" = ")
+      row[names.get(name, name)] = py(values[value])
+    for name in filter(None, removes.split(", ")):
+      row.pop(names.get(name, name), None)
+    return {}
+
+  def batch_get_item(self, RequestItems):
+    ((table, req),) = RequestItems.items()
+    assert table == "albums" and len(req["Keys"]) <= 100
+    names = req.get("ExpressionAttributeNames", {})
+    wanted = None
+    if "ProjectionExpression" in req:
+      wanted = {names.get(a.strip(), a.strip()) for a in req["ProjectionExpression"].split(",")}
+    hits = []
+    for k in req["Keys"]:
+      item = self.albums.get((k["artist_key"]["S"], k["title_key"]["S"]))
+      if item is not None:
+        hits.append({a: v for a, v in item.items() if wanted is None or a in wanted})
+    return {"Responses": {table: hits}, "UnprocessedKeys": {}}
+
+  def batch_write_item(self, RequestItems):
+    for r in RequestItems["albums"]:
+      item = r["PutRequest"]["Item"]
+      self.albums[(item["artist_key"]["S"], item["title_key"]["S"])] = item
+    return {}
+
+  def query(self, TableName, **kw):
+    return {"Items": []}  # no groups
+
+  def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
+    rows = [
+      r
+      for r in self.users.values()
+      if (r.get("pending_charts") or 0) > 0 or (r.get("chart_pending") or 0) > 0
+    ]
+    return {"Items": [dynamo.to_item({"username": r["username"]}) for r in rows]}
+
+  # S3
+  def get_object(self, Bucket, Key):
+    if (Bucket, Key) not in self.objects:
+      raise NoSuchKey()
+    body = self.objects[(Bucket, Key)]
+
+    class Body:
+      def read(self):
+        return body
+
+    return {"Body": Body()}
+
+  def put_object(self, Bucket, Key, Body, **kw):
+    self.objects[(Bucket, Key)] = Body if isinstance(Body, bytes) else Body.encode()
+
+  def delete_object(self, Bucket, Key):
+    self.objects.pop((Bucket, Key), None)
+
+  def list_objects_v2(self, Bucket, Prefix, **kw):
+    return {"Contents": [{"Key": k} for b, k in sorted(self.objects) if b == Bucket and k.startswith(Prefix)]}
+
+  # SQS
+  def send_message_batch(self, QueueUrl, Entries):
+    for e in Entries:
+      self.n += 1
+      self.queues[QueueUrl].append([f"r{self.n}", e["MessageBody"], False])
+    return {"Successful": [{"Id": e["Id"]} for e in Entries], "Failed": []}
+
+  def receive_message(self, QueueUrl, MaxNumberOfMessages, WaitTimeSeconds=0, **kw):
+    out = []
+    for m in self.queues[QueueUrl]:
+      if not m[2] and len(out) < MaxNumberOfMessages:
+        m[2] = True
+        out.append({"ReceiptHandle": m[0], "Body": m[1]})
+    return {"Messages": out} if out else {}
+
+  def delete_message_batch(self, QueueUrl, Entries):
+    gone = {e["ReceiptHandle"] for e in Entries}
+    self.queues[QueueUrl] = [m for m in self.queues[QueueUrl] if m[0] not in gone]
+    return {"Successful": [{"Id": e["Id"]} for e in Entries]}
+
+  def change_message_visibility(self, QueueUrl, ReceiptHandle, VisibilityTimeout):
+    for m in self.queues[QueueUrl]:
+      if m[0] == ReceiptHandle:
+        m[2] = False
+
+  def get_queue_attributes(self, QueueUrl, AttributeNames):
+    return {
+      "Attributes": {"ApproximateNumberOfMessages": str(sum(1 for m in self.queues[QueueUrl] if not m[2]))}
+    }
+
+  # Lambda
+  def invoke(self, FunctionName, InvocationType, Payload):
+    self.invokes.append((FunctionName, json.loads(Payload)))
+
+  def take(self, name):
+    out = [p for f, p in self.invokes if f == name]
+    self.invokes = [(f, p) for f, p in self.invokes if f != name]
+    return out
+
+  def messages(self, url):
+    return [json.loads(m[1]) for m in self.queues[url]]
+
+
+class Clock:
+  def __init__(self):
+    self.t = 0.0
+
+  def __call__(self):
+    return self.t
+
+
+class Context:
+  def __init__(self, clock, budget_s=900):
+    self.clock, self.end = clock, clock.t + budget_s
+
+  def get_remaining_time_in_millis(self):
+    return int((self.end - self.clock.t) * 1000)
+
+
+class FakeMB:
+  """Release-group searches answer `years` (title -> date); release searches have 10 tracks."""
+
+  def __init__(self, clock, years):
+    self.clock, self.years, self.calls = clock, years, []
+
+  def search(self, entity, query, limit, deadline=None):
+    self.calls.append(entity)
+    self.clock.t += 1
+    out = []
+    if entity == "release-group":
+      for artist, title in re.findall(r'artist:"([^"]*)" AND releasegroup:"([^"]*)"', query):
+        out.append({"id": f"rg-{title}", "title": title, "first-release-date": self.years.get(title, "1994"),
+                    "primary-type": "Album", "artist-credit": [{"name": artist}]})  # fmt: skip
+    else:
+      for artist, title in re.findall(r'artist:"([^"]*)" AND release:"([^"]*)"', query):
+        out.append({"title": title, "status": "Official", "date": "2019-03-01", "track-count": 10,
+                    "release-group": {"primary-type": "Album"}, "artist-credit": [{"name": artist}]})  # fmt: skip
+    return out
+
+  def summary(self):
+    return {"requests": len(self.calls), "throttled": 0, "errors": 0, "retry_after_s": 0.0, "slept_s": 0.0,
+            "server_s": 0.0, "deadline_stops": 0}  # fmt: skip
+
+
+class NoLastfm:
+  calls = 0
+
+  def album_track_count(self, artist, album):
+    return None
+
+  def album_image(self, artist, album):
+    return ""
+
+
+# ---- the world --------------------------------------------------------------------------------
+
+
+def name(i):
+  return f"Artist {i % 37}", f"Album {i:03d}"
+
+
+def key(i):
+  return join_key(album_key(*name(i)))
+
+
+def album_item(i, year, tracks=None, counted=True):
+  a, t = split_key(key(i))
+  item = {"artist_key": {"S": a}, "title_key": {"S": t}, "year": {"N": str(year)}, "rg_mbid": {"S": f"rg-{i}"},
+          "primary_type": {"S": "Album"}, "looked_up_at": {"N": str(NOW - 86400)}}  # fmt: skip
+  if counted:
+    item |= {
+      "tracks": {"N": str(tracks or 10)},
+      "tracks_type": {"S": "Album"},
+      "tracks_source": {"S": "musicbrainz"},
+    }
+  return item
+
+
+def world(n_albums, dated):
+  """A settled 2019 store of n_albums (album i has n_albums - i plays), every album with an item:
+  1994 and counted, except `dated` {i: counted?}, which are dated 2019."""
+  aws = AWS()
+  store = sync_core.new_store(YEAR)
+  sync_core.empty_year(store, NOW)  # one whole-year range, fetched and settled
+  (week,) = store["weeks"].values()
+  for i in range(n_albums):
+    week["plays"][key(i)] = n_albums - i
+    artist, album = name(i)
+    store["albums"][key(i)] = {"artist": artist, "album": album, "mbid": "", "image": "", "resolved": True}
+    counted = dated.get(i, True)
+    aws.albums[split_key(key(i))] = album_item(i, YEAR if i in dated else 1994, counted=counted)
+  aws.objects[("store", f"users/alice/{YEAR}/weeks.json.gz")] = gzip.compress(json.dumps(store).encode())
+  aws.users["alice"] = {"username": "alice", "display_name": "alice", "display_name_at": NOW,
+                        "registered_year": 2010, "last_synced_at": NOW - 86400}  # fmt: skip
+  return aws
+
+
+def chart_of(aws):
+  return json.loads(aws.objects[("site", f"toys/aoty-test/data/users/alice/{YEAR}/chart.json")])
+
+
+def ranked(chart):
+  return [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]]
+
+
+def run_line(handlers, aws):
+  """A visit's sync of 2019, its chart build, the mb lane, then the chart's pending pass.
+  Returns (chart after the sync's build, chart after the lane drained)."""
+  sync_h, mb_h, chart_h = handlers
+  sync_deps = sync_h.Deps(s3=aws, ddb=aws, sqs=aws, lambda_=aws, lastfm_client=NoLastfm(), env=ENV,
+                          clock=lambda: NOW, sleep=lambda s: None)  # fmt: skip
+  assert sync_h.sync_user({"username": "alice", "year": YEAR, "chart": {"year": YEAR, "all": False}}, None,
+                          sync_deps) == "done"  # fmt: skip
+  chart_deps = chart_h.Deps(
+    s3=aws, ddb=aws, env=ENV, clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None
+  )
+  for poke in aws.take("chart"):
+    chart_h.handler(poke, None, chart_deps)
+  before = chart_of(aws)
+
+  clock = Clock()
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+                      clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
+  aws.take("mb")
+  mb_h.handler({}, Context(clock), mb_deps)
+  for poke in aws.take("chart"):
+    chart_h.handler(poke, None, chart_deps)
+  return before, chart_of(aws)
+
+
+# ---- tests ------------------------------------------------------------------------------------
+
+
+def test_an_album_dated_the_year_past_rank_150_gets_a_count_and_ranks(handlers):
+  aws = world(200, {1: True, 3: False, 180: False})  # 3 (top 150) and 180 (the tail) never counted
+  before, after = run_line(handlers, aws)
+
+  # The sync's chart: the uncounted ones read as singles, but the chart says it's still checking.
+  assert ranked(before) == ["Album 001"]
+  assert before["pending_top"] == 2 and before["pending"] == 2
+  # The lane counted both, from both queues, and the pending pass rebuilt the chart.
+  assert all(not aws.queues[q] for q in aws.queues)
+  assert aws.albums[split_key(key(180))]["tracks"] == {"N": "10"}
+  assert ranked(after) == ["Album 001", "Album 003", "Album 180"]
+  assert after["pending_top"] == 0 and after["pending"] == 0
+  assert aws.users["alice"]["chart_pending_2019"] == 0  # a year's own field (common/yearfields)
+
+
+def test_the_tail_goes_cold_and_the_top_goes_hot(handlers):
+  sync_h, _, _ = handlers
+  aws = world(200, {3: False, 180: False})
+  deps = sync_h.Deps(s3=aws, ddb=aws, sqs=aws, lambda_=aws, lastfm_client=NoLastfm(), env=ENV,
+                     clock=lambda: NOW, sleep=lambda s: None)  # fmt: skip
+  sync_h.sync_user({"username": "alice", "year": YEAR}, None, deps)
+  assert [(m["title_key"], m["year"], m["tracks_only"]) for m in aws.messages("q/hot")] == [
+    ("album 003", 2019, True)
+  ]
+  assert [(m["title_key"], m["year"], m["tracks_only"]) for m in aws.messages("q/cold")] == [
+    ("album 180", 2019, True)
+  ]
+
+
+def test_a_store_of_150_or_fewer_sends_what_it_always_did(handlers):
+  """The control (passes on the code before AOTY-124 too): within the top 150, the uncounted album
+  is sent hot for its count, nothing goes cold, and it ranks once counted."""
+  sync_h, _, _ = handlers
+  aws = world(150, {1: True, 3: False})
+  deps = sync_h.Deps(s3=aws, ddb=aws, sqs=aws, lambda_=aws, lastfm_client=NoLastfm(), env=ENV,
+                     clock=lambda: NOW, sleep=lambda s: None)  # fmt: skip
+  sync_h.sync_user({"username": "alice", "year": YEAR}, None, deps)
+  assert [m["title_key"] for m in aws.messages("q/hot")] == ["album 003"] and aws.messages("q/cold") == []
+
+
+def test_a_landed_count_reaches_the_chart_without_another_sync(handlers):
+  """Before AOTY-124 a chart with nothing undated had pending 0, so the pending pass never looked at
+  it again: even a top-150 album's count waited for the user's next sync to show."""
+  aws = world(150, {1: True, 3: False})
+  _, after = run_line(handlers, aws)
+  assert ranked(after) == ["Album 001", "Album 003"]
