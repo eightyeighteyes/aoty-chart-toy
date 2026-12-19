@@ -400,6 +400,8 @@ def _cleared_charts(raw):
 CLAIM_FIRST = "attribute_exists(pk) AND attribute_not_exists(last_claim_at)"
 CLAIM_NEXT = "attribute_exists(pk) AND last_claim_at = :last"
 RELEASE_SYNC = "last_claim_at = :now"
+# A window create (AOTY-136): at most one a minute per group.
+CLAIM_CREATE = "attribute_exists(pk) AND (attribute_not_exists(window_create_at) OR window_create_at <= :cut)"
 
 
 def claim_sync(deps, slug, meta, now, cooldown, year, all_):
@@ -432,6 +434,24 @@ def claim_sync(deps, slug, meta, now, cooldown, year, all_):
     "claims": meta.get("claims") or "",
     "last": last or 0,
   }
+
+
+def claim_create(deps, slug, now, spacing=g.CREATE_SPACING_S):
+  """True when this visit may ask the chart builder to create a window (AOTY-136): at most one create
+  per group every `spacing` seconds, claimed on the meta's window_create_at by one conditional write, so
+  a burst of anonymous visits to new windows costs one build a minute, not one each."""
+  try:
+    deps.ddb.update_item(
+      TableName=_table(deps), Key=_key(slug, g.META),
+      UpdateExpression="SET window_create_at = :now",
+      ConditionExpression=CLAIM_CREATE,
+      ExpressionAttributeValues=dynamo.to_item({":now": now, ":cut": now - spacing}),
+    )  # fmt: skip
+  except Exception as e:
+    if _code(e) != "ConditionalCheckFailedException":
+      raise
+    return False
+  return True
 
 
 def release_sync(deps, slug, now, previous):

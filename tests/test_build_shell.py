@@ -530,3 +530,12 @@ def test_a_chart_still_being_checked_keeps_the_page_watching(tmp_path):
   # Quiet: it clears the banner rather than saying anything.
   keep = watch[watch.index("const keepChecking") : watch.index("const quiet")]
   assert 'say("")' in keep and "schedule(next.ms)" in keep
+
+
+def test_a_group_page_keeps_looking_while_its_window_is_created(tmp_path):
+  # AOTY-136: the visit answers creating when it asked the builder for the window's chart; the page keeps
+  # re-reading (group.createWatch) until the chart is there, and a year change in place starts over.
+  js = (bs.SRC / "app.js").read_text()
+  assert "r.body.creating && !current" in _fn(js, "visitSync")
+  assert "createW = grp.createWatch(createW, !!chart, Date.now());" in _fn(js, "refreshGroup")
+  assert "createW = null;" in _fn(js, "showWindow")

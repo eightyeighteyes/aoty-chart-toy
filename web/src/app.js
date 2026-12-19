@@ -1392,6 +1392,7 @@
   // until it has been read.
   let groupId = null, groupInfo, groupGen = 0, groupTimer = null, groupWake = false, watch = null;
   let syncW = null;  // grp.syncWatch's state after this visit queued its members' syncs (AOTY-55)
+  let createW = null;  // grp.createWatch's state after this visit asked for the window's chart (AOTY-136)
 
   function groupHeading(name, year) {
     heading(name, year);
@@ -1423,6 +1424,11 @@
     const gen = groupGen;
     const r = await apiCall("POST", `groups/${groupId}/sync`, routeWindow());  // this page's window (AOTY-122)
     if (gen !== groupGen) return;  // renamed or deleted meanwhile: that page's poller is in charge
+    if (r.status === 200 && r.body && r.body.creating && !current) {
+      // The builder was asked for this window's chart (AOTY-136): keep looking until it's there.
+      createW = grp.createWatch(null, false, Date.now());
+      if (!watch) scheduleGroup(createW.ms);
+    }
     if (r.status !== 200 || !r.body || !(r.body.queued > 0)) return;
     syncW = grp.syncWatch(null, undefined, Date.now());
     if (!watch) scheduleGroup(GROUP_REFRESH_MS);  // an edit's watch already looks every 5 s
@@ -1495,6 +1501,10 @@
     if (syncW) {  // members re-syncing after this visit: no banner, the chart just repaints
       syncW = grp.syncWatch(syncW, info === undefined ? undefined : groupInfo, Date.now());
       if (syncW && next === null) next = GROUP_REFRESH_MS;
+    }
+    if (createW) {  // a window being created (AOTY-136): until its chart arrives, or the time is up
+      createW = grp.createWatch(createW, !!chart, Date.now());
+      if (createW && next === null) next = createW.ms;
     }
     if (next !== null) scheduleGroup(next);
   }
@@ -1885,6 +1895,7 @@
       clearTimeout(groupTimer);
       groupWake = false;
       syncW = null;
+      createW = null;
       watch = null;
       refreshGroup().then(() => { if (groupInfo !== null) visitSync(); });
     } else {

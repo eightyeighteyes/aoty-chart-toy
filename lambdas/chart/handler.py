@@ -145,6 +145,14 @@ def handler(event, context, deps=None):
       chart_year, chart_all = _chart_of(event, year, int(deps.clock()))
 
       def build():
+        # A visit's create (AOTY-136): only a window the group hasn't got yet. Once indexed, its members'
+        # syncs keep it fresh (_group_charts). It carries no requested_at, and its build's built_at is the
+        # meta's chart_requested_at as for any build: never an event's, or a later rebuild-all would skip.
+        if event.get("create"):
+          meta, _ = _load_group(deps, group_id)
+          if meta is None or (chart_year, chart_all) in _group_index(meta):
+            totals["skipped"] += 1
+            return
         _count(totals, build_group(deps, group_id, chart_year, requested_at=requested_at, totals=totals,
                                    all_=chart_all))  # fmt: skip
 
@@ -554,14 +562,10 @@ def _restyle_published(deps, key, theme, background=None):
 
 
 def _group_index(meta):
-  """{(year, all): {built_at, read_at, stale?}} from the meta's charts (AOTY-122), a JSON string:
-  the chart role updates the meta already and can't write the store bucket's groups/."""
-  try:
-    charts = json.loads(meta.get("charts") or "[]")
-  except ValueError:
-    charts = []
-  return {(int(c["year"]), bool(c["all"])): {k: v for k, v in c.items() if k not in ("year", "all")}
-          for c in charts if isinstance(c, dict) and "year" in c}  # fmt: skip
+  """{(year, all): {built_at, read_at, pending?, stale?}} from the meta's charts (AOTY-122), a JSON
+  string: the chart role updates the meta already and can't write the store bucket's groups/. The
+  parse is common/groups.chart_windows, which the api reads too (AOTY-136)."""
+  return grp.chart_windows(meta)
 
 
 def _save_group_index(deps, group_id, index):

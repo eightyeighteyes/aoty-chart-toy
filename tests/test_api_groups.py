@@ -72,6 +72,7 @@ CONDITIONS = {
   groups_store.CLAIM_FIRST: lambda it, v: _has(it) and "last_claim_at" not in it,
   groups_store.CLAIM_NEXT: lambda it, v: _has(it) and it.get("last_claim_at") == v[":last"],
   groups_store.RELEASE_SYNC: lambda it, v: _has(it) and it.get("last_claim_at") == v[":now"],
+  groups_store.CLAIM_CREATE: lambda it, v: _has(it) and it.get("window_create_at", v[":cut"]) <= v[":cut"],
   # sign out everywhere (AOTY-57)
   groups_store.REVOKE: lambda it, v: it is None or "revoked_at" not in it or it["revoked_at"] < v[":now"],
 }  # fmt: skip
@@ -818,7 +819,7 @@ def test_a_visit_queues_every_member_past_their_cooldown_signed_out(h):
   known(d.ddb, "alice", "bob", "carol")
   d.ddb.rows["carol"]["sync_requested_at"] = NOW - 60  # visited her own page a minute ago
   status, body = visit(h, d)
-  assert status == 200 and body == {"queued": 2, "members": {"cooldown": 1, "queued": 2}}
+  assert status == 200 and body == {"queued": 2, "members": {"cooldown": 1, "queued": 2}, "creating": False}
   assert queued_names(d) == ["alice", "bob"]
   assert d.ddb.rows["bob"]["state"] == "queued"
   assert d.ddb.meta("g")["sync_requested_at"] == NOW
@@ -828,7 +829,7 @@ def test_a_second_visit_within_the_group_cooldown_queues_nothing(h):
   d = deps(h)
   d.ddb.seed("g", "alice", ["alice"], sync_requested_at=NOW - 3599)
   known(d.ddb, "alice")
-  assert visit(h, d) == (200, {"queued": 0, "reason": "cooldown"})
+  assert visit(h, d) == (200, {"queued": 0, "reason": "cooldown", "creating": False})
   assert d.sqs.sent == [] and d.ddb.meta("g")["sync_requested_at"] == NOW - 3599
   d2 = deps(h, ddb=d.ddb, group_sync_cooldown_seconds=1800)  # a shorter knob: past it now
   assert visit(h, d2)[1]["queued"] == 1
@@ -875,7 +876,7 @@ def test_members_all_in_their_own_cooldown_still_claim_the_group(h):
   known(d.ddb, "alice", "bob")
   for n in ("alice", "bob"):
     d.ddb.rows[n]["sync_requested_at"] = NOW - 10
-  assert visit(h, d) == (200, {"queued": 0, "members": {"cooldown": 2}})
+  assert visit(h, d) == (200, {"queued": 0, "members": {"cooldown": 2}, "creating": False})
   assert d.ddb.meta("g")["sync_requested_at"] == NOW
 
 
@@ -883,7 +884,7 @@ def test_a_visit_whose_sends_all_failed_gives_the_claim_back(h):
   d = deps(h, sqs=FakeSQS(fail=True))
   d.ddb.seed("g", "alice", ["alice", "bob"], sync_requested_at=NOW - 7200)
   known(d.ddb, "alice", "bob")
-  assert visit(h, d)[1] == {"queued": 0, "members": {"not_queued": 2}}
+  assert visit(h, d)[1] == {"queued": 0, "members": {"not_queued": 2}, "creating": False}
   assert d.ddb.meta("g")["sync_requested_at"] == NOW - 7200
   assert d.ddb.rows["alice"]["sync_requested_at"] == NOW - 9000  # each member's mark undone too
 
@@ -907,7 +908,7 @@ def test_a_partial_failure_keeps_the_claim(h):
   d = deps(h, sqs=FlakySQS())
   d.ddb.seed("g", "alice", ["alice", "bob"])
   known(d.ddb, "alice", "bob")
-  assert visit(h, d)[1] == {"queued": 1, "members": {"not_queued": 1, "queued": 1}}
+  assert visit(h, d)[1] == {"queued": 1, "members": {"not_queued": 1, "queued": 1}, "creating": False}
   assert d.ddb.meta("g")["sync_requested_at"] == NOW
 
 
@@ -923,7 +924,7 @@ def test_one_members_error_doesnt_stop_the_rest(h):
     return real(TableName, Key, *a, **kw)
 
   d.ddb.update_item = update_item
-  assert visit(h, d)[1] == {"queued": 1, "members": {"queued": 1, "unavailable": 1}}
+  assert visit(h, d)[1] == {"queued": 1, "members": {"queued": 1, "unavailable": 1}, "creating": False}
 
 
 def test_a_full_group_visit_stays_lean(h):
@@ -1260,12 +1261,20 @@ def test_a_group_claims_three_windows_an_hour_twenty_minutes_apart(h):
     return _visit_window(h, d, year, all_)[1]
 
   assert at(0, 2026)["queued"] == 1
-  assert at(60, 2020) == {"queued": 0, "reason": "cooldown"}  # within 20 minutes of the last claim
+  assert at(60, 2020) == {
+    "queued": 0,
+    "reason": "cooldown",
+    "creating": True,
+  }  # within 20 minutes of the last claim
   assert at(1200, 2020)["queued"] == 1
   assert at(2400, 2019, True)["queued"] == 1
-  assert at(3500, 2018) == {"queued": 0, "reason": "cooldown"}  # a fourth window inside the hour
+  assert at(3500, 2018) == {
+    "queued": 0,
+    "reason": "cooldown",
+    "creating": True,
+  }  # a fourth window inside the hour
   assert at(3601, 2018)["queued"] == 1  # the first claim has left the hour
-  assert at(4801, 2018) == {"queued": 0, "reason": "cooldown"}  # this window's own cooldown
+  assert at(4801, 2018) == {"queued": 0, "reason": "cooldown", "creating": True}  # this window's own cooldown
   assert at(4801 + 3600, 2018)["queued"] == 1
 
 
@@ -1329,3 +1338,92 @@ def test_delete_and_move_tell_the_chart_builder_every_charts_window(h):
     {"year": 2026, "all": False},
   ]
   assert d.lam.events[1] == {"group": "best-group", "requested_at": NOW, "rebuild": "all"}
+
+
+# ---- a visit creates a window the group has no chart for (AOTY-136) ------------------------------
+
+
+def _creates(d):
+  return [e for e in d.lam.events if e.get("create")]
+
+
+def test_a_visit_to_a_new_window_asks_the_builder_to_create_it(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  status, body = _visit_window(h, d, 2025)
+  assert status == 200 and body["creating"] is True
+  assert _creates(d) == [
+    {"group": "g", "chart": {"year": 2025, "all": False}, "create": True}
+  ]  # no requested_at
+
+
+def test_a_visit_refused_by_the_claims_spacing_still_creates_its_window(h):
+  """The usual path: the default window claims, then the visitor picks 2025 within 20 minutes."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  clock = {"t": NOW}
+  d.clock = lambda: clock["t"]
+  assert _visit_window(h, d, 2026)[1]["creating"] is False  # the default window: members' syncs build it
+  clock["t"] = NOW + 60
+  out = _visit_window(h, d, 2025)[1]
+  assert out == {"queued": 0, "reason": "cooldown", "creating": True}
+  assert _creates(d)[0]["chart"] == {"year": 2025, "all": False}
+
+
+def test_an_indexed_window_or_the_default_one_is_never_created(h):
+  d = deps(h)
+  charts = json.dumps([{"year": 2025, "all": False, "built_at": 1, "read_at": 2}])
+  d.ddb.seed("g", "alice", ["alice"], charts=charts)
+  known(d.ddb, "alice")
+  assert _visit_window(h, d, 2025)[1]["creating"] is False
+  assert _visit_window(h, d, 2026)[1]["creating"] is False
+  assert _creates(d) == []
+
+
+def test_creates_are_one_a_minute_per_group(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  clock = {"t": NOW}
+  d.clock = lambda: clock["t"]
+  assert _visit_window(h, d, 2025)[1]["creating"] is True
+  clock["t"] = NOW + 30
+  assert _visit_window(h, d, 2024)[1]["creating"] is False  # within the minute
+  clock["t"] = NOW + grp.CREATE_SPACING_S
+  assert _visit_window(h, d, 2024)[1]["creating"] is True
+  assert [e["chart"]["year"] for e in _creates(d)] == [2025, 2024]
+
+
+def test_the_current_years_since_release_is_its_listened_window(h):
+  """It never takes a claim or a create of its own (the builder treats it as the listened chart)."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  out = _visit_window(h, d, 2026, True)[1]
+  assert out["creating"] is False and _creates(d) == []
+  assert "sync_requested_at_2026a" not in d.ddb.groups[("group#g", "meta")]
+
+
+def test_a_failed_create_ask_says_so_and_the_visit_carries_on(h):
+  d = deps(h, lam=FakeLambda(fail=True))
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  status, body = _visit_window(h, d, 2025)
+  assert status == 200 and body["creating"] is False and body["queued"] == 1
+
+
+def test_a_paused_visit_creates_nothing(h):
+  d = deps(h, pause_syncs=True)
+  d.ddb.seed("g", "alice", ["alice"])
+  assert _visit_window(h, d, 2025)[1] == {"queued": 0, "reason": "paused"}
+  assert _creates(d) == []
+
+
+def test_chart_windows_reads_the_metas_index():
+  assert grp.chart_windows({"charts": '[{"year": 2020, "all": true, "read_at": 5}]'}) == {
+    (2020, True): {"read_at": 5}
+  }
+  assert grp.chart_windows({}) == {} and grp.chart_windows({"charts": "not json"}) == {}
+  assert grp.chart_windows({"charts": '{"year": 1}'}) == {}

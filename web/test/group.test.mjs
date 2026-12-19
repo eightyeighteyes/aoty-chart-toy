@@ -137,3 +137,17 @@ test("a member's view of a since-release group chart is their own chart's order"
   // and the control fails when it should: another member's view isn't alice's order
   assert.notDeepEqual(rows(f.group, "album", memberIndex(f.group, "bob")).map(r => r.album), f.expected);
 });
+
+// ---- a window being created (AOTY-136) ----
+
+test("createWatch keeps a page with no chart looking, backing off, until the chart or 15 minutes", () => {
+  const g = require("../src/group.js");
+  let w = g.createWatch(null, false, 0);
+  assert.deepEqual(w, {since: 0, ms: 5000});
+  w = g.createWatch(w, false, 5000);
+  assert.equal(w.ms, 7500);
+  for (let t = 0; t < 20; t++) w = g.createWatch(w, false, 10000 + t);
+  assert.equal(w.ms, g.CREATE_MAX_MS);
+  assert.equal(g.createWatch(w, true, 20000), null);  // the chart arrived
+  assert.equal(g.createWatch(w, false, g.CREATE_WATCH_MAX_MS), null);  // the time is up
+});
