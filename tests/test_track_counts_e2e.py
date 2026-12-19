@@ -1,4 +1,5 @@
-"""AOTY-124 end to end: a past year's album past rank 150 gets a track count and ranks.
+"""AOTY-124 end to end: a past year's album past rank 150 gets a track count and ranks. AOTY-132: the
+same for a group's chart of that year, which no member's user chart stands behind.
 
 The real sync, mb and chart handlers, joined through one small in-memory AWS (DynamoDB, S3, SQS,
 Lambda invokes routed by hand) and a fake MusicBrainz. Before AOTY-124 sync only re-sent a past
@@ -78,9 +79,14 @@ class NoSuchKey(Exception):
   response = {"Error": {"Code": "NoSuchKey"}}
 
 
+class ConditionFailed(Exception):
+  response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+
+
 class AWS:
   def __init__(self):
     self.users, self.albums, self.objects = {}, {}, {}
+    self.groups = {}  # (pk, sk) -> plain item (AOTY-132)
     self.queues = {"q/hot": [], "q/cold": []}  # [receipt, body, in flight]
     self.invokes, self.n = [], 0
 
@@ -93,10 +99,16 @@ class AWS:
 
   def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeValues=None,
                   ExpressionAttributeNames=None, ConditionExpression=None, **kw):  # fmt: skip
-    if TableName != "users":
-      return {}  # the guard table's counters
     names, values = ExpressionAttributeNames or {}, ExpressionAttributeValues or {}
-    row = self.users.setdefault(Key["username"]["S"], {"username": Key["username"]["S"]})
+    if TableName == "groups":  # the chart builder's meta writes: stamps, its chart index, the mark
+      assert ConditionExpression == "attribute_exists(pk)"
+      row = self.groups.get((Key["pk"]["S"], Key["sk"]["S"]))
+      if row is None:
+        raise ConditionFailed()
+    elif TableName != "users":
+      return {}  # the guard table's counters
+    else:
+      row = self.users.setdefault(Key["username"]["S"], {"username": Key["username"]["S"]})
     sets, _, removes = UpdateExpression.removeprefix("SET ").partition(" REMOVE ")
     for part in sets.split(", "):
       name, value = part.split(" = ")
@@ -129,7 +141,16 @@ class AWS:
     if TableName == "users" and IndexName == "pending":  # the sparse pending GSI (AOTY-127)
       rows = [r for r in self.users.values() if r.get("pending_gsi") == "1"]
       return {"Items": [dynamo.to_item({"username": r["username"]}) for r in rows]}
-    return {"Items": []}  # no groups
+    assert TableName == "groups"
+    v = {k: py(x) for k, x in (kw.get("ExpressionAttributeValues") or {}).items()}
+    if IndexName == "pending":  # the groups table's (AOTY-132): KEYS_ONLY
+      rows = [{"pk": r["pk"], "sk": r["sk"]} for r in self.groups.values() if r.get("pending_gsi") == "1"]
+    elif IndexName == "by_member":
+      rows = [{"pk": r["pk"], "sk": r["sk"]} for r in self.groups.values() if r.get("username") == v[":u"]]
+    else:
+      assert IndexName is None and kw.get("ConsistentRead")
+      rows = [r for (p, _), r in sorted(self.groups.items()) if p == v[":pk"]]
+    return {"Items": [dynamo.to_item(r) for r in rows]}
 
   def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
     # Only the chart builder's one-time GSI migration Scans (AOTY-127).
@@ -380,3 +401,42 @@ def test_a_landed_count_reaches_the_chart_without_another_sync(handlers):
   aws = world(150, {1: True, 3: False})
   _, after = run_line(handlers, aws)
   assert ranked(after) == ["Album 001", "Album 003"]
+
+
+def test_a_group_chart_of_the_year_fills_in_when_its_counts_land(handlers):
+  """AOTY-132: a group visit's sync makes no user chart (AOTY-122's origin: group), so no member chart
+  is pending, and before this the group's 2019 chart never rebuilt: its uncounted albums waited for a
+  member's next sync. Now the group's own pending pass rebuilds it once the lane counts them."""
+  sync_h, mb_h, chart_h = handlers
+  aws = world(200, {1: True, 3: False, 180: False})
+  aws.groups[("group#crew", "meta")] = {"pk": "group#crew", "sk": "meta", "name": "crew", "owner": "alice",
+                                         "member_count": 1}  # fmt: skip
+  aws.groups[("group#crew", "member#alice")] = {"pk": "group#crew", "sk": "member#alice", "username": "alice"}
+  sync_deps = sync_h.Deps(s3=aws, ddb=aws, sqs=aws, lambda_=aws, lastfm_client=NoLastfm(), env=ENV,
+                          clock=lambda: NOW, sleep=lambda s: None)  # fmt: skip
+  visit = {"year": YEAR, "all": False, "origin": "group"}
+  assert sync_h.sync_user({"username": "alice", "year": YEAR, "chart": visit}, None, sync_deps) == "done"
+  chart_deps = chart_h.Deps(s3=aws, ddb=aws, env=ENV, clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None)
+  for poke in aws.take("chart"):
+    chart_h.handler(poke, None, chart_deps)
+  assert ("site", f"toys/aoty-test/data/users/alice/{YEAR}/chart.json") not in aws.objects  # no user chart
+  chart_h.handler({"group": "crew", "chart": {"year": YEAR}}, None, chart_deps)  # the visit's group chart
+  path = ("site", f"toys/aoty-test/data/groups/crew/{YEAR}/chart.json")
+  before = json.loads(aws.objects[path])
+  assert [before["albums"][i]["album"] for i, _ in before["rankings"]["album"]] == ["Album 001"]
+  assert before["pending_top"] == 1 and before["pending"] == 2  # 3 in the top, 180 in the tail
+
+  clock = Clock()
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+                      clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
+  aws.take("mb")
+  mb_h.handler({}, Context(clock), mb_deps)
+  pokes = aws.take("chart")
+  assert pokes  # the lane's pending poke
+  for poke in pokes:
+    chart_h.handler(poke, None, chart_deps)
+  after = json.loads(aws.objects[path])
+  assert [after["albums"][i]["album"] for i, _ in after["rankings"]["album"]] == ["Album 001", "Album 003",
+                                                                                    "Album 180"]  # fmt: skip
+  assert after["pending_top"] == 0 and after["pending"] == 0
+  assert "pending_gsi" not in aws.groups[("group#crew", "meta")]
