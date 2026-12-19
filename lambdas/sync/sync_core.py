@@ -217,17 +217,50 @@ def mb_candidates(store, now):
   return [k for k in ranked_keys(store) if wanted(k)]
 
 
-def tracks_candidates(store, now):
-  """The year's top HOT_N keys that may need a track count (AOTY-36): checked on every sync, settled
-  or not, and whatever their `resolved` mark, at most once per REQUEUE_AFTER (`tracks_queued_at`).
-  The handler keeps the ones whose item is dated this store's year with no count yet."""
-  albums = store["albums"]
+def tracks_candidates(store, now, years=(), top_only=True):
+  """Keys, in play order, that may need a track count (AOTY-36, AOTY-124). Checked on every sync,
+  settled or not, and whatever their `resolved` mark. The handler reads their items and keeps the
+  ones dated one of `years` with no count yet.
+
+  top_only: only the top HOT_N. That's enough when every year looked for is the default or current
+  year, whose albums the mb lane counts from any queue. A past year's albums are counted only when
+  a message names that year, so its whole store is checked (AOTY-124: an album dated X past rank
+  150 otherwise never got a count and fell off X's chart).
+
+  Each key remembers its last check (mark_tracks_checked), so a store isn't re-read in full on every
+  sync. A key is skipped when it's `counted` (its item has a count, null included: a count is never
+  dropped), was queued for one within REQUEUE_AFTER, or was checked within REQUEUE_AFTER and then
+  seen dated a year that isn't one of `years` (so a later request for that year still reads it).
+  """
+  albums, years = store["albums"], set(years)
 
   def wanted(k):
+    if not is_complete(split_key(k)):
+      return False
     a = albums.get(k, {})
-    return is_complete(split_key(k)) and now - (a.get("tracks_queued_at") or 0) >= REQUEUE_AFTER
+    if a.get("counted") or now - (a.get("tracks_queued_at") or 0) < REQUEUE_AFTER:
+      return False
+    return now - (a.get("tracks_checked_at") or 0) >= REQUEUE_AFTER or a.get("tracks_seen") in years
 
-  return [k for k in ranked_keys(store)[:HOT_N] if wanted(k)]
+  keys = ranked_keys(store)
+  return [k for k in (keys[:HOT_N] if top_only else keys) if wanted(k)]
+
+
+def mark_tracks_checked(store, items, now):
+  """Record what a track check saw, for each checked key that has an albums item ({"year",
+  "tracks"?}): the item's year, when, and `counted` once it has a count. Keys with no item aren't
+  marked: the lane may date them any time. Returns how many were marked."""
+  marked = 0
+  for k, item in items.items():
+    a = store["albums"].get(k)
+    if a is None:
+      continue
+    if "tracks" in item:
+      a["counted"] = True
+    a["tracks_seen"] = item.get("year")
+    a["tracks_checked_at"] = now
+    marked += 1
+  return marked
 
 
 def split_hot_cold(store, unresolved):
