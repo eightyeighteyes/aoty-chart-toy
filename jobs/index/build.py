@@ -283,7 +283,13 @@ def recheck_reason(item, hit, now):
     return None
   if stored_year is None and hit is not None:
     return "dump_match"  # MusicBrainz has something now; the lane falls back to it (AOTY-108)
-  if stored_year is None and now - (item.get("looked_up_at") or 0) > MISS_RECHECK_AGE_S:
+  # A past year's index miss (AOTY-138) isn't retried live every month: it comes back through
+  # dump_match or changed above the day a dump gains the album.
+  if (
+    stored_year is None
+    and item.get("year_source") != "index_miss"
+    and now - (item.get("looked_up_at") or 0) > MISS_RECHECK_AGE_S
+  ):
     return "stale_miss"
   return None
 

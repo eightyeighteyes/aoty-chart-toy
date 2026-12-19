@@ -101,13 +101,18 @@ def manifest(dump, *, built_at, records, titles, shards):
   }
 
 
-def dump_age_hours(dump, now):
-  """Hours since a dump was made, from its folder name (20261121-001001, UTC); None if unparsable."""
+def dump_time(dump):
+  """When a dump was made (epoch seconds), from its folder name (20261121-001001, UTC); None if unparsable."""
   try:
-    made = datetime.strptime(dump, "%Y%m%d-%H%M%S").replace(tzinfo=UTC).timestamp()
+    return datetime.strptime(dump, "%Y%m%d-%H%M%S").replace(tzinfo=UTC).timestamp()
   except (TypeError, ValueError):
     return None
-  return round((now - made) / 3600, 1)
+
+
+def dump_age_hours(dump, now):
+  """Hours since a dump was made; None if its name doesn't parse."""
+  made = dump_time(dump)
+  return None if made is None else round((now - made) / 3600, 1)
 
 
 def usable(m):

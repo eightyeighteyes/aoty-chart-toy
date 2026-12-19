@@ -361,11 +361,27 @@ Output goes to `data/mb_index/`.
     lifecycle rule, which would expire a live index if builds kept failing.
   - x86_64, because Fargate Spot has no ARM64. No ECR: AWS's public Lambda Python image, pinned by
     digest, fetches `code/index.zip`.
+- **Past listening years are dated from the index alone** (AOTY-138, user decision 2026-12-19: "option A",
+  after one member's 1944/all queued 51k cold messages, about 12 h of lane time, on staging).
+  - A key is *past* when every year its messages name (sync's store years) had ended 30 days
+    (`INDEX_FINAL_DAYS`) before **the dump was made** (its manifest name), so a stale index never makes
+    a miss final. A key with a re-check message in the batch, or naming no year (prewarm, re-checks), is
+    never past.
+  - For a past key with the index readable: a miss is final (`year: null`, `year_source: "index_miss"`,
+    no live search); an untrusted hit no newer than the newest year played and at least 2 years old
+    (`OLD_YEARS`) is used (`"index_old"`). Anything else goes live as before.
+  - Why: of 1,416 year lookups on staging, the index answered 859; of its 408 misses, live search missed
+    403 too. What's given up is the live search's fuzzier reach on past years (about 1%).
+  - Track counts are unchanged (AOTY-124's live counts for albums dated a year their messages name).
+  - EMF plain fields `index_final_misses`, `index_old_trusted`; an `index_old` answer is also counted
+    in `IndexUntrusted`.
 - **Re-checks**, at the end of each build, to mb-cold with `"recheck": true`:
   - (a) A trusted answer that differs from the stored one, when the stored `rg_mbid` is one the
     dump has. Otherwise a newer live answer would be undone by every build.
   - (b) A null year looked up more than 30 days ago, for a live retry. The rewrite resets
-    `looked_up_at`, so it's monthly per item. Capped at 5,000 per build.
+    `looked_up_at`, so it's monthly per item. Capped at 5,000 per build. Not for an `index_miss`
+    (AOTY-138, below): those come back through (a) or (c) when a dump gains the album, at the cost of
+    one live request then. Live nulls from before AOTY-138 keep their monthly retry.
   - (c) `dump_match` (AOTY-108, 2026-11-30): a null year the index now has an *untrusted* hit for
     (an EP, a single, an edition-stripped title MusicBrainz gained after the lookup). A null with a
     *trusted* hit was already (a), so an exact-title Album like R.AGGS "Tape 2" resolves at the

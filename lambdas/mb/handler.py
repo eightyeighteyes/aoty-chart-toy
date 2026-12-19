@@ -181,10 +181,14 @@ def run(deps, context):
             "year_wasted": 0, "invalid": 0, "batches": 0, "rechecks": 0, "index_hits": 0,
             "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "index_fallbacks": 0,
             "tracks_reused": 0, "tracks_only": 0, "written": 0, "chart_pokes": 0,
-            "dump_tracks": 0, "dump_skipped": 0, "dump_s": 0.0}  # fmt: skip
+            "dump_tracks": 0, "dump_skipped": 0, "dump_s": 0.0,
+            "index_final_misses": 0, "index_old_trusted": 0}  # fmt: skip
   queues = [("hot", deps.env["MB_HOT_URL"]), ("cold", deps.env["MB_COLD_URL"])]
   out_of_time = False
   year_from_index, index_age = _open_index(deps, totals)
+  # When the dump was made (AOTY-138): a past year's miss is final only against a dump made well after
+  # that year ended, so a stale index (builds failing: AOTY-37's alarm) never makes one final.
+  dump_time = None if index_age is None else deps.clock() - index_age * 3600
   charts = ChartPoke(deps, totals)
 
   while True:
@@ -195,7 +199,7 @@ def run(deps, context):
     if not msgs:
       break
     totals["batches"] += 1
-    _process(deps, msgs, deadline, totals, year_from_index)
+    _process(deps, msgs, deadline, totals, year_from_index, dump_time)
     charts.after_batch()
     if deps.mono() + MIN_BATCH_S > deadline:
       out_of_time = True
@@ -360,7 +364,7 @@ def _depths(deps, queues):
 # ---- one batch --------------------------------------------------------------------------
 
 
-def _process(deps, msgs, deadline, totals, year_from_index=None):
+def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None):
   handles, albums, recheck, msg_years = {}, [], set(), {}
   dump, plain = {}, set()
   for body, url, receipt in msgs:
@@ -421,6 +425,8 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
     previous=previous,
     msg_years=msg_years,
     tracks_only=tracks_only,
+    dump_time=dump_time,
+    recheck=recheck,  # a re-check is never a past key's final answer (AOTY-138)
   )
   if result.stats.get("index_errors"):
     log.warning("%d release index lookups failed; those albums went to the live search",
@@ -431,7 +437,8 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
   if deps.mono() + MIN_BATCH_S > deadline:
     _release(deps, [h for k in result.failed for h in handles[k]])
   for name in ("resolved", "missed", "failed", "year_wasted", "index_hits", "index_untrusted", "index_misses",
-               "index_errors", "index_fallbacks", "tracks_reused", "tracks_only"):  # fmt: skip
+               "index_errors", "index_fallbacks", "tracks_reused", "tracks_only",
+               "index_final_misses", "index_old_trusted"):  # fmt: skip
     totals[name] += result.stats.get(name, 0)
 
 
@@ -562,6 +569,10 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     "chart_pokes": totals["chart_pokes"],
     # Untrusted index answers stored after a live miss (AOTY-108): a plain field, not a metric.
     "index_fallbacks": totals["index_fallbacks"],
+    # Past years answered from the index alone (AOTY-138): plain fields, not metrics. An index_old
+    # answer is also counted in IndexUntrusted.
+    "index_final_misses": totals["index_final_misses"],
+    "index_old_trusted": totals["index_old_trusted"],
     "tracks_only": totals["tracks_only"],  # a plain field, not a metric (AOTY-36)
     # Counts written from the release dump, and dump messages dropped (AOTY-125): plain fields.
     "dump_tracks": totals["dump_tracks"],
