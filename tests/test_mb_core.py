@@ -363,13 +363,22 @@ def test_a_hot_album_dated_the_year_it_was_hot_in_gets_tracks_and_catalog_doesnt
     ("release", has("Cat"), [rel("Cat", 10, date="1994-05-01")]),
   )
   albums = [msg("Artist", "Old"), msg("Artist", "Cat")]
-  hot = {("artist", "old"): 2019, ("artist", "cat"): 2019}  # both hot in a 2019 store
-  out = resolve(albums, mb, hot_years=hot)
+  hot = {("artist", "old"): {2019}, ("artist", "cat"): {2019}}  # both from a 2019 store
+  out = resolve(albums, mb, msg_years=hot)
   assert out.items[("artist", "old")]["tracks"] == 9
   assert "tracks" not in out.items[("artist", "cat")]  # 1994 can't rank on the 2019 chart: no lookup
 
 
-def test_a_cold_past_year_album_still_gets_no_lookup():
+def test_any_of_a_keys_message_years_can_match_its_date():
+  """AOTY-124: two stores sent the album with different years; the one it's dated wins."""
+  mb = FakeMB(
+    ("release-group", has("Old"), [rg("Old", "2019-05-01")]), ("release", has("Old"), [rel("Old", 9)])
+  )
+  out = resolve([msg("Artist", "Old")], mb, msg_years={("artist", "old"): {2024, 2019}})
+  assert out.items[("artist", "old")]["tracks"] == 9
+
+
+def test_an_album_with_no_message_year_still_gets_no_lookup():
   mb = FakeMB(
     ("release-group", has("Old"), [rg("Old", "2019-05-01")]), ("release", has("Old"), [rel("Old", 9)])
   )

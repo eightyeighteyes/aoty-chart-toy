@@ -19,9 +19,9 @@ gets the same answers:
      gets year_source "index_fallback" (AOTY-108): nothing newer turned up, and the phrase
      search misses some joined credits and editions the index matches.
   1. Year: one release-group search per MB_BATCH_SIZE albums, then one search per miss.
-  2. Track count, for albums a chart can rank: `track_years` (the default and current years), a hot
-     album dated the year its message names, a track-only album, and any album whose stored item
-     already has a count (AOTY-36): one release search per
+  2. Track count, for albums a chart can rank: `track_years` (the default and current years), an
+     album dated a year one of its messages names (hot or cold: AOTY-36, AOTY-124), a track-only
+     album, and any album whose stored item already has a count: one release search per
      MB_TRACK_BATCH_SIZE albums, one per miss, then Last.fm's tracklist. A re-check
      (`previous` holds the stored item) keeps the stored count when the release group is
      the same, so correcting a year costs no track lookup.
@@ -54,12 +54,13 @@ def key_of(album):
 
 
 def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=None, previous=None,
-            hot_years=None, tracks_only=None):  # fmt: skip
+            msg_years=None, tracks_only=None):  # fmt: skip
   """Resolve a batch of queue messages (dicts with artist_key, title_key, artist, album, mbid).
 
   previous: key -> the stored albums-table item (plain values), for re-checked albums.
-  hot_years (AOTY-36): key -> the year a hot message came from (the store sync was reading). A hot
-    album dated that year gets a track count whatever the year: it can rank on that year's chart.
+  msg_years (AOTY-36, AOTY-124): key -> the set of years its messages name (the stores sync was
+    reading), from either queue. An album dated one of them gets a track count whatever the year:
+    it can rank on that year's chart.
   tracks_only (AOTY-36): key -> the stored item of an album that's dated but has no `tracks`
     (mbmatch.needs_tracks). Its year, release group and type are kept as they are (no index, no
     year search); only the track lookup runs, and the item is written back with the count added.
@@ -69,7 +70,7 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
     unique.setdefault(key_of(a), a)  # the first message for a key wins; order is kept
   albums = list(unique.values())
   previous = previous or {}
-  hot_years = hot_years or {}
+  msg_years = {k: {str(y) for y in ys} for k, ys in (msg_years or {}).items()}
   tracks_only = tracks_only or {}
   stats = {"albums": len(albums), "index_hits": 0, "index_untrusted": 0, "index_misses": 0,
            "index_errors": 0, "index_fallbacks": 0, "year_wasted": 0, "tracks_reused": 0,
@@ -115,16 +116,14 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
   wanted = {str(y) for y in track_years}
 
   def wants(a):
-    """Track counts are for albums a chart can rank: the default and current years, a hot album
-    dated the year it was hot in, a track-only album, and any album that already has a count (a
+    """Track counts are for albums a chart can rank: the default and current years, an album dated
+    a year its messages name, a track-only album, and any album that already has a count (a
     re-check must never drop one: the write replaces the whole item)."""
     k = key_of(a)
     year = (years.get(k) or {}).get("year")
     if not year:
       return False
-    if year in wanted or k in tracks_only:
-      return True
-    if k in hot_years and year == str(hot_years[k]):
+    if year in wanted or k in tracks_only or year in msg_years.get(k, ()):
       return True
     return "tracks" in (previous.get(k) or {})
 

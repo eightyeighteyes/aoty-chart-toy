@@ -597,6 +597,37 @@ def test_a_null_count_is_done_and_never_looked_up_again(h):
   assert deps.mb.calls == [] and sqs.left("q/hot") == 0
 
 
+def test_a_cold_album_dated_its_message_year_gets_tracks(h):
+  """AOTY-124: a past year's tail goes cold with the store's year, and is counted like hot."""
+  deps, sqs, clock = world(h, years={"Tail": "2019-04-01", "Cat": "1994-04-01"})
+  sqs.send("q/cold", {**msg("Tail"), "year": 2019})
+  sqs.send("q/cold", {**msg("Cat"), "year": 2019})
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.ddb.items[("artist", "tail")]["tracks"] == {"N": "10"}
+  assert "tracks" not in deps.ddb.items[("artist", "cat")]
+
+
+def test_a_cold_track_only_message_gets_only_the_count(h):
+  item = {**stored(2019, "rg-t"), "title_key": {"S": "tail"}, "looked_up_at": {"N": "111"}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "tail"): item}))
+  sqs.send("q/cold", {**msg("Tail"), "year": 2019, "tracks_only": True})
+  out = h.handler({}, Context(clock, 900), deps)
+  written = deps.ddb.items[("artist", "tail")]
+  assert written["tracks"] == {"N": "10"} and written["looked_up_at"] == {"N": "111"}
+  assert [c[0] for c in deps.mb.calls] == ["release"] and out["tracks_only"] == 1
+  assert sqs.left("q/cold") == 0
+
+
+def test_two_messages_with_different_years_count_the_dated_one(h):
+  item = {**stored(2019, "rg-t"), "title_key": {"S": "tail"}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "tail"): item}))
+  sqs.send("q/hot", {**msg("Tail"), "year": 2024, "tracks_only": True})  # another user's 2024 store
+  sqs.send("q/cold", {**msg("Tail"), "year": 2019, "tracks_only": True})
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.ddb.items[("artist", "tail")]["tracks"] == {"N": "10"}
+  assert sqs.left("q/hot") == 0 and sqs.left("q/cold") == 0
+
+
 def test_a_failed_track_only_lookup_leaves_the_item_and_the_message(h):
   item = {**stored(2019, "rg-f"), "title_key": {"S": "gone"}}
   deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "gone"): item}))
