@@ -165,9 +165,9 @@ locals {
     ]
     chart = [
       {
-        # The sync worker's stores and the builder's own files beside them. groups/* is the beta's
-        # S3 group files (AOTY-50), which the code no longer reads (AOTY-48 moved groups to the
-        # table); kept so a rollback still works until every env's beta groups are migrated.
+        # The sync worker's stores and the builder's own files beside them. groups/* holds each group
+        # chart's pending file (AOTY-132), and the beta's S3 group files (AOTY-50), which the code no
+        # longer reads (AOTY-48 moved groups to the table).
         actions   = ["s3:GetObject"]
         resources = ["${aws_s3_bucket.store.arn}/users/*", "${aws_s3_bucket.store.arn}/groups/*"]
       },
@@ -179,6 +179,7 @@ locals {
           "${aws_s3_bucket.store.arn}/users/*/chart_pending.json",
           "${aws_s3_bucket.store.arn}/users/*/chart_covers.json",
           "${aws_s3_bucket.store.arn}/users/*/charts.json",
+          "${aws_s3_bucket.store.arn}/groups/*/chart_pending.json", # a group chart's (AOTY-132)
         ]
       },
       {
@@ -219,7 +220,8 @@ locals {
         resources = [aws_dynamodb_table.albums.arn]
       },
       {
-        # Groups (AOTY-48): a group's items, a member's groups (by_member), the build stamp.
+        # Groups (AOTY-48): a group's items, a member's groups (by_member), the build stamp, the
+        # groups waiting on albums (the pending GSI, AOTY-132).
         actions   = ["dynamodb:Query", "dynamodb:UpdateItem"]
         resources = [aws_dynamodb_table.groups.arn, "${aws_dynamodb_table.groups.arn}/index/*"]
       },

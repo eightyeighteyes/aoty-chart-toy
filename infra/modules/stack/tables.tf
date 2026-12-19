@@ -61,7 +61,8 @@ resource "aws_dynamodb_table" "guard" {
 
 # Owned groups (AOTY-48). Layout and rules: lambdas/common/groups.py. One partition per group:
 #   pk group#<slug>, sk meta               {name, owner, member_count, created_at, updated_at,
-#                                           chart_requested_at, chart_built_at}
+#                                           chart_requested_at, chart_built_at, charts (AOTY-122),
+#                                           pending_gsi while a chart waits (AOTY-132)}
 #   pk group#<slug>, sk member#<username>  {username, added_at}
 #   pk session#<username>, sk meta         {revoked_at}  sign out everywhere's cutoff (AOTY-57):
 #                                          never owner or username, so it stays out of the GSIs
@@ -88,6 +89,22 @@ resource "aws_dynamodb_table" "groups" {
   attribute {
     name = "owner"
     type = "S"
+  }
+  attribute {
+    name = "pending_gsi"
+    type = "S"
+  }
+
+  # The chart builder's group pending pass (AOTY-132), as the users table's (AOTY-127): meta items carry
+  # pending_gsi = "1" only while one of the group's charts waits on albums or was left stale. The chart
+  # Lambda alone writes it (concurrency 1), so one constant key value is fine.
+  global_secondary_index {
+    name            = "pending"
+    projection_type = "KEYS_ONLY"
+    key_schema {
+      attribute_name = "pending_gsi"
+      key_type       = "HASH"
+    }
   }
 
   global_secondary_index {

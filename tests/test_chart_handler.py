@@ -122,6 +122,12 @@ class FakeDDB:
       assert KeyConditionExpression == "username = :u"
       rows = [{"pk": it["pk"], "sk": it["sk"], "username": it["username"]}
               for it in self.groups.values() if it.get("username") == v[":u"]]  # fmt: skip
+    elif IndexName == "pending":
+      # The groups table's sparse pending GSI (AOTY-132): KEYS_ONLY, metas carrying the key as "1".
+      assert KeyConditionExpression == "#k = :p" and kw["ExpressionAttributeNames"] == {"#k": "pending_gsi"}
+      assert v == {":p": "1"}
+      self.group_pending_queries = getattr(self, "group_pending_queries", 0) + 1
+      rows = [{"pk": it["pk"], "sk": it["sk"]} for it in self.groups.values() if it.get("pending_gsi") == "1"]
     else:
       assert IndexName is None and KeyConditionExpression == "pk = :pk" and kw.get("ConsistentRead")
       rows = [it for (p, _), it in sorted(self.groups.items()) if p == v[":pk"]]
@@ -144,14 +150,23 @@ class FakeDDB:
       assert ConditionExpression == "attribute_exists(pk)"
       assert UpdateExpression in (
         "SET chart_read_at = :r", "SET chart_read_at = :r, chart_built_at = :t",
-        "SET charts = :c",  # the group's chart index (AOTY-122)
+        # the group's chart index (AOTY-122), with the pending mark (AOTY-132)
+        "SET charts = :c, #k = :p", "SET charts = :c REMOVE #k",
       )  # fmt: skip
       key = (Key["pk"]["S"], Key["sk"]["S"])
       if key not in self.groups:
         raise ConditionFailed()
-      for part in UpdateExpression.removeprefix("SET ").split(", "):
+      names = ExpressionAttributeNames or {}
+      sets, _, removes = UpdateExpression.removeprefix("SET ").partition(" REMOVE ")
+      for part in sets.split(", "):
         field, value = part.split(" = ")
-        self.groups[key][field] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
+        if names.get(field) == "pending_gsi":
+          assert ExpressionAttributeValues[value] == {"S": "1"}  # a GSI key of another type fails the write
+        self.groups[key][names.get(field, field)] = dynamo.from_item({"v": ExpressionAttributeValues[value]})[
+          "v"
+        ]
+      for field in filter(None, removes.split(", ")):
+        self.groups[key].pop(names.get(field, field), None)
       return
     if ConditionExpression == "pending_charts > :zero OR chart_pending > :zero":  # the GSI migration
       assert UpdateExpression == "SET #k = :p" and ExpressionAttributeNames == {"#k": "pending_gsi"}
@@ -1391,3 +1406,115 @@ def test_terraform_declares_the_index_the_handler_queries(h):
     rf'key_schema {{ attribute_name = "{h.PENDING_KEY}" key_type = "HASH" }} }}',
     users,
   )
+
+
+# ---- the group pending pass (AOTY-132) ---------------------------------------------------------
+
+
+def gpending(year, all_=False):
+  window = f"{year}/{'all/' if all_ else ''}"
+  return ("store", f"groups/{GROUP}/{window}chart_pending.json")
+
+
+def gmeta(ddb):
+  return ddb.groups[(f"group#{GROUP}", "meta")]
+
+
+def waiting_group_world(h):
+  """group_history_world's group with its 2020 chart built (the visit path), waiting on alice's
+  undated "W". Neither member has a user chart of 2020: only the group's own pending can rebuild it."""
+  s3, ddb = group_history_world()
+  s3.put_store({("A", "X"): 4, ("B", "Y"): 3, ("C", "Z"): 1, ("E", "W"): 40}, username="alice", year=2020)
+  assert h.handler({"group": GROUP, "chart": {"year": 2020}}, None, Deps(s3, ddb))["built"] == 1
+  return s3, ddb
+
+
+def test_a_group_chart_waiting_on_albums_is_marked_with_its_pending_file(h):
+  s3, ddb = waiting_group_world(h)
+  saved = json.loads(s3.objects[gpending(2020)])
+  assert saved == {"keys": [key("E", "W")], "tracks": [], "top": [key("E", "W")]}
+  assert gmeta(ddb)["pending_gsi"] == "1"
+  entry = {(c["year"], c["all"]): c for c in json.loads(gmeta(ddb)["charts"])}[(2020, False)]
+  assert entry["pending"] == 1
+  assert s3.json(gpath(2020))["pending_top"] == 1
+
+
+def test_the_group_pass_rebuilds_a_chart_once_its_album_is_dated_and_then_unmarks_it(h):
+  s3, ddb = waiting_group_world(h)
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 10))
+  assert out["built"] == 0 and ddb.group_pending_queries == 1  # nothing landed: nothing rebuilt
+  ddb.add_album("E", "W", year=2020, tracks=8)
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 20))
+  assert out["built"] == 1
+  assert "W" in _names(s3.json(gpath(2020)), "listener")
+  assert "pending_gsi" not in gmeta(ddb)  # nothing waits any more
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 30))["built"] == 0
+
+
+def test_the_group_pass_rebuilds_once_a_counting_albums_track_count_lands(h):
+  s3, ddb = group_history_world()
+  s3.put_store({("A", "X"): 4, ("E", "W"): 40}, username="alice", year=2020)
+  ddb.add_album("E", "W", year=2020)
+  del ddb.albums[key("E", "W")]["tracks"]  # dated 2020, never counted (AOTY-124)
+  h.handler({"group": GROUP, "chart": {"year": 2020}}, None, Deps(s3, ddb))
+  assert json.loads(s3.objects[gpending(2020)])["tracks"] == [key("E", "W")]
+  assert "W" not in _names(s3.json(gpath(2020)), "listener")  # no count reads as a single
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 10))["built"] == 0
+  ddb.albums[key("E", "W")]["tracks"] = 8
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 20))["built"] == 1
+  assert "W" in _names(s3.json(gpath(2020)), "listener")
+
+
+def test_a_cold_tail_change_waits_until_the_chart_is_five_minutes_old(h):
+  s3, ddb = waiting_group_world(h)
+  pending = json.loads(s3.objects[gpending(2020)])
+  s3.objects[gpending(2020)] = json.dumps({**pending, "top": []}).encode()  # W: past every top 150
+  ddb.add_album("E", "W", year=2020, tracks=8)
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))["built"] == 0
+  assert gmeta(ddb)["pending_gsi"] == "1"  # still waiting
+  late = NOW + h.GROUP_PENDING_MIN_S + 1
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=late))["built"] == 1
+
+
+def test_a_stale_group_chart_is_rebuilt_by_the_pass(h):
+  s3, ddb = group_history_world()
+  h.handler({"group": GROUP, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  charts = json.loads(gmeta(ddb)["charts"])
+  for c in charts:
+    c["stale"] = True
+  h._save_group_index(Deps(s3, ddb), GROUP, {(c["year"], c["all"]): {k: v for k, v in c.items()
+                                                                     if k not in ("year", "all")} for c in charts})  # fmt: skip
+  assert gmeta(ddb)["pending_gsi"] == "1"
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 5))["built"] == 1
+  assert not any(c.get("stale") for c in json.loads(gmeta(ddb)["charts"]))
+  assert "pending_gsi" not in gmeta(ddb)
+
+
+def test_a_group_marked_with_nothing_waiting_is_unmarked(h):
+  s3, ddb = group_world()
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  gmeta(ddb)["pending_gsi"] = "1"  # e.g. a meta from a rollback
+  assert h.handler({"pending": True}, None, Deps(s3, ddb))["built"] == 0
+  assert "pending_gsi" not in gmeta(ddb)
+
+
+def test_the_group_pass_counts_its_builds_in_the_metric_line(h, capsys):
+  s3, ddb = waiting_group_world(h)
+  ddb.add_album("E", "W", year=2020, tracks=8)
+  capsys.readouterr()
+  h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 20))
+  line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+  assert line["groups_pending_built"] == 1 and "groups_pending_built" not in json.dumps(line["_aws"])
+
+
+def test_terraform_declares_the_groups_pending_index(h):
+  tf = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "tables.tf").read_text()
+  groups = " ".join(tf.split('resource "aws_dynamodb_table" "groups"')[1].split('\nresource "')[0].split())
+  assert f'attribute {{ name = "{h.PENDING_KEY}" type = "S" }}' in groups
+  assert re.search(
+    rf'global_secondary_index {{ name = "{h.GROUP_PENDING_INDEX}" projection_type = "KEYS_ONLY" '
+    rf'key_schema {{ attribute_name = "{h.PENDING_KEY}" key_type = "HASH" }} }}',
+    groups,
+  )
+  fn = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf").read_text()
+  assert '"${aws_s3_bucket.store.arn}/groups/*/chart_pending.json"' in fn
