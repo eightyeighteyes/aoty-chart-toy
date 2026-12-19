@@ -58,7 +58,7 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 | `docs/architecture.md` | M1 infrastructure and per-actor sequence diagrams (Mermaid): built vs planned, who reads and writes what. Keep it current when a story adds a component. |
 | `lambdas/api/` | API (AOTY-22). `api_core.py` is pure (routing, `decide_sync`, status stages, the users-row field list in its docstring); `handler.py` serves health, `POST api/users/<name>/sync`, `GET .../status` and sign-in (AOTY-47) behind an injectable `Deps`. JSON-only POSTs, `no-store` on everything. |
 | `lambdas/chart/` | Chart builder (AOTY-21). `chart_core.py` is pure (year filter, By Play, covers, pending; the chart.json format in its docstring); `handler.py` handles the sync and mb events, the `requested_at` skip and the pending pass behind an injectable `Deps`. Reads the year from the `albums` table at build time, never the index. |
-| `web/src/` | The page shell: `index.html` template, `app.css`, `app.js` (the chart page, AOTY-21/22, ported from `build_page.py`; on group pages also Weighted, listener dots and the member filter), `intro.js` (the intro page's pure rules, AOTY-23), `lastfm.js` (Last.fm album URLs, AOTY-43: see "Last.fm links"), `share.js` (share links and the share button's rules, AOTY-84: see "Sharing"), `sharecard.js` (the share image's layout, text fitting and colours as draw operations, AOTY-70: see "Share images"), `firstvisit.js` (the banner's and first visit's rules, AOTY-24), `group.js` (the group page's member re-rank, AOTY-51), `groupedit.js` (group editing's answers-to-messages map, name check, owner rule and rebuild-watch rule, AOTY-52), `theme.js` (page themes, AOTY-65: see "User themes"), `year.js` (the UTC year rules, AOTY-116: see "Years come from the clock"), `consent.js` (the shared analytics choice, AOTY-28: see "Consent"), `backgrounds.js` (the first visit's background registry and what the backgrounds share, AOTY-77:
+| `web/src/` | The page shell: `index.html` template, `app.css`, `app.js` (the chart page, AOTY-21/22, ported from `build_page.py`; on group pages also Weighted, listener dots and the member filter), `intro.js` (the intro page's pure rules, AOTY-23), `lastfm.js` (Last.fm album URLs, AOTY-43: see "Last.fm links"), `share.js` (share links and the share button's rules, AOTY-84: see "Sharing"), `sharecard.js` (the share image's layout, text fitting and colours as draw operations, AOTY-70: see "Share images"), `firstvisit.js` (the banner's and first visit's rules, AOTY-24), `group.js` (the group page's member re-rank, AOTY-51), `groupedit.js` (group editing's answers-to-messages map, name check, owner rule and rebuild-watch rule, AOTY-52), `theme.js` (page themes, AOTY-65: see "User themes"), `stylepick.js` (the theme and background pickers' shared state, AOTY-128), `year.js` (the UTC year rules, AOTY-116: see "Years come from the clock"), `consent.js` (the shared analytics choice, AOTY-28: see "Consent"), `backgrounds.js` (the first visit's background registry and what the backgrounds share, AOTY-77:
 see "Background registry"), `borealis.js` (the first aurora, ported from kamp, AOTY-67: see
 "Borealis"; loaded only when picked), `chapel.js` (kamp's colour fields, AOTY-103: see "Chapel"),
 `bokeh.js` (kamp's drifting orbs on Canvas 2D, AOTY-102: see "Bokeh"),
@@ -1086,6 +1086,17 @@ Notes:
     `ownsTheme`). A group's remembered theme is `aoty-theme:group:<slug>`, so a slug equal to a
     username never shares its key.
   - Preview: `group/full-house` signed in as alice (its owner); `bobs-crew` is bob's.
+- **One controller for both pickers (AOTY-128, 2026-12-18).** `web/src/stylepick.js`'s
+  `createStylePicker` holds what the theme and background pickers share: the target, stored and
+  picked ids, the save timer (target read when it fires), the save's moved rule, rollback and error
+  words, the remembered value and `followRename`.
+  - Each kind keeps its own `forPage`/`clear` in `app.js`, because those differ:
+    - a background's stored value is null until known, and resets on a new page;
+    - a theme falls back to the default;
+    - a background shows only once known, keeping the remembered head start;
+    - clearing a background drops a `?bg=` preview.
+  - `test_build_shell` fails if any of the old duplicated names come back. `app.js` has no runtime
+    tests, so that guard is the wiring net.
 - **Light themes (AOTY-75, 2026-11-25).** User decisions:
   - Seven light presets, named after bands and musicians, one per hue like the dark set: white
     stripes, tangerine dream, yellow magic orchestra, mint royale, the blue nile, lavender diamond,
