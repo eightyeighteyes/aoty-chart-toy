@@ -2247,6 +2247,21 @@ Notes:
   (and, for `auth.getSession`, the token answers 4, 14 and 15: anyone can send the callback a
   made-up token, which would otherwise trip the alarm at will; 13, a bad signature, counts). It is
   printed only inside a Lambda (`AWS_LAMBDA_FUNCTION_NAME`).
+- **Chart requests go through a FIFO queue** (AOTY-144, 2026-12-19), `kamp-aoty-<env>-chart.fifo`, all in one
+  message group `charts`, via `common/chartq.send_chart` (sync, mb, api) or the aws CLI (the schedule,
+  `rebuild_charts`, `beta_group`). FIFO delivers one at a time, so builds stay serial; reserved
+  concurrency stays 1, so a straggling async invoke is throttled, never run alongside. Why: with async
+  invokes every request arriving mid-run was throttled into growing back-off (staging: ~22-minute waits,
+  966 throttles an hour, while the builder was a third busy).
+  - **Every send has its own `MessageDeduplicationId`:** identical bodies are real requests (two restyles,
+    a delete after a recreate, a pending poke after a processed one). The queue's content dedup exists for
+    the Scheduler alone, which can't set an id.
+  - Mapping: batch 1, `maximum_concurrency` 2 (the floor), `ReportBatchItemFailures`; visibility = the
+    300 s timeout + 30; `maxReceiveCount` 2, then `chart-fifo-dlq.fifo` (`dlq-chart`). The handler takes
+    `{"Records"}` (each body a request, returning exactly `{"batchItemFailures"}`) or a direct event.
+  - Alarms: `chart-backlog` is the queue's `ApproximateAgeOfOldestMessage` > 30 min (replacing
+    `chart-event-age` and `chart-events-dropped`). Nothing invokes the chart function directly
+    (`tests/test_chartq.py`). Runbook: `infra/README.md`, "Chart queue".
 - **Chart requests are never dropped silently** (AOTY-140, 2026-12-19). The chart invoke config's max
   event age is 6 hours (the maximum, was 1), with an `on_failure` destination, the SQS queue
   `kamp-aoty-<env>-chart-dlq`. The chart builder drains it at the end of each run (not restyle or delete

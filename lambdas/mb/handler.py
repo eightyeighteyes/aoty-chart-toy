@@ -52,7 +52,7 @@ import time
 from collections import OrderedDict
 
 import mb_core as core
-from common import dynamo, lastfm, musicbrainz
+from common import chartq, dynamo, lastfm, musicbrainz
 from common import releaseindex as ri
 from common.config import current_year, default_year
 from common.mbmatch import needs_tracks
@@ -226,20 +226,17 @@ class ChartPoke:
 
   def __init__(self, deps, totals):
     self.deps, self.totals = deps, totals
-    self.fn = deps.env.get("CHART_FUNCTION")
+    self.url = deps.env.get("CHART_QUEUE_URL")  # the chart queue (AOTY-144), not an async invoke
     self.last, self.seen = None, 0
 
   def _due(self):
-    return self.fn and self.totals["written"] > self.seen
+    return self.url and self.totals["written"] > self.seen
 
   def _poke(self):
     self.seen = self.totals["written"]
     self.last = self.deps.mono()
-    try:
-      self.deps.lambda_.invoke(FunctionName=self.fn, InvocationType="Event", Payload=b'{"pending":true}')
+    if chartq.send_chart(self.deps.sqs, self.url, {"pending": True}):
       self.totals["chart_pokes"] += 1
-    except Exception:
-      log.exception("could not start the chart builder")
 
   def after_batch(self):
     if self._due() and (self.last is None or self.deps.mono() - self.last >= CHART_POKE_S):

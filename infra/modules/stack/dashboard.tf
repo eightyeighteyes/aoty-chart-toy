@@ -122,10 +122,10 @@ locals {
       properties = {
         title = "Chart backlog", region = local.region, period = 300, view = "timeSeries"
         metrics = [
-          ["AWS/Lambda", "AsyncEventAge", "FunctionName", local.fn["chart"], { stat = "Maximum", label = "oldest waiting build (ms)" }],
-          ["AWS/Lambda", "Throttles", "FunctionName", local.fn["chart"], { stat = "Sum", label = "throttles (expected while a build runs)", yAxis = "right" }],
+          ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.chart.name, { stat = "Maximum", label = "oldest waiting request (s)" }],
+          ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.chart.name, { stat = "Maximum", label = "requests waiting", yAxis = "right" }],
         ]
-        annotations = { horizontal = [{ label = "alarm (chart-event-age)", value = 1800000 }] }
+        annotations = { horizontal = [{ label = "alarm (chart-backlog)", value = 1800 }] }
       }
     },
 
@@ -157,9 +157,10 @@ locals {
       type = "metric", width = 8, height = 6
       properties = {
         title = "Dead-letter queues", region = local.region, stat = "Maximum", period = 300, view = "timeSeries"
-        metrics = [
-          for k, q in aws_sqs_queue.dlq : ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", q.name, { label = k }]
-        ]
+        metrics = concat(
+          [for k, q in aws_sqs_queue.dlq : ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", q.name, { label = k }]],
+          [["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.chart_dlq_fifo.name, { label = "chart" }]],
+        )
       }
     },
     {

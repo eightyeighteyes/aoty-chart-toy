@@ -38,7 +38,7 @@ import os
 import time
 
 import sync_core as core
-from common import emf, lastfm
+from common import chartq, emf, lastfm
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
 from common.config import current_year, default_year
@@ -347,12 +347,7 @@ def start_chart_build(deps, username, year, now, chart=None):
   retried event. A lost poke leaves the charts stale until the user's next sync.
   """
   payload = {"username": username, "year": year, "requested_at": now, **({"chart": chart} if chart else {})}
-  try:
-    deps.lambda_.invoke(
-      FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event", Payload=json.dumps(payload).encode()
-    )
-  except Exception:
-    log.exception("could not start the chart build for %s", _tag(username))
+  chartq.send_chart(deps.sqs, deps.env.get("CHART_QUEUE_URL"), payload)  # the chart queue (AOTY-144)
 
 
 def _profile_fields(deps, username, user, now):

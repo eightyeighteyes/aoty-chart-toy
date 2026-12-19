@@ -8,9 +8,12 @@ poke, so users who don't visit would keep the old chart. A user event without re
 forces a build. A forced member build doesn't rebuild that member's groups (a group build after
 their last sync already read them, AOTY-55), so each group gets its own event.
 
-Invokes are synchronous and one at a time: the chart Lambda has reserved concurrency 1, and async
-events left waiting behind each other could expire after an hour. A throttled invoke (a real build
-was running) is retried. Output names users by a hash only. Admin credentials (aws CLI).
+Requests go through the chart queue (AOTY-144), as every other chart request does: a direct invoke
+would race the queue's serial builds. They're paced: a request is sent only while the queue holds at
+most --max-queued, so live users' requests interleave rather than waiting behind the whole rebuild.
+The builds' outcomes aren't returned to the tool: the chart Lambda's EMF line counts them
+(ChartsBuilt / ChartFailures; the dashboard's chart widgets, or Logs Insights on
+/aws/lambda/kamp-aoty-<env>-chart). Output names users by a hash only. Admin credentials (aws CLI).
 """
 
 import argparse
@@ -18,13 +21,12 @@ import hashlib
 import json
 import subprocess
 import sys
-import tempfile
 import time
-from pathlib import Path
+import uuid
 
 REGION = "us-east-1"
-THROTTLE_RETRIES = 10
-THROTTLE_WAIT_S = 15
+GROUP = "charts"  # common/chartq.GROUP: one message group, builds stay serial
+PACE_WAIT_S = 10
 
 
 def aws(args):
@@ -53,25 +55,20 @@ def groups(env):
   return sorted(it["pk"]["S"].removeprefix("group#") for it in out["Items"])
 
 
-def invoke(env, payload):
-  """One synchronous chart run; returns its totals ({"built", "skipped", "failed", ...})."""
-  with tempfile.TemporaryDirectory() as tmp:
-    result = Path(tmp) / "out.json"
-    for attempt in range(THROTTLE_RETRIES):
-      try:
-        meta = aws(["lambda", "invoke", "--function-name", f"kamp-aoty-{env}-chart",
-                    "--invocation-type", "RequestResponse", "--cli-read-timeout", "910",
-                    "--cli-binary-format", "raw-in-base64-out", "--payload", json.dumps(payload),
-                    str(result)])  # fmt: skip
-      except subprocess.CalledProcessError as e:
-        if "TooManyRequests" in (e.stderr or "") and attempt < THROTTLE_RETRIES - 1:
-          time.sleep(THROTTLE_WAIT_S)
-          continue
-        raise
-      if meta.get("FunctionError"):
-        return {"failed": 1}
-      return json.loads(result.read_text() or "{}")
-  raise AssertionError("unreachable")
+def queue_url(env):
+  return aws(["sqs", "get-queue-url", "--queue-name", f"kamp-aoty-{env}-chart.fifo"])["QueueUrl"]
+
+
+def queued(url):
+  attrs = aws(["sqs", "get-queue-attributes", "--queue-url", url, "--attribute-names",
+               "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"])["Attributes"]  # fmt: skip
+  return int(attrs["ApproximateNumberOfMessages"]) + int(attrs["ApproximateNumberOfMessagesNotVisible"])
+
+
+def send(url, payload):
+  """One chart request on the queue, with its own deduplication id (as common/chartq.send_chart)."""
+  aws(["sqs", "send-message", "--queue-url", url, "--message-body", json.dumps(payload),
+       "--message-group-id", GROUP, "--message-deduplication-id", uuid.uuid4().hex])  # fmt: skip
 
 
 def main():
@@ -79,6 +76,8 @@ def main():
   ap.add_argument("--env", required=True, choices=["sandbox", "staging", "prod"])
   ap.add_argument("--dry-run", action="store_true", help="count what would be rebuilt; invoke nothing")
   ap.add_argument("--year", type=int, help="the chart year (default: the chart Lambda's default year)")
+  ap.add_argument("--max-queued", type=int, default=5,
+                  help="send only while the chart queue holds at most this many requests (default 5)")  # fmt: skip
   args = ap.parse_args()
 
   users, slugs = users_with_charts(args.env), groups(args.env)
@@ -86,7 +85,7 @@ def main():
   if args.dry_run:
     return 0
 
-  totals = {"built": 0, "skipped": 0, "failed": 0}
+  url = queue_url(args.env)
   # A user's every indexed chart (AOTY-119: each year and window, plus the legacy path); with --year,
   # that year's listened chart only. A group's the same way (AOTY-122: the meta's chart index).
   user_event = {"year": args.year} if args.year else {"rebuild": "all"}
@@ -95,14 +94,13 @@ def main():
     ("group", g, {"group": g, **group_event}) for g in slugs
   ]
   for i, (kind, name, payload) in enumerate(targets, 1):
-    started = time.monotonic()
-    out = invoke(args.env, payload)
-    for k in totals:
-      totals[k] += int(out.get(k) or 0)
+    while queued(url) > args.max_queued:  # paced: live requests interleave
+      time.sleep(PACE_WAIT_S)
+    send(url, payload)
     label = _tag(name) if kind == "user" else name  # group slugs are public; usernames never printed
-    print(f"  {i}/{len(targets)} {kind} {label}: {json.dumps(out)} ({time.monotonic() - started:.0f} s)")
-  print(f"done: {json.dumps(totals)}")
-  return 1 if totals["failed"] else 0
+    print(f"  {i}/{len(targets)} {kind} {label}: queued")
+  print(f"done: {len(targets)} requests queued. Their outcomes are the chart Lambda's ChartsBuilt / ChartFailures.")
+  return 0
 
 
 if __name__ == "__main__":

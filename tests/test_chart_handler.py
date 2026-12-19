@@ -1637,11 +1637,11 @@ def test_the_chart_builder_has_a_scheduled_pending_pass(h):
   block = " ".join(
     tf.split('resource "aws_scheduler_schedule" "chart_pending"')[1].split("\nresource ")[0].split()
   )
-  assert 'arn = aws_lambda_function.fn["chart"].arn' in block and "jsonencode({ pending = true })" in block
+  assert "arn = aws_sqs_queue.chart.arn" in block and "jsonencode({ pending = true })" in block  # AOTY-144
   policy = " ".join(
     tf.split('data "aws_iam_policy_document" "mb_schedule"')[1].split("\nresource ")[0].split()
   )
-  assert 'aws_lambda_function.fn["chart"].arn' in policy
+  assert "\"sqs:SendMessage\"" in policy and "aws_sqs_queue.chart.arn" in policy
 
 
 # ---- chart requests Lambda couldn't run (AOTY-140) ------------------------------------------------
@@ -1778,3 +1778,63 @@ def test_a_group_chart_with_a_waiting_member_isnt_finished(h):
   ddb.groups.pop((f"group#{GROUP}", "member#dave"))
   h.handler({"group": GROUP, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 10))
   assert json.loads(gmeta(ddb)["charts"])[0]["ready"] is True
+
+
+# ---- the chart queue (AOTY-144) ----------------------------------------------------------------
+
+
+def test_a_queue_event_runs_each_record_and_reports_failures_in_the_batch_shape(h, world, monkeypatch):
+  s3, ddb = world
+  rec = {"messageId": "m1", "body": json.dumps({"username": "alice", "requested_at": NOW - 5})}
+  out = h.handler({"Records": [rec]}, None, Deps(s3, ddb))
+  assert out == {"batchItemFailures": []} and CHART in s3.objects
+
+  def dies(*a, **kw):
+    raise RuntimeError("past _guarded")
+
+  monkeypatch.setattr(h, "_dispatch", dies)
+  junk = {"messageId": "m0", "body": "not json"}
+  out = h.handler(
+    {"Records": [junk, {"messageId": "m2", "body": json.dumps({"pending": True})}]}, None, Deps(s3, ddb)
+  )
+  assert out == {"batchItemFailures": [{"itemIdentifier": "m2"}]}  # junk is dropped, not retried
+
+
+def test_a_queued_restyle_drains_nothing(h, world):
+  s3, ddb = world
+  queue = FakeFailedQueue(record({"username": "alice"}))
+  rec = {"messageId": "m1", "body": json.dumps({"username": "alice", "restyle": True})}
+  h.handler({"Records": [rec]}, None, failed_deps(s3, ddb, queue))
+  assert queue.deleted == []
+
+
+def test_terraform_runs_the_chart_builder_from_its_fifo_queue(h):
+  root = Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack"
+  queues, fn = (root / "queues.tf").read_text(), (root / "functions.tf").read_text()
+  chart = " ".join(queues.split('resource "aws_sqs_queue" "chart"')[1].split("\nresource ")[0].split())
+  assert "fifo_queue = true" in chart and "content_based_deduplication = true" in chart
+  assert (
+    "visibility_timeout_seconds = local.functions.chart.timeout + 30" in chart
+    and "maxReceiveCount = 2" in chart
+  )
+  mapping = " ".join(
+    fn.split('resource "aws_lambda_event_source_mapping" "chart"')[1].split("\nresource ")[0].split()
+  )
+  assert "event_source_arn = aws_sqs_queue.chart.arn" in mapping and "batch_size = 1" in mapping
+  assert (
+    'function_response_types = ["ReportBatchItemFailures"]' in mapping
+    and "maximum_concurrency = 2" in mapping
+  )
+  assert re.search(
+    r"chart\s*=\s*\{\s*timeout\s*=\s*300,\s*memory\s*=\s*512,\s*reserved\s*=\s*1\s*\}", fn
+  )  # still 1
+  assert "{ actions = local.queue_consume, resources = [aws_sqs_queue.chart.arn] }" in fn
+  assert "CHART_QUEUE_URL = aws_sqs_queue.chart.url" in fn
+  sched = (root / "schedule.tf").read_text()
+  target = " ".join(sched.split('resource "aws_scheduler_schedule" "chart_pending"')[1].split()).split(
+    "depends_on"
+  )[0]
+  assert "arn = aws_sqs_queue.chart.arn" in target and 'message_group_id = "charts"' in target
+  alarms = (root / "alarms.tf").read_text()
+  assert "chart-event-age" not in alarms and "chart-events-dropped" not in alarms
+  assert "QueueName = aws_sqs_queue.chart.name" in alarms and "aws_sqs_queue.chart_dlq_fifo.name" in alarms

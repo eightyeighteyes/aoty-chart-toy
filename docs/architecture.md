@@ -282,14 +282,14 @@ sequenceDiagram
   end
   API->>G: TransactWriteItems: meta (owner, count < 25, +1, chart_requested_at) + member item
   API->>Q: their sync, through POST sync's own path (cooldown, pause_syncs)
-  API-)CB: {"group", "requested_at"}
+  API-)CB: {"group", "requested_at"} (via the chart queue)
   API-->>O: 201 {member, sync: queued | cooldown | in_progress | paused | not_queued}
   CB->>G: meta + members (consistent): chart_built_at covers requested_at? skip
   CB->>S3: data/groups/<id>/chart.json, then its og.html (link preview, AOTY-85)
   CB->>G: chart_built_at = the chart_requested_at it read first
   O->>API: DELETE api/groups/<id>
   API->>G: one transaction: meta (owner, count unchanged) and every member item
-  API-)CB: {"group", "deleted": true}
+  API-)CB: {"group", "deleted": true} (via the chart queue)
   CB->>S3: delete the chart and its og.html (unless the slug is a group again by now)
 ```
 
@@ -364,7 +364,7 @@ sequenceDiagram
   SW->>AT: BatchGetItem: which albums are dated already?
   SW->>HQ: undated albums: top 150 to hot, the rest to cold
   SW-)MB: async invoke {}
-  SW-)CB: {"username", "requested_at"}
+  SW-)CB: {"username", "requested_at"} (via the chart queue, AOTY-144)
 
   Note over MB: Reserved concurrency 1: a second invoke waits (throttled, retried by Lambda)
   MB->>ST: index/current.json (re-read at most hourly)
@@ -380,7 +380,7 @@ sequenceDiagram
     MB->>AT: write year, type, tracks (a confirmed miss = null year)
     MB->>HQ: delete the resolved messages
   end
-  MB-)CB: {"pending": true}: after the first batch that writes, then at most once a minute, and at the end
+  MB-)CB: {"pending": true} (via the chart queue): after the first batch that writes, then at most once a minute, and at the end
   Note over MB: Messages left when time ran short: work_left in the log. The 5-minute schedule<br/>(or a start throttled behind this run) begins the next run. It never invokes itself (AOTY-58).
 ```
 
@@ -482,11 +482,11 @@ sequenceDiagram
   participant S3 as site bucket
 
   alt after a sync
-    SW-)CB: {"username", "requested_at"}
+    SW-)CB: {"username", "requested_at"} (via the chart queue, AOTY-144)
     CB->>U: chart_built_at newer than requested_at?
     Note over CB: yes: skip (a repeated or retried event)
   else while albums resolve
-    MB-)CB: {"pending": true}
+    MB-)CB: {"pending": true} (via the chart queue)
     CB->>U: Query the sparse pending GSI (AOTY-127)
     CB->>ST: chart_pending.json per user
     CB->>AT: keys-only BatchGet: any pending album answered?
@@ -527,7 +527,7 @@ sequenceDiagram
   B->>API: POST api/users/u/theme {theme} (800 ms after the last pick)
   API->>API: session_user is u, theme is a common.themes id, group_writes on
   API->>U: SET theme, theme_set_at (only if the row exists)
-  API-)CB: {"username": u, "restyle": true}
+  API-)CB: {"username": u, "restyle": true} (via the chart queue)
   CB->>U: theme, chart_built_at (the row, never the event)
   CB->>S3: get data/users/u/chart.json
   CB->>S3: put it back with "theme" (Cache-Control no-cache)
@@ -544,3 +544,11 @@ A group's theme (AOTY-76) takes the same path with `POST api/groups/<id>/theme`:
 Lambda's `{"group": id, "restyle": true}` copies the meta's theme into `data/groups/<id>/chart.json`.
 A rename copies the meta, theme included; a theme saved during a rename cancels its transaction,
 which retries with the new value.
+
+## The chart queue (AOTY-144)
+
+Every request to the chart builder (sync's, the mb lane's pending pokes, the api's restyles, creates,
+rebuilds and deletes, the 10-minute schedule, `rebuild_charts`) is a message on `kamp-aoty-<env>-chart.fifo`,
+all in one message group, `charts`. FIFO delivers that group one message at a time, so builds stay serial
+(reserved concurrency stays 1), and nothing is throttled into Lambda's async back-off, which made requests
+wait ~22 minutes on staging. A request whose run fails twice goes to `chart-fifo-dlq.fifo` (alarmed).
