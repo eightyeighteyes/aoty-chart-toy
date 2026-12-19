@@ -1207,7 +1207,7 @@
     const queue = fv.makeQueue();
     const baseTitle = document.title;
     let delay = POLL_FIRST_MS, timer = null, stopped = false, datingSince = null, watchFrom = null, retries = 0;
-    let stalledSince = null;
+    let stalledSince = null, lateUntil = 0;
     // Keep checking (AOTY-133): when this watcher started polling quietly for a chart still being
     // filled in (firstvisit.checkingNext); null until then.
     let checkingSince = null;
@@ -1263,9 +1263,11 @@
         track("event", "first_visit_end", {result: end});
         const [title, text] = fv.endMessage(end, routeWindow().year, s, isPastPage());
         state(title, text, false);
-        if (end === "stalled") {
-          // Not an end after all: the chart keeps pressing, so keep watching, quietly (AOTY-79).
+        if (end === "stalled" || end === "late") {
+          // Not an end after all: the chart keeps pressing, so keep watching, quietly (AOTY-79). A late
+          // chart (AOTY-143) is watched for as long as its request can still run: 6 hours past the sync.
           stalledSince = Date.now();
+          lateUntil = end === "late" ? (s.finished_at ? s.finished_at * 1000 : Date.now()) + fv.LATE_MAX_MS : 0;
           waitingStage = null;  // the wait is over as far as wait_abandoned goes
           say("");
           document.title = baseTitle;
@@ -1295,7 +1297,12 @@
         stop("");
         return true;
       }
-      if (Date.now() - stalledSince > STALLED_WATCH_MS) { stop(""); return true; }
+      if (Date.now() - stalledSince > STALLED_WATCH_MS) {
+        // A late chart keeps being looked for, every 5 minutes, while its request can still run (AOTY-143).
+        if (Date.now() < lateUntil) { schedule(fv.CHECKING_SLOW_MS); return true; }
+        stop("");
+        return true;
+      }
       schedule(POLL_DATING_MS);
       return true;
     }

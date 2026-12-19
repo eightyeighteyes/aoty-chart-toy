@@ -767,6 +767,15 @@ not daily totals from paging scrobbles (the story text was revised to match).
 - Counts say "plays", not "scrobbles": charts leave out album-less scrobbles.
 - Ends: every album checked and none from the year ("none"); the chart stopped rebuilding with
   albums unchecked, or 10 minutes passed ("stalled").
+- **"late"** (AOTY-143, 2026-12-19): the sync finished but its chart hasn't been built yet. On staging the
+  chart builder's requests waited up to ~22 minutes while the status reported `building` for only 5
+  (`BUILDING_MAX`), so a page with no chart said "couldn't build a chart this time" and a reload showed
+  it fine. Now idle with no album totals and a sync finished within 6 hours (`fv.LATE_MAX_MS`, the chart
+  request's lifetime since AOTY-140), or a watch timeout while `building`, says "making your chart… this
+  page will catch up on its own" and watches quietly (every 30 s for 30 minutes, then every 5 until 6 h
+  past the sync). Past 6 h, or with no finished sync, `gaveUp` is honest. No server change: a 6 h
+  `building` would hide "ready to see your chart?" for members synced only by group visits.
+  Preview: `serve_shell.py`, `user/late1`.
 - **Never send people away to come back** (user, 2026-11-25: "they'll never come back"; AOTY-79).
   The queue line says "stay put: it starts the moment you're up." "stalled" isn't a real
   end: its panel says "this page will catch up on its own", and the page keeps polling every 30 s

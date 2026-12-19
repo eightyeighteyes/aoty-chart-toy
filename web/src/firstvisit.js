@@ -190,12 +190,20 @@
   // Why a first visit stops waiting, or null to keep going. timedOut: the page's watch ran out.
   //   none    every album is checked and none came out this year
   //   stalled  the chart stopped rebuilding with albums still unchecked, or the watch ran out
-  function firstVisitEnd(s, timedOut) {
+  // "late" (AOTY-143): the sync is done but its chart hasn't been built yet. The chart builder's requests
+  // can wait minutes behind others, and a chart request lives LATE_MAX_MS (AOTY-140), so a finished sync
+  // with no chart within that is a chart on its way, never "couldn't build". Past it, null: the page's
+  // gaveUp is honest then. now: ms (Date.now()); s.finished_at: seconds.
+  const LATE_MAX_MS = 6 * 3600 * 1000;
+  function firstVisitEnd(s, timedOut, now = Date.now()) {
     const a = (s && s.albums) || {};
     if (s && s.stage === "idle" && a.total != null) {
       if ((a.checked || 0) >= a.total && !a.hits) return "none";
       if ((a.checked || 0) < a.total) return "stalled";
     }
+    const fresh = !!s && Number.isFinite(s.finished_at) && now - s.finished_at * 1000 < LATE_MAX_MS;
+    if (s && s.stage === "idle" && a.total == null && fresh) return "late";
+    if (timedOut && s && s.stage === "building") return "late";
     return timedOut ? "stalled" : null;
   }
 
@@ -209,6 +217,10 @@
       const read = `we read ${plural(plays, "play", "plays")} and checked every album: none came out in ${year}.`;
       return ["no " + year + " albums here yet",
               past ? read : read + " play a few of this year's records and your chart fills in on your next visit."];
+    }
+    if (kind === "late") {
+      return ["making your chart",
+              "it's taking longer than usual. it's still going, and this page will catch up on its own."];
     }
     return ["still checking release years",
             "this one's taking longer than usual. it's still going, and this page will catch up on its own."];
@@ -297,7 +309,8 @@
 
   const api = {isFirstVisit, describe, makeProgress, soFar, firstVisitEnd, endMessage, makeQueue, waitText,
                queueLines, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
-               CHECKING_POLL_MS, CHECKING_FOR_MS, CHECKING_SLOW_MS, checkingNext, checkingReset, nudgeOffer};
+               CHECKING_POLL_MS, CHECKING_FOR_MS, CHECKING_SLOW_MS, checkingNext, checkingReset, nudgeOffer,
+               LATE_MAX_MS};
   root.aotyFirstVisit = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

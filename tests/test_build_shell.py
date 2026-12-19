@@ -561,3 +561,15 @@ def test_a_long_check_offers_a_finished_year_instead_of_going_quiet(tmp_path):
   html = (tmp_path / "web" / "index.html").read_text()
   assert "aoty-checking-ms" not in html  # a preview knob: never in a real build
   assert 'id="groups-cta" aria-labelledby="groups-cta-title" tabindex="-1"' in html
+
+
+def test_a_late_chart_is_watched_not_called_a_failure(tmp_path):
+  # AOTY-143: firstvisit's "late" goes into the quiet watch like "stalled", and keeps looking for as long
+  # as the chart's request can still run; only a page past that (or with no sync) reaches gaveUp.
+  js = (bs.SRC / "app.js").read_text()
+  first = _fn(js, "watchSync")
+  assert 'if (end === "stalled" || end === "late") {' in first
+  assert (
+    "fv.LATE_MAX_MS" in first
+    and "if (Date.now() < lateUntil) { schedule(fv.CHECKING_SLOW_MS); return true; }" in first
+  )
