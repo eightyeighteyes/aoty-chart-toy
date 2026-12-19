@@ -125,10 +125,14 @@ class AWS:
       self.albums[(item["artist_key"]["S"], item["title_key"]["S"])] = item
     return {}
 
-  def query(self, TableName, **kw):
+  def query(self, TableName, IndexName=None, **kw):
+    if TableName == "users" and IndexName == "pending":  # the sparse pending GSI (AOTY-127)
+      rows = [r for r in self.users.values() if r.get("pending_gsi") == "1"]
+      return {"Items": [dynamo.to_item({"username": r["username"]}) for r in rows]}
     return {"Items": []}  # no groups
 
   def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
+    # Only the chart builder's one-time GSI migration Scans (AOTY-127).
     rows = [
       r
       for r in self.users.values()

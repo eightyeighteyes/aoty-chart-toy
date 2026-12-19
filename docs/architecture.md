@@ -504,9 +504,8 @@ sequenceDiagram
 
 Reserved concurrency 1 runs builds one at a time, so a build that read older data can't
 overwrite a newer chart. The year comes from the `albums` table at build time, so a re-check
-that corrects an album reaches the chart at the user's next sync. The pending pass Scans the
-users table, which is fine at M1's scale; past a few thousand users, a sparse GSI on
-`chart_pending` replaces it.
+that corrects an album reaches the chart at the user's next sync. The pending pass Queries the
+users table's sparse `pending` GSI (AOTY-127): only rows with a chart waiting carry `pending_gsi`.
 
 ### Page themes (AOTY-65)
 

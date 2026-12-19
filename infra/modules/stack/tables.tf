@@ -9,6 +9,23 @@ resource "aws_dynamodb_table" "users" {
     name = "username"
     type = "S"
   }
+  attribute {
+    name = "pending_gsi"
+    type = "S"
+  }
+
+  # The chart builder's pending pass (AOTY-127): rows carry pending_gsi = "1" only while a chart of
+  # theirs waits on albums (pending_charts > 0), so a Query reads just those, not the whole table.
+  # One constant key value is fine here: writes come from the chart Lambda alone (concurrency 1).
+  # lambdas/chart/handler.py's PENDING_INDEX / PENDING_KEY name the same (a test reads this file).
+  global_secondary_index {
+    name            = "pending"
+    projection_type = "KEYS_ONLY"
+    key_schema {
+      attribute_name = "pending_gsi"
+      key_type       = "HASH"
+    }
+  }
 
   # Only rows that set expires_at expire: the api's not_found rows for names Last.fm doesn't
   # know (AOTY-22), so typos and junk names don't pile up. Real users never set it.
@@ -20,7 +37,8 @@ resource "aws_dynamodb_table" "users" {
   deletion_protection_enabled = var.environment == "prod"
 }
 
-# Guardrail counters (AOTY-26), apart from users because the chart builder Scans that table:
+# Guardrail counters (AOTY-26), apart from users so the users table holds only users (rebuild_charts
+# and sandbox_reset Scan it; the chart builder's pending pass did until AOTY-127):
 #   ip#<hash>#<hour>  {names: string set of hashed usernames, expires_at}  the per-IP new-name limit
 #   queue             {joined, started}  queue tickets handed out and used up (queue position), and
 #                     {first_syncs, first_sync_seconds}  measured first-sync time (estimated wait)
