@@ -107,3 +107,52 @@ def member_state(row):
   if state in ACTIVE and not row.get("chart_built_at"):
     return "waiting"
   return "ready"
+
+
+# ---- a group visit's sync claims (AOTY-122) -------------------------------------------------------
+# A group page for any (year, window) syncs its members, so a visitor walking the picker could queue
+# 25 members' syncs per window. User decision (2026-12-18): a group claims at most WINDOWS_PER_HOUR
+# windows an hour, at least CLAIM_SPACING_S apart, so the claims don't all land in the same minutes.
+# Each window also keeps its own cooldown (group_sync_cooldown_seconds). AOTY-123 may make these SSM
+# knobs. On the meta: `sync_requested_at[_<year>][a]` per window (2026's listened window keeps the
+# name every meta had), `claims` (the last hour's claim times, a comma-separated string) and
+# `last_claim_at`, which a claim's write is conditioned on.
+
+WINDOWS_PER_HOUR = 3
+CLAIM_SPACING_S = 1200
+CLAIM_HOUR_S = 3600
+LEGACY_YEAR = 2026  # as common/yearfields
+
+
+def claim_field(year, all_):
+  """The meta field holding one window's last claim."""
+  if int(year) == LEGACY_YEAR and not all_:
+    return "sync_requested_at"
+  return f"sync_requested_at_{int(year)}{'a' if all_ else ''}"
+
+
+def recent_claims(meta, now):
+  """The claim times within the last hour, oldest first."""
+  out = []
+  for part in str((meta or {}).get("claims") or "").split(","):
+    try:
+      t = int(part)
+    except ValueError:
+      continue
+    if now - CLAIM_HOUR_S < t <= now:
+      out.append(t)
+  return sorted(out)
+
+
+def claim_refusal(meta, field, now, cooldown):
+  """None when a visit may claim this window now, else why not: "cooldown" (this window was
+  claimed within its cooldown), "spacing" (another claim within CLAIM_SPACING_S) or "hourly"
+  (WINDOWS_PER_HOUR claims in the last hour). The api answers all three as a cooldown."""
+  meta = meta or {}
+  if int(meta.get(field) or 0) > now - cooldown:
+    return "cooldown"
+  if int(meta.get("last_claim_at") or 0) > now - CLAIM_SPACING_S:
+    return "spacing"
+  if len(recent_claims(meta, now)) >= WINDOWS_PER_HOUR:
+    return "hourly"
+  return None

@@ -12,6 +12,8 @@ item thanks to ReturnValuesOnConditionCheckFailure). TransactionConflict, anothe
 the same items at that moment, is retried a few times before it's raised.
 """
 
+import json
+
 from common import dynamo
 from common import groups as g
 
@@ -358,6 +360,8 @@ def rename(deps, slug, new_slug, name, owner, now):
     # sync_requested_at stays: it's the same members, synced just as recently.
     fields = {k: v for k, v in meta.items() if k not in ("pk", "sk", "chart_built_at", "chart_read_at")}
     fields |= {"name": name, "updated_at": now, "chart_requested_at": now}
+    if meta.get("charts"):  # every year's chart (AOTY-122), its stamps cleared for the same reason
+      fields["charts"] = _cleared_charts(meta["charts"])
     items = [_meta_put(new_slug, fields),
              _meta_delete(slug, owner, meta.get("member_count", 0), meta.get("theme_set_at"),
                           meta.get("background_set_at"))]  # fmt: skip
@@ -372,46 +376,74 @@ def rename(deps, slug, new_slug, name, owner, now):
   raise Changed(slug)
 
 
+def _cleared_charts(raw):
+  """The meta's chart index (a JSON string, kept by the chart builder) with only (year, all) kept."""
+  try:
+    charts = json.loads(raw)
+  except (TypeError, ValueError):
+    return "[]"
+  kept = [
+    {"year": c["year"], "all": bool(c.get("all"))} for c in charts if isinstance(c, dict) and "year" in c
+  ]
+  return json.dumps(kept, separators=(",", ":"))
+
+
 # ---- a visit's member syncs (AOTY-55) -------------------------------------------------------
 #
 # The meta's sync_requested_at is the group's cooldown: claimed atomically, so a burst of visits
 # to a shared link queues the members once.
 
-CLAIM_SYNC = (
-  "attribute_exists(pk) AND (attribute_not_exists(sync_requested_at) OR sync_requested_at <= :cool)"
-)
-RELEASE_SYNC = "sync_requested_at = :now"
+# A claim's write is conditioned on last_claim_at as the visit read it (AOTY-122), so two visits
+# racing for the group's hourly allowance can't both win: the loser reads as a cooldown.
+CLAIM_FIRST = "attribute_exists(pk) AND attribute_not_exists(last_claim_at)"
+CLAIM_NEXT = "attribute_exists(pk) AND last_claim_at = :last"
+RELEASE_SYNC = "last_claim_at = :now"
 
 
-def claim_sync(deps, slug, now, cooldown):
-  """(True, previous sync_requested_at or 0) when this visit may sync the members, else
-  (False, "cooldown") or (False, "missing") for no such group."""
+def claim_sync(deps, slug, meta, now, cooldown, year, all_):
+  """(True, what the claim replaced) when this visit may sync the members for (year, all_), else
+  (False, "cooldown") or (False, "missing") for no such group. meta: the group's meta as the visit
+  read it (consistently). The rule is common/groups.claim_refusal: this window's cooldown, one claim
+  per CLAIM_SPACING_S and WINDOWS_PER_HOUR claims an hour."""
+  field = g.claim_field(year, all_)
+  if g.claim_refusal(meta, field, now, cooldown):
+    return False, "cooldown"
+  claims = ",".join(str(t) for t in g.recent_claims(meta, now) + [now])
+  last = meta.get("last_claim_at")
+  values = {":now": now, ":c": claims, **({":last": last} if last is not None else {})}
   try:
-    out = deps.ddb.update_item(
+    deps.ddb.update_item(
       TableName=_table(deps), Key=_key(slug, g.META),
-      UpdateExpression="SET sync_requested_at = :now",
-      ConditionExpression=CLAIM_SYNC,
-      ExpressionAttributeValues=dynamo.to_item({":now": now, ":cool": now - cooldown}),
-      ReturnValues="UPDATED_OLD", ReturnValuesOnConditionCheckFailure="ALL_OLD",
+      UpdateExpression="SET #f = :now, claims = :c, last_claim_at = :now",
+      ConditionExpression=CLAIM_NEXT if last is not None else CLAIM_FIRST,
+      ExpressionAttributeNames={"#f": field}, ExpressionAttributeValues=dynamo.to_item(values),
+      ReturnValuesOnConditionCheckFailure="ALL_OLD",
     )  # fmt: skip
   except Exception as e:
     if _code(e) != "ConditionalCheckFailedException":
       raise
     old = (getattr(e, "response", None) or {}).get("Item")
     return False, ("cooldown" if old else "missing")
-  old = dynamo.from_item((out or {}).get("Attributes") or {})
-  return True, old.get("sync_requested_at") or 0
+  return True, {
+    "field": field,
+    "at": meta.get(field) or 0,
+    "claims": meta.get("claims") or "",
+    "last": last or 0,
+  }
 
 
 def release_sync(deps, slug, now, previous):
   """Give the claim back after a visit that queued nobody because the sends failed, so the next
-  visit tries again. Only our own claim: a later visit's is left alone. True if released."""
+  visit tries again: the window's stamp, the hour's claims and the spacing. Only our own claim: a
+  later visit's is left alone. True if released."""
   try:
     deps.ddb.update_item(
       TableName=_table(deps), Key=_key(slug, g.META),
-      UpdateExpression="SET sync_requested_at = :prev",
-      ConditionExpression=RELEASE_SYNC,
-      ExpressionAttributeValues=dynamo.to_item({":now": now, ":prev": previous or 0}),
+      UpdateExpression="SET #f = :at, claims = :c, last_claim_at = :last",
+      ConditionExpression=RELEASE_SYNC, ExpressionAttributeNames={"#f": previous["field"]},
+      ExpressionAttributeValues=dynamo.to_item(
+        {":now": now, ":at": previous["at"], ":c": previous["claims"], ":last": previous["last"]}
+      ),
     )  # fmt: skip
   except Exception as e:
     if _code(e) != "ConditionalCheckFailedException":

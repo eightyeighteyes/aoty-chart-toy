@@ -132,13 +132,16 @@ class FakeDDB:
   ):  # fmt: skip
     if TableName == "groups":
       assert ConditionExpression == "attribute_exists(pk)"
-      assert UpdateExpression in ("SET chart_read_at = :r", "SET chart_read_at = :r, chart_built_at = :t")
+      assert UpdateExpression in (
+        "SET chart_read_at = :r", "SET chart_read_at = :r, chart_built_at = :t",
+        "SET charts = :c",  # the group's chart index (AOTY-122)
+      )  # fmt: skip
       key = (Key["pk"]["S"], Key["sk"]["S"])
       if key not in self.groups:
         raise ConditionFailed()
       for part in UpdateExpression.removeprefix("SET ").split(", "):
         field, value = part.split(" = ")
-        self.groups[key][field] = int(ExpressionAttributeValues[value]["N"])
+        self.groups[key][field] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
       return
     row = self.users.setdefault(Key["username"]["S"], {"username": Key["username"]["S"]})
     if ConditionExpression is not None:  # only the earliest_year floor's (AOTY-116)
@@ -1155,3 +1158,130 @@ def test_only_the_default_listened_chart_removes_the_first_visit_wall(h):
   assert "preview" in ddb.users["alice"]
   h.handler({"username": "alice"}, None, Deps(s3, ddb))
   assert "preview" not in ddb.users["alice"]
+
+
+# ---- group charts for any year and window (AOTY-122) -------------------------------------------
+
+FIXTURE = Path(__file__).resolve().parent.parent / "web/test/fixtures/group_since_release.json"
+
+
+def gpath(year=None, all_=False, name="chart.json"):
+  window = f"{year}/{'all/' if all_ else ''}" if year else ""
+  return ("site", f"toys/aoty-test/data/groups/{GROUP}/{window}{name}")
+
+
+def group_history_world():
+  """alice (registered 2019) and bob (2020) in one group; 2020 albums played 2019, 2020 and 2026."""
+  s3, ddb = FakeS3(), FakeDDB()
+  ddb.add_group(GROUP, ["alice", "bob"], name="the server")
+  s3.put_store({("A", "X"): 50}, username="alice", year=2019)
+  s3.put_store({("A", "X"): 4, ("B", "Y"): 3, ("C", "Z"): 1}, username="alice", year=2020)
+  s3.put_store({("A", "X"): 6, ("B", "Y"): 30, ("D", "Now"): 9}, username="alice")
+  s3.put_store({("A", "X"): 1, ("C", "Z"): 7}, username="bob", year=2020)
+  s3.put_store({("B", "Y"): 2}, username="bob")
+  ddb.add_album("A", "X", year=2020, tracks=10)
+  ddb.add_album("B", "Y", year=2020, tracks=12)
+  ddb.add_album("C", "Z", year=2020, tracks=4)
+  ddb.add_album("D", "Now")
+  for u, reg in (("alice", 2019), ("bob", 2020)):
+    row = {"username": u, "registered_year": reg, "state": "done", "last_synced_at": NOW - 99,
+           "sync_finished_at": NOW - 90}  # fmt: skip
+    for y in range(reg, 2026):
+      row |= {f"state_{y}": "done", f"last_synced_at_{y}": NOW - 99, f"sync_finished_at_{y}": NOW - 90}
+    ddb.users[u] = row
+  return s3, ddb
+
+
+def _names(chart, ranking):
+  return [chart["albums"][i]["album"] for i, _ in chart["rankings"][ranking]]
+
+
+def test_group_charts_for_a_year_and_since_release_sum_the_right_years(h):
+  s3, ddb = group_history_world()
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}):
+    assert h.handler({"group": GROUP, "chart": chart}, None, Deps(s3, ddb))["built"] == 1
+  listened, since = s3.json(gpath(2020)), s3.json(gpath(2020, True))
+
+  def plays(c, name):
+    album = next(a for a in c["albums"] if a["album"] == name)
+    return {c["members"][int(k)]: v for k, v in album["by"].items()}
+
+  # The positive control: alice's 2019 plays (before release) count in neither; 2026's only since release.
+  assert plays(listened, "X") == {"alice": 4, "bob": 1} and plays(since, "X") == {"alice": 10, "bob": 1}
+  assert plays(since, "Y") == {"alice": 33, "bob": 2} and "Now" not in _names(since, "album")
+  assert (listened["all"], since["all"], since["year"]) == (False, True, 2020)
+  assert f"/group/{GROUP}/2020/all" in s3.objects[gpath(2020, True, "og.html")].decode()
+  assert gpath() not in s3.objects  # the legacy path is the default year's alone
+  index = json.loads(ddb.groups[(f"group#{GROUP}", "meta")]["charts"])
+  assert {(c["year"], c["all"]) for c in index} == {(2020, False), (2020, True)}
+
+
+def test_a_members_view_of_a_since_release_group_chart_is_their_own_chart(h):
+  """Positive control (plan item 7), checked here and by web/test/group.test.mjs: the member re-rank
+  of a group_core chart equals that member's own chart_core since-release order, over the same
+  summed plays. This test builds both from the stores and keeps the committed fixture equal; the
+  node test runs group.js's rows() on it. AOTY_REGEN=1 rewrites the fixture."""
+  import os
+
+  s3, ddb = group_history_world()
+  h.handler({"group": GROUP, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  h.handler({"username": "alice", "year": 2020, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  group, own = s3.json(gpath(2020, True)), s3.json(path(2020, True))
+  fixture = {"group": group, "member": "alice", "expected": _names(own, "album")}
+  assert fixture["expected"] == ["Y", "X", "Z"]  # 33/12, 10/10, 1/4: tie-free
+  if os.environ.get("AOTY_REGEN"):
+    FIXTURE.write_text(json.dumps(fixture, indent=1, sort_keys=True) + "\n")
+  committed = json.loads(FIXTURE.read_text())
+  assert committed["expected"] == fixture["expected"]
+  assert committed["group"]["albums"] == group["albums"] and committed["group"]["members"] == group["members"]
+
+
+def test_a_members_sync_rebuilds_the_group_charts_that_read_its_year(h):
+  s3, ddb = group_history_world()
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}):
+    h.handler({"group": GROUP, "chart": chart}, None, Deps(s3, ddb))
+  before = dict(s3.objects)
+  ddb.users["bob"]["sync_finished_at"] = NOW + 10  # bob's 2026 just synced
+  h.handler({"username": "bob", "year": 2026, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 20))
+  assert s3.objects[gpath(2020, True)] != before[gpath(2020, True)]  # reads 2026: rebuilt
+  assert s3.objects[gpath(2020)] == before[gpath(2020)]  # doesn't: untouched
+  assert gpath(2026) in s3.objects and gpath() in s3.objects  # the default chart, and its legacy path
+
+
+def test_a_group_visits_member_sync_never_makes_a_user_chart(h):
+  s3, ddb = group_history_world()
+  ev = {
+    "username": "bob",
+    "year": 2020,
+    "requested_at": NOW,
+    "chart": {"year": 2020, "all": True, "origin": "group"},
+  }
+  h.handler(ev, None, Deps(s3, ddb))
+  assert not any(k[1].startswith("toys/aoty-test/data/users/bob/") for k in s3.objects)
+  assert gpath(2020, True) not in s3.objects  # nor a group chart nobody built
+
+
+def test_rebuild_all_and_restyle_reach_every_group_chart(h):
+  s3, ddb = group_history_world()
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}):
+    h.handler({"group": GROUP, "chart": chart}, None, Deps(s3, ddb))
+  for k in (gpath(2020), gpath(2020, True)):
+    del s3.objects[k]
+  h.handler({"group": GROUP, "rebuild": "all"}, None, Deps(s3, ddb))
+  assert gpath(2020) in s3.objects and gpath(2020, True) in s3.objects and gpath(2026) in s3.objects
+  ddb.groups[(f"group#{GROUP}", "meta")]["theme"] = "kamp"
+  h.handler({"group": GROUP, "restyle": True}, None, Deps(s3, ddb))
+  assert all(
+    s3.json(k).get("theme") == "kamp" for k in (gpath(), gpath(2020), gpath(2020, True), gpath(2026))
+  )
+
+
+def test_deleting_a_group_removes_every_years_files(h):
+  s3, ddb = group_history_world()
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}, {"year": 2026}):
+    h.handler({"group": GROUP, "chart": chart}, None, Deps(s3, ddb))
+  charts = [{"year": 2020, "all": False}, {"year": 2020, "all": True}]
+  for k in [k for k in ddb.groups if k[0] == f"group#{GROUP}"]:
+    del ddb.groups[k]
+  h.handler({"group": GROUP, "deleted": True, "charts": charts}, None, Deps(s3, ddb))
+  assert not any(k[1].startswith(f"toys/aoty-test/data/groups/{GROUP}/") for k in s3.objects)

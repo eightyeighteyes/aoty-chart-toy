@@ -720,7 +720,14 @@ def _json_body(event):
 
 def _group_dispatch(deps, event, headers, action, arg, ip, trusted, info):
   if action == "group_get":
-    return group_get(deps, arg) if grp.SLUG_RE.match(arg) else _response(404, {"error": "no such group"})
+    if not grp.SLUG_RE.match(arg):
+      return _response(404, {"error": "no such group"})
+    query = event.get("queryStringParameters") or {}
+    try:  # ?year=&all= (AOTY-122): the members' states for that window
+      window = core.parse_window(query.get("year"), query.get("all"), int(deps.clock()))
+    except core.BadYear:
+      return _response(400, {"error": "bad year"})
+    return group_get(deps, arg, *window)
   if action == "group_sync":  # public, and on where group writes are off: it's syncs, not edits
     if not headers.get("content-type", "").lower().startswith("application/json"):
       info["group"] = "not_json"
@@ -728,7 +735,16 @@ def _group_dispatch(deps, event, headers, action, arg, ip, trusted, info):
     if not grp.SLUG_RE.match(arg):
       info["group"] = "missing"
       return _response(404, {"error": "no such group"})
-    return group_sync(deps, arg, info)
+    body = _json_body(event)
+    if body is None:
+      info["group"] = "bad_json"
+      return _response(400, {"error": "bad body"})
+    try:  # {"year", "all"} (AOTY-122); none is the default year
+      window = core.parse_window(body.get("year"), body.get("all"), int(deps.clock()))
+    except core.BadYear:
+      info["group"] = "bad_year"
+      return _response(400, {"error": "bad year"})
+    return group_sync(deps, arg, info, *window)
   if action in core.GROUP_WRITES:
     if deps.env.get("GROUP_WRITES") != "true":
       info["group"] = "disabled"
@@ -823,16 +839,20 @@ def _refused(word, info):
   return _response(*_REFUSALS[word])
 
 
-def group_get(deps, slug):
+def group_get(deps, slug, year=None, all_=False):
   meta, members = groups_store.load(deps, slug)
   if meta is None:
     return _response(404, {"error": "no such group"})
   rows, now = _get_users(deps, members), int(deps.clock())
-  # The default year's fields: group pages are one year until AOTY-122.
-  views = {m: yf.view(rows.get(m, {}), default_year(now)) for m in members}
-  ready = sum(1 for m in members if grp.member_state(views[m]) == "ready")
-  # syncing (AOTY-55): members with a sync queued or running, so the page knows to look again.
-  syncing = sum(1 for m in members if core.decide_sync(views[m], now, 0) == "in_progress")
+  year = year or default_year(now)
+  # A member is ready for (year, all) when every listening year the window reads is (AOTY-122), and
+  # syncing while any of them is queued or running (AOTY-55), so the page knows to look again.
+  ready = syncing = 0
+  for m in members:
+    row = rows.get(m, {})
+    views = [yf.view(row, y) for y in core.listening_years(year, all_, now, row.get("registered_year"))]
+    ready += all(grp.member_state(v) == "ready" for v in views)
+    syncing += any(core.decide_sync(v, now, 0) == "in_progress" for v in views)
   out = {"id": slug, "name": meta.get("name", ""), "owner": meta.get("owner"), "members": members,
          "ready": ready, "total": len(members), "syncing": syncing}  # fmt: skip
   # The owner's page theme (AOTY-76): fresher than a chart.json the restyle hasn't reached.
@@ -845,7 +865,10 @@ def group_get(deps, slug):
   return _response(200, out)
 
 
-def group_sync(deps, slug, info):
+GROUP_VISIT_BUDGET_S = 20  # of the api's 30 s: members left over wait for the next claim (AOTY-122)
+
+
+def group_sync(deps, slug, info, year=None, all_=False):
   """POST groups/<id>/sync (AOTY-55): a visit to the group's page queues its members' syncs.
 
   At most once per group_sync_cooldown_seconds (the meta's sync_requested_at, claimed atomically),
@@ -854,15 +877,26 @@ def group_sync(deps, slug, info):
   Members who are not_found, private or blocking group adds are skipped. Nothing is written while
   pause_syncs is on. If nobody was queued because every send failed, the claim is given back.
   Anyone may call it: the per-user cooldown is what bounds the Last.fm calls it can cause.
+
+  AOTY-122: the visit is for one (year, all) window, and syncs each member's listening years for it.
+  A group claims at most WINDOWS_PER_HOUR windows an hour, CLAIM_SPACING_S apart, each window with
+  its own cooldown (common/groups.claim_refusal; groups_store.claim_sync). The members' messages
+  carry the group's window with origin "group", so sync's track check covers a since-release year
+  and the chart builder rebuilds only the member's existing charts, never making one they didn't ask
+  for. A visit that runs past GROUP_VISIT_BUDGET_S leaves the remaining members ("deferred").
   """
+  started = time.monotonic()
   now, settings = int(deps.clock()), deps.settings()
+  year = year or default_year(now)
   if settings.pause_syncs:
     info["group"] = "paused"
     return _response(200, {"queued": 0, "reason": "paused"})
   meta, members = groups_store.load(deps, slug)
   if meta is None:
     return _refused("missing", info)
-  claimed, previous = groups_store.claim_sync(deps, slug, now, settings.group_sync_cooldown_seconds)
+  claimed, previous = groups_store.claim_sync(
+    deps, slug, meta, now, settings.group_sync_cooldown_seconds, year, all_
+  )
   if not claimed:
     if previous == "missing":  # deleted since the read
       return _refused("missing", info)
@@ -881,8 +915,15 @@ def group_sync(deps, slug, info):
     if skip:
       words.append(skip)
       continue
+    if time.monotonic() - started > GROUP_VISIT_BUDGET_S:
+      words.append("deferred")
+      continue
+    years = core.listening_years(year, all_, now, row.get("registered_year"))
+    chart = {"year": year, "all": all_, "origin": "group"}
     try:
-      words.append(core.sync_word(*request_sync(deps, name, row, None, now, lean=True)))
+      words.append(
+        core.sync_word(*request_sync(deps, name, row, None, now, lean=True, years=years, chart=chart))
+      )
     except Exception:  # one member's failure mustn't keep the rest from syncing
       log.exception("group %s visit: sync request failed for %s", slug, _tag(name))
       words.append("unavailable")
@@ -938,24 +979,26 @@ def group_rename(deps, user, slug, body, info):
     return answer
   name, new_slug = parsed
   now = int(deps.clock())
+  before, _ = groups_store.load(deps, slug) if new_slug != slug else (None, [])
   word, slug_after = groups_store.rename(deps, slug, new_slug, name, user, now)
   if word != "renamed":
     return _refused(word, info)
   info["group"] = "renamed" if slug_after == slug else "moved"
   if slug_after != slug:
     log.info("group %s moved to %s", slug, slug_after)
-    _request_chart(deps, slug, deleted=True)
+    _request_chart(deps, slug, deleted=True, charts=_chart_list(before))
   _request_chart(deps, slug_after, now)
   return _response(200, {"id": slug_after})
 
 
 def group_delete(deps, user, slug, info):
+  before, _ = groups_store.load(deps, slug)  # its chart list, so every year's files go (AOTY-122)
   word = groups_store.delete(deps, slug, user)
   if word != "deleted":
     return _refused(word, info)
   log.info("group %s deleted", slug)
   info["group"] = "deleted"
-  _request_chart(deps, slug, deleted=True)
+  _request_chart(deps, slug, deleted=True, charts=_chart_list(before))
   return _response(204, None)
 
 
@@ -1135,7 +1178,9 @@ def _post_style(deps, event, headers, name, info, field, valid, ids):
 
 
 def _chart_tag(chart):
-  return f"{chart['year']}{'a' if chart.get('all') else ''}" if chart else "d"
+  if not chart:
+    return "d"
+  return f"{'g' if chart.get('origin') == 'group' else ''}{chart['year']}{'a' if chart.get('all') else ''}"
 
 
 def _request_user_chart(deps, name, chart):
@@ -1157,10 +1202,25 @@ def _request_restyle(deps, name):
     log.exception("could not ask the chart builder to restyle %s", _tag(name))
 
 
-def _request_chart(deps, slug, requested_at=None, deleted=False):
-  """Ask the chart builder to rebuild a group (or delete its chart). Async; a failure is logged and
-  leaves the chart stale until the next change, never failing the write."""
-  payload = {"group": slug, "deleted": True} if deleted else {"group": slug, "requested_at": requested_at}
+def _chart_list(meta):
+  """The (year, all) pairs of a group's charts, from the meta's index (the chart builder's)."""
+  try:
+    charts = json.loads((meta or {}).get("charts") or "[]")
+  except ValueError:
+    return []
+  return [
+    {"year": c["year"], "all": bool(c.get("all"))} for c in charts if isinstance(c, dict) and "year" in c
+  ]
+
+
+def _request_chart(deps, slug, requested_at=None, deleted=False, charts=None):
+  """Ask the chart builder to rebuild a group's charts, every year's (AOTY-122), or delete them
+  (charts: the list the meta had, so older years' files go too). Async; a failure is logged and
+  leaves the charts stale until the next change, never failing the write."""
+  if deleted:
+    payload = {"group": slug, "deleted": True, **({"charts": charts} if charts else {})}
+  else:
+    payload = {"group": slug, "requested_at": requested_at, "rebuild": "all"}
   try:
     deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
                     Payload=json.dumps(payload).encode())  # fmt: skip
