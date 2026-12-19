@@ -36,8 +36,9 @@ resource "aws_iam_role" "mb_schedule" {
 
 data "aws_iam_policy_document" "mb_schedule" {
   statement {
-    actions   = ["lambda:InvokeFunction"]
-    resources = [aws_lambda_function.fn["mb"].arn]
+    actions = ["lambda:InvokeFunction"]
+    # The chart builder's pending pass too (AOTY-139): the same Scheduler role, below.
+    resources = [aws_lambda_function.fn["mb"].arn, aws_lambda_function.fn["chart"].arn]
   }
 }
 
@@ -61,6 +62,34 @@ resource "aws_scheduler_schedule" "mb" {
     arn      = aws_lambda_function.fn["mb"].arn
     role_arn = aws_iam_role.mb_schedule.arn
     input    = "{}"
+
+    # A missed tick is covered by the next one.
+    retry_policy {
+      maximum_retry_attempts = 0
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.mb_schedule]
+}
+
+# The chart builder's pending pass every 10 minutes (AOTY-139). The pass defers a chart whose only new
+# albums are in its cold tail, and the lane pokes it only after writing something, so a deferral on the
+# lane's last poke would otherwise wait for the next write anywhere in the env. A pass with nothing
+# waiting is one KEYS_ONLY Query of each table's pending GSI.
+resource "aws_scheduler_schedule" "chart_pending" {
+  name                = "${local.prefix}-chart-pending"
+  group_name          = "default"
+  schedule_expression = "rate(10 minutes)"
+  state               = "ENABLED"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = aws_lambda_function.fn["chart"].arn
+    role_arn = aws_iam_role.mb_schedule.arn
+    input    = jsonencode({ pending = true })
 
     # A missed tick is covered by the next one.
     retry_policy {

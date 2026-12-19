@@ -628,6 +628,22 @@ not daily totals from paging scrobbles (the story text was revised to match).
       "still checking…" while top counts land (as user pages since AOTY-124).
     - Rename doesn't copy `pending_gsi`. No migration: existing groups are marked at their next build.
     - EMF: the plain field `groups_pending_built`.
+  - **The pending pass's rate (AOTY-139, 2026-12-19).** Staging: one member's `1944/all` (15,784 undated)
+    was rebuilt 33 times in 2 hours, with every chart of their groups each time; pending passes took 71% of
+    the concurrency-1 chart Lambda and async requests queued about 35 minutes.
+    - Users and groups share one rule, `_should_rebuild`: stale, or a file with nothing in it, rebuilds; a
+      landed key in the file's `top` rebuilds at once; a cold-tail landing waits until the chart's
+      `read_at` is old: `PENDING_COLD_S` (600 s) listened, `PENDING_COLD_ALL_S` (1800 s) since release
+      (its page never says "still checking" for cold albums), `GROUP_PENDING_MIN_S` (300 s) groups. Until
+      then only the top keys are read. User files gained `top`: undated keys among the top 150 (`hot` for
+      since release) plus every counting key. A file without `top` counts every key as top.
+    - A deferral keeps the mark, and an EventBridge Scheduler `{"pending": true}` every 10 minutes
+      (`schedule.tf` `chart_pending`, the mb schedule's role) comes back for it: the lane pokes only after
+      writing something.
+    - The member loop (`_groups_with(*rebuilt)`) now rebuilds only legacy groups (an empty index, or
+      entries with no `pending`): a marked group is the group pass's; a settled one waits on nothing. So
+      an index re-check that changes an already-dated album reaches a group at the next sync, as for users.
+    - EMF plain field `pending_deferred`.
   - `tests/test_track_counts_e2e.py` runs sync → mb → chart through one in-memory AWS, with a
     control that passes on the pre-AOTY-124 code.
 - **Track counts from the dump (AOTY-125, 2026-12-18).** `jobs/index/tracks.py`, a daily Fargate
