@@ -86,7 +86,7 @@ export function cardTokens(themeId, pixels) {
 // chart has one per year and window too (AOTY-119): data/users/<u>/<year>[/all]/og.png.
 export function validKey(key, prefix) {
   const rest = typeof key === "string" && key.startsWith(prefix) ? key.slice(prefix.length) : "";
-  return /^data\/(users\/[a-z0-9_][a-z0-9_.-]{0,63}(?:\/\d{4}(?:\/all)?)?|groups\/[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?)\/og\.png$/.test(rest)
+  return /^data\/(users\/[a-z0-9_][a-z0-9_.-]{0,63}(?:\/\d{4}(?:\/all)?)?|groups\/[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?)(?:\/\d{4}(?:\/all)?)?\/og\.png$/.test(rest)
     && !rest.includes("..");
 }
 

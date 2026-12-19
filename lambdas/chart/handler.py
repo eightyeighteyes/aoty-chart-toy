@@ -119,14 +119,21 @@ def handler(event, context, deps=None):
   if event.get("group"):
     group_id = str(event["group"])
     if event.get("deleted"):
-      _guarded(deps, group_id, totals, lambda: _count(totals, delete_group_chart(deps, group_id, year)))
+      _guarded(deps, group_id, totals,
+               lambda: _count(totals, delete_group_chart(deps, group_id, year, event.get("charts"))))  # fmt: skip
     elif event.get("restyle"):  # before the build fall-through: a restyle must never rebuild (AOTY-76)
       _guarded(deps, group_id, totals, lambda: _count(totals, restyle_group(deps, group_id)))
+    elif event.get("rebuild") == "all":  # a rename, a member change, or rebuild_charts (AOTY-122)
+      requested_at = int(event.get("requested_at") or 0)
+      _guarded(deps, group_id, totals, lambda: _group_charts(deps, group_id, None, 0, totals, context,
+                                                             all_charts=True, requested_at=requested_at))  # fmt: skip
     else:
       requested_at = int(event.get("requested_at") or 0)
+      chart_year, chart_all = _chart_of(event, year, int(deps.clock()))
 
       def build():
-        _count(totals, build_group(deps, group_id, year, requested_at=requested_at, totals=totals))
+        _count(totals, build_group(deps, group_id, chart_year, requested_at=requested_at, totals=totals,
+                                   all_=chart_all))  # fmt: skip
 
       _guarded(deps, group_id, totals, build)
   elif event.get("pending"):
@@ -138,9 +145,8 @@ def handler(event, context, deps=None):
       )
     # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
     for group_id in _groups_with(deps, *rebuilt):
-      _guarded(
-        deps, group_id, totals, lambda g=group_id: _count(totals, build_group(deps, g, year, totals=totals))
-      )
+      _guarded(deps, group_id, totals,
+               lambda g=group_id: _group_charts(deps, g, None, 0, totals, context, all_charts=True))  # fmt: skip
   else:
     username = str(event.get("username") or "").strip().lower()
     if not USERNAME_RE.match(username):
@@ -218,6 +224,10 @@ def _build_requested(deps, username, year, event, totals, context=None):
       totals["skipped"] += 1
       return
     targets = [wanted]
+  elif isinstance(event.get("chart"), dict) and event["chart"].get("origin") == "group":
+    # AOTY-122: a group visit's member sync (its chart names the group's window) makes no user
+    # chart: only the member's own charts that read the year rebuild.
+    targets = [c for c in index if _depends(c, year)]
   else:
     targets = [wanted] + [c for c in index if c != wanted and _depends(c, year)]
   finished = int(yf.view(row, year).get("sync_finished_at") or 0)
@@ -245,12 +255,13 @@ def _build_requested(deps, username, year, event, totals, context=None):
     changed, first = changed or built, False
   if changed:
     _save_index(deps, username, index)
-  # The groups this user is in get their new plays too (AOTY-50), unless a group build since their
-  # sync finished already read them (AOTY-55). Groups are the default year's until AOTY-122.
-  if year == default_year(now) and not event.get("create"):
+  # The groups this user is in get their new plays too (AOTY-50): every group chart that reads the
+  # synced year (AOTY-122), unless a build since their sync finished already read them (AOTY-55).
+  if not event.get("create"):
     for group_id in _groups_with(deps, username):
-      _guarded(deps, group_id, totals,
-               lambda g=group_id: _count(totals, build_group(deps, g, year, member_finished_at=finished, totals=totals)))  # fmt: skip
+      _guarded(
+        deps, group_id, totals, lambda g=group_id: _group_charts(deps, g, year, finished, totals, context)
+      )
 
 
 def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
@@ -469,16 +480,24 @@ def restyle_group(deps, group_id):
   if meta is None:
     return False
   prefix = deps.env.get("SITE_PREFIX", "")
-  restyled = _restyle_published(
-    deps, group_chart_key(prefix, group_id), meta.get("theme"), meta.get("background")
-  )
-  if restyled is None:
-    return False
-  chart, theme_changed = restyled
-  if theme_changed:
-    _put_preview(deps, group_og_key(prefix, group_id), og.group_page, chart)  # the card is in the theme
-  log.info("group %s restyled", group_id)
-  return True
+  per_year = lambda c, o, b, card=None: og.group_page(c, o, b, card, per_year=True)  # noqa: E731
+  # The legacy path, then every indexed chart (AOTY-122). A group has a handful of charts, and each
+  # restyle is a read, a write and maybe a card, so they all go in one run.
+  done = False
+  windows = [(None, False, og.group_page)] + [(y, a, per_year) for (y, a) in sorted(_group_index(meta))]
+  for y, a, page in windows:
+    restyled = _restyle_published(
+      deps, group_chart_key(prefix, group_id, y, a), meta.get("theme"), meta.get("background")
+    )
+    if restyled is None:
+      continue
+    chart, theme_changed = restyled
+    if theme_changed:
+      _put_preview(deps, group_og_key(prefix, group_id, y, a), page, chart)  # the card is in the theme
+    done = True
+  if done:
+    log.info("group %s restyled", group_id)
+  return done
 
 
 def _restyle_published(deps, key, theme, background=None):
@@ -504,9 +523,81 @@ def _restyle_published(deps, key, theme, background=None):
   return chart, after[0] != before[0]
 
 
-def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, totals=None):
-  """One group's chart from its ready members' stores (group_core). False for no such group, or
-  when its chart already covers requested_at, or (for a member's build) member_finished_at.
+def _group_index(meta):
+  """{(year, all): {built_at, read_at, stale?}} from the meta's charts (AOTY-122), a JSON string:
+  the chart role updates the meta already and can't write the store bucket's groups/."""
+  try:
+    charts = json.loads(meta.get("charts") or "[]")
+  except ValueError:
+    charts = []
+  return {(int(c["year"]), bool(c["all"])): {k: v for k, v in c.items() if k not in ("year", "all")}
+          for c in charts if isinstance(c, dict) and "year" in c}  # fmt: skip
+
+
+def _save_group_index(deps, group_id, index):
+  """The meta's charts, only while the group exists (as _stamp_group)."""
+  charts = [{"year": y, "all": a, **e} for (y, a), e in sorted(index.items())]
+  try:
+    deps.ddb.update_item(
+      TableName=deps.env["GROUPS_TABLE"], Key={"pk": {"S": grp.pk(group_id)}, "sk": {"S": grp.META}},
+      UpdateExpression="SET charts = :c", ConditionExpression="attribute_exists(pk)",
+      ExpressionAttributeValues={":c": {"S": json.dumps(charts, separators=(",", ":"))}},
+    )  # fmt: skip
+  except Exception as e:
+    if _error_code(e) != "ConditionalCheckFailedException":
+      raise
+
+
+def _group_charts(deps, group_id, year, finished, totals, context=None, all_charts=False, requested_at=0):
+  """A member's sync of `year` (or, with all_charts, a rebuild of everything): every indexed group
+  chart that reads it, the default listened chart always included, while time allows; the rest are
+  marked stale in the meta's index for the pending pass."""
+  meta, _ = _load_group(deps, group_id)
+  if meta is None:
+    return
+  now = int(deps.clock())
+  default = (default_year(now), False)
+  index = _group_index(meta)
+  # Stale charts (left by an earlier run out of time) ride along with any member's poke.
+  targets = [default] + [c for c in sorted(index)
+                         if c != default and (all_charts or _depends(c, year) or index[c].get("stale"))]  # fmt: skip
+  if not all_charts and not _depends(default, year):
+    targets = targets[1:]
+  marked = False
+  for n, (y, a) in enumerate(targets):
+    if n and not _time_left(context):
+      index.setdefault((y, a), {})["stale"] = True
+      marked = True
+      continue
+    _count(totals, build_group(deps, group_id, y, requested_at=requested_at, member_finished_at=finished,
+                               totals=totals, all_=a))  # fmt: skip
+  if marked:
+    _save_group_index(
+      deps,
+      group_id,
+      {
+        **_group_index(_load_group(deps, group_id)[0] or {}),
+        **{c: e for c, e in index.items() if e.get("stale")},
+      },
+    )
+
+
+def _window_state(row, year, now):
+  """A member's state for a since-release group chart (AOTY-122): unavailable when any year's sync
+  found the account gone or hidden; ready once every listening year from max(year, registration)
+  to now has synced at least once; waiting otherwise."""
+  states = {yf.view(row, y).get("state") for y in yf.synced_years(row)}
+  if states & {"not_found", "private"}:
+    return "unavailable"
+  years = _listening_years(row, year, now)
+  return "ready" if all(yf.view(row, y).get("last_synced_at") for y in years) else "waiting"
+
+
+def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, totals=None, all_=False):
+  """One group chart, (year, all) (AOTY-122), from its ready members' plays (group_core). False for
+  no such group, or when the chart already covers requested_at, or (for a member's build)
+  member_finished_at. A since-release chart sums each member's stores from the year (or their
+  registration) to now, merged per member and dropped.
 
   member_finished_at (AOTY-55): the sync_finished_at of the member whose build asked for this one.
   The meta's chart_read_at is when the last build started reading stores, in ms; the sync worker
@@ -532,12 +623,20 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   meta, members = _load_group(deps, group_id)
   if meta is None:
     return False
-  if requested_at and (meta.get("chart_built_at") or 0) >= requested_at:
+  now = int(deps.clock())
+  chart_id = (year, bool(all_))
+  is_default = chart_id == (default_year(now), False)
+  index = _group_index(meta)
+  entry = index.get(chart_id, {})
+  # The default listened chart keeps the meta's own stamps (AOTY-48/55); others their index entry.
+  built_at = meta.get("chart_built_at") if is_default else entry.get("built_at")
+  read_before = meta.get("chart_read_at") if is_default else entry.get("read_at")
+  if requested_at and (built_at or 0) >= requested_at:
     _bump(totals, "groups_coalesced")
     return False
   # sync_finished_at is whole seconds: the finish was somewhere in that second, so only a read from
   # the next second on is sure to be after it.
-  if member_finished_at and (meta.get("chart_read_at") or 0) >= (member_finished_at + 1) * 1000:
+  if member_finished_at and (read_before or 0) >= (member_finished_at + 1) * 1000:
     log.info("group %s: already has this member's sync", group_id)
     _bump(totals, "groups_coalesced")
     return False
@@ -548,10 +647,16 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     if not USERNAME_RE.match(member):
       continue
     row = _get_user(deps, member)
-    state = grp.member_state(yf.view(row, year))
+    state = _window_state(row, year, now) if all_ else grp.member_state(yf.view(row, year))
     if row.get("earliest_year") is not None:
       floors.append(row["earliest_year"])  # the group's floor is its members' (AOTY-116)
-    store = _load_store(deps, member, year) if state == "ready" else None
+    if state != "ready":
+      store = None
+    elif all_:  # since release: this member's years merged, then dropped (memory: 25 members x years)
+      mine = [st for st in (_load_store(deps, member, y) for y in _listening_years(row, year, now)) if st]
+      store = core.merge_stores(mine, year) if mine else None
+    else:
+      store = _load_store(deps, member, year)
     if state == "unavailable":
       unavailable += 1
     elif store is None:
@@ -569,12 +674,29 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     theme=meta.get("theme"), background=meta.get("background"),
   )  # fmt: skip
   core.with_earliest(chart, core.earliest_year(items, int(deps.clock()), known=floors))
+  chart["all"] = bool(all_)
+  prefix = deps.env.get("SITE_PREFIX", "")
+  per_year = lambda c, o, b, card=None: og.group_page(c, o, b, card, per_year=True)  # noqa: E731
   _put_json(
-    deps, deps.env["SITE_BUCKET"], group_chart_key(deps.env.get("SITE_PREFIX", ""), group_id), chart,
+    deps,
+    deps.env["SITE_BUCKET"],
+    group_chart_key(prefix, group_id, year, all_),
+    chart,
     CacheControl="no-cache",
-  )  # fmt: skip
-  _put_preview(deps, group_og_key(deps.env.get("SITE_PREFIX", ""), group_id), og.group_page, chart)
-  _stamp_group(deps, group_id, meta.get("chart_requested_at"), read_at)
+  )
+  if is_default:  # the legacy path too, with its one card serving both pages (AOTY-119's rule)
+    _put_json(
+      deps, deps.env["SITE_BUCKET"], group_chart_key(prefix, group_id), chart, CacheControl="no-cache"
+    )
+    card = _put_preview(deps, group_og_key(prefix, group_id), og.group_page, chart)
+    _put_preview(deps, group_og_key(prefix, group_id, year, all_), per_year, chart, None, card)
+    _stamp_group(deps, group_id, meta.get("chart_requested_at"), read_at)
+  else:
+    _put_preview(deps, group_og_key(prefix, group_id, year, all_), per_year, chart)
+  # built_at is the chart_requested_at read before the build, as the meta's (AOTY-48): a member
+  # change made during the build must not be skipped.
+  index[chart_id] = {"built_at": int(meta.get("chart_requested_at") or 0), "read_at": read_at}
+  _save_group_index(deps, group_id, index)
   _bump(totals, "groups_built")
   seconds = round(deps.mono() - started, 2)
   if seconds >= totals.get("group_seconds_max", 0):
@@ -585,20 +707,30 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   return True
 
 
-def delete_group_chart(deps, group_id, year):
-  """A deleted or moved group's chart goes. If the slug is a group again by now, it's rebuilt
-  instead, so a quick delete-and-recreate doesn't lose the new group's chart."""
+def delete_group_chart(deps, group_id, year, charts=None):
+  """A deleted or moved group's charts go: the legacy path and every year and window's (AOTY-122).
+  charts: the (year, all) list the api read from the meta. Every candidate from the earliest of those
+  (or the default year) to now, in both windows, is removed, which also catches a chart built after
+  the api's read. If the slug is a group again by now, it's rebuilt instead, so a quick
+  delete-and-recreate doesn't lose the new group's chart."""
   if not grp.SLUG_RE.match(group_id):
     log.warning("invalid group id in event; dropped")
     return False
   meta, _ = _load_group(deps, group_id)
   if meta is not None:
     return build_group(deps, group_id, year)
-  prefix = deps.env.get("SITE_PREFIX", "")
-  deps.s3.delete_object(Bucket=deps.env["SITE_BUCKET"], Key=group_chart_key(prefix, group_id))
-  og_html = group_og_key(prefix, group_id)
-  deps.s3.delete_object(Bucket=deps.env["SITE_BUCKET"], Key=og_html)
-  deps.s3.delete_object(Bucket=deps.env["SITE_BUCKET"], Key=og_html[: -len("og.html")] + "og.png")  # AOTY-91
+  prefix, bucket = deps.env.get("SITE_PREFIX", ""), deps.env["SITE_BUCKET"]
+  now = int(deps.clock())
+  listed = [
+    int(c["year"]) for c in (charts or []) if isinstance(c, dict) and str(c.get("year", "")).isdigit()
+  ]
+  windows = [(None, False)] + [(y, a) for y in range(min(listed + [default_year(now)]), current_year(now) + 1)
+                               for a in (False, True)]  # fmt: skip
+  for y, a in windows:
+    deps.s3.delete_object(Bucket=bucket, Key=group_chart_key(prefix, group_id, y, a))
+    og_html = group_og_key(prefix, group_id, y, a)
+    deps.s3.delete_object(Bucket=bucket, Key=og_html)
+    deps.s3.delete_object(Bucket=bucket, Key=og_html[: -len("og.html")] + "og.png")  # AOTY-91
   log.info("group %s: chart deleted", group_id)
   return True
 
@@ -692,8 +824,10 @@ def chart_key(site_prefix, username, year=None, all_=False):
   return f"{site_prefix}data/users/{username}/{_window(year, all_)}chart.json"
 
 
-def group_chart_key(site_prefix, group_id):
-  return f"{site_prefix}data/groups/{group_id}/chart.json"
+def group_chart_key(site_prefix, group_id, year=None, all_=False):
+  """A group chart's path (AOTY-122): data/groups/<slug>/<year>[/all]/chart.json; with no year, the
+  legacy data/groups/<slug>/chart.json."""
+  return f"{site_prefix}data/groups/{group_id}/{_window(year, all_)}chart.json"
 
 
 # Link preview pages (AOTY-85): kamp-site's shell function sends preview bots here.
@@ -701,8 +835,8 @@ def og_key(site_prefix, username, year=None, all_=False):
   return f"{site_prefix}data/users/{username}/{_window(year, all_)}og.html"
 
 
-def group_og_key(site_prefix, group_id):
-  return f"{site_prefix}data/groups/{group_id}/og.html"
+def group_og_key(site_prefix, group_id, year=None, all_=False):
+  return f"{site_prefix}data/groups/{group_id}/{_window(year, all_)}og.html"
 
 
 def store_key(username, year):

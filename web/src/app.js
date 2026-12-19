@@ -278,8 +278,8 @@
     else h1.textContent = name;
     if (year) {
       h1.appendChild(document.createElement("br"));
-      // A user page's year opens the year picker (AOTY-120); a group's stays text until AOTY-122.
-      const pickable = routeGroup() === null && routeName() !== null;
+      // A user or group page's year opens the year picker (AOTY-120, AOTY-122).
+      const pickable = routeGroup() !== null || routeName() !== null;
       const y = h1.appendChild(document.createElement(pickable ? "button" : "span"));
       y.className = "year";
       y.textContent = year;
@@ -1228,7 +1228,9 @@
   }
 
   // ---- group pages (AOTY-51) ---------------------------------------------------------------
-  //   <base>group/<id>   fetch <base>data/groups/<id>/chart.json (lambdas/chart/group_core.py)
+  //   <base>group/<id>/<year>[/all]   fetch <base>data/groups/<id>/<year>[/all]/chart.json
+  //   (lambdas/chart/group_core.py; AOTY-122), the default listened chart falling back to the
+  //   legacy <base>data/groups/<id>/chart.json for charts built before it.
   // Everyone's rankings come from the chart; picking a member re-ranks in group.js and is kept
   // in ?user= (replaceState, matched in any casing, unknown = everyone), as in M0.
 
@@ -1275,8 +1277,11 @@
   }
 
   async function loadGroup(id) {
-    const res = await fetch(`${BASE}data/groups/${id}/chart.json`, {cache: "no-cache"});
-    if (res.status === 404 || res.status === 403) return null;  // S3 behind CloudFront answers 403 for a missing key
+    const w = routeWindow();
+    let res = await fetch(`${BASE}data/groups/${id}${windowPath(w)}/chart.json`, {cache: "no-cache"});
+    const missing = r => r.status === 404 || r.status === 403;  // S3 behind CloudFront answers 403 for a missing key
+    if (missing(res) && !isPastPage()) res = await fetch(`${BASE}data/groups/${id}/chart.json`, {cache: "no-cache"});
+    if (missing(res)) return null;
     const chart = res.ok ? await res.json() : null;
     if (!grp.valid(chart, id)) throw new Error("bad chart");
     return chart;
@@ -1318,7 +1323,7 @@
   // changes nothing on the page. When it queued someone, keep re-reading while they sync.
   async function visitSync() {
     const gen = groupGen;
-    const r = await apiCall("POST", `groups/${groupId}/sync`);
+    const r = await apiCall("POST", `groups/${groupId}/sync`, routeWindow());  // this page's window (AOTY-122)
     if (gen !== groupGen) return;  // renamed or deleted meanwhile: that page's poller is in charge
     if (r.status !== 200 || !r.body || !(r.body.queued > 0)) return;
     syncW = grp.syncWatch(null, undefined, Date.now());
@@ -1338,7 +1343,8 @@
   // GET api/groups/<id>: {id, name, owner, members, ready, total}, null for no such group, or
   // undefined when it couldn't be read.
   async function loadGroupInfo(id) {
-    const r = await apiCall("GET", `groups/${id}`);
+    const w = routeWindow();  // the members' states for this page's window (AOTY-122)
+    const r = await apiCall("GET", `groups/${id}?year=${w.year}${w.all ? "&all=1" : ""}`);
     if (r.status === 200 && r.body && Array.isArray(r.body.members)) return r.body;
     return r.status === 404 ? null : undefined;
   }
@@ -1368,9 +1374,13 @@
       if (failed || !groupInfo) {
         state("we couldn't load this chart", "try again in a minute.", false);
       } else {
-        groupHeading(groupInfo.name, YEAR);
-        state("making this group's chart…", "it takes a few minutes for new members: we read each one's "
-            + "year of scrobbles, then check every album's release year.", false);
+        const w = routeWindow();
+        groupHeading(groupInfo.name, w.year);
+        renderWindow();
+        state("making this group's chart…", w.all
+          ? `it takes a few minutes: we read each member's plays since ${w.year}, then check every album's release year.`
+          : "it takes a few minutes for new members: we read each one's year of scrobbles, then check every "
+            + "album's release year.", false);
         themeForPage({kind: "group", id: groupId}, null);  // the owner can pick before the first chart
         if (!watch) startWatch(false);
       }
@@ -1403,7 +1413,9 @@
     current = chart;
     // The group's theme, on every view of it: a member's (?user=) only re-ranks the page.
     themeForPage({kind: "group", id: groupId}, chart, !first);
+    noteFloor(chart.earliest_year);  // the members' earliest release year: the picker's floor (AOTY-116)
     groupHeading(groupInfo && groupInfo.id === chart.id ? groupInfo.name : chart.name, chart.year);
+    renderWindow();
     $("controls").hidden = false;
     groupPicklist(chart);
     // Each member's Last.fm profile, as Last.fm's API terms (2.7) ask; built node by node.
@@ -1714,11 +1726,11 @@
   function renderWindow() {
     const sw = $("window-switch");
     if (!sw) return;
-    const name = routeName();
+    const page = pickTarget();
     const w = routeWindow(), nowMs = years.now(document);
     // Before the account's first scrobble the window is forced: #year-note says why, in its place.
-    const forced = typeof pageRegistered === "number" && w.year < pageRegistered;
-    sw.hidden = !name || routeGroup() !== null || forced || !years.showsWindow(w.year, nowMs);
+    const forced = page.kind === "user" && typeof pageRegistered === "number" && w.year < pageRegistered;
+    sw.hidden = !page.id || forced || !years.showsWindow(w.year, nowMs);
     const [listened, since] = sw.querySelectorAll("button");
     listened.textContent = `in ${w.year}`;
     since.textContent = `since ${w.year}`;
@@ -1728,15 +1740,22 @@
 
   $("window-switch").addEventListener("click", e => {
     const b = e.target.closest("button");
-    const name = routeName();
-    if (!b || !name || b.getAttribute("aria-pressed") === "true") return;
+    const page = pickTarget();
+    if (!b || !page.id || b.getAttribute("aria-pressed") === "true") return;
     const all = b.dataset.all === "1", w = routeWindow();
     track("event", "control_change", {control: "window", value: all ? "1" : "0"});
-    goTo(years.routePath({kind: "user", name, year: w.year, all}), false);
+    const route = page.kind === "group" ? {kind: "group", slug: page.id} : {kind: "user", name: page.id};
+    goTo(years.routePath({...route, year: w.year, all}), false);
   });
 
+  // The page the picker and switch move between: a user's name or a group's slug (AOTY-122).
+  function pickTarget() {
+    const slug = routeGroup();
+    return slug !== null ? {kind: "group", id: slug} : {kind: "user", id: routeName()};
+  }
+
   function renderYears(decade) {
-    const name = routeName(), w = routeWindow(), nowMs = years.now(document);
+    const page = pickTarget(), w = routeWindow(), nowMs = years.now(document);
     const picker = years.pickerYears(years.pickerRange(nowMs, pageFloor), w.year);
     const decades = $("decades");
     decades.hidden = picker.decades.length < 2;
@@ -1750,7 +1769,7 @@
     }));
     $("year-grid").replaceChildren(...(picker.years[decade] || []).map(y => {
       const a = document.createElement("a");
-      a.href = `${BASE}${years.pickPath(name, y, w.all, nowMs, pageRegistered)}`;
+      a.href = `${BASE}${years.pickPath(page.id, y, w.all, nowMs, pageRegistered, page.kind)}`;
       a.textContent = String(y);
       a.dataset.year = String(y);
       if (y === w.year) a.setAttribute("aria-current", "page");
@@ -1760,6 +1779,8 @@
 
   function openYears(opener) {
     const w = routeWindow();
+    $("years-hint").textContent = pickTarget().kind === "group"
+      ? "albums released that year, ranked by the group's plays." : "albums released that year, ranked by your plays.";
     renderYears(years.pickerYears(years.pickerRange(years.now(document), pageFloor), w.year).open);
     openDialog($("years"), opener, $("years-close"));
   }
@@ -2550,7 +2571,7 @@
           if (savedBackground) rememberBackground(bgTarget, savedBackground);
         }
         const url = new URL(location.href);
-        url.pathname = `${BASE}group/${encodeURIComponent(out.id)}`;
+        url.pathname = `${BASE}group/${encodeURIComponent(out.id)}${windowPath(routeWindow())}`;  // the year stays
         try { history.replaceState(null, "", url); } catch (_) {}
         track("setPage");  // later hits carry the new slug
       }

@@ -22,12 +22,16 @@ after alice blocks, bob's add of alice answers cannot_add.
 A member is "loading" for MEMBER_READY_S after being added, and each change shows up in the chart
 CHART_DELAY_S later, as the chart builder would. A group page's visit (AOTY-55) re-syncs every
 member for RESYNC_S, then the chart rebuilds; reloading within the hour is the group cooldown.
+Any year and window (AOTY-122): data/groups/<slug>/<year>[/all]/chart.json is built from synthetic
+stores for each year (the albums re-dated to the page's year), and visits follow the real claim rule
+(common/groups.claim_refusal: each window's cooldown, 3 windows an hour, 20 minutes apart).
 """
 
 import time
 import zlib
 
 # serve_shell.py puts lambdas/, lambdas/chart and lambdas/api on sys.path first.
+import chart_core
 import group_core
 from api_core import USERNAME_RE
 from common import groups as grp
@@ -56,12 +60,15 @@ def _stamp(uts):
   return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(uts))
 
 
-def _store(member, n=90):
-  """A member's synthetic store: most of the same albums, their own play counts."""
-  seed = zlib.crc32(member.encode())
-  store = {"version": 1, "year": YEAR, "weeks": {"0": {"plays": {}}}, "albums": {}}
+def _store(member, n=90, year=None):
+  """A member's synthetic store: most of the same albums, their own play counts (per year, AOTY-122)."""
+  year = year or YEAR
+  seed = zlib.crc32(member.encode() if year == YEAR else f"{member}/{year}".encode())
+  store = {"version": 1, "year": year, "weeks": {"0": {"plays": {}}}, "albums": {}}
   for i in range(n):
     if (i + seed) % 4 == 0:
+      continue
+    if year != YEAR and (i + seed) % 3 == 0:  # other years: a lighter, different mix
       continue
     artist, album = f"Sample Artist {i % 23}", f"Sample Album {i:03d}"
     k = join_key(album_key(artist, album))
@@ -158,11 +165,11 @@ class FakeGroups:
       return None
     parts = path.split("/")[2:]  # after api/groups
     if method == "GET" and len(parts) == 1:
-      return (*self.get(parts[0]), [])
+      return (*self.get(parts[0], query), [])
     if method == "POST" and parts[1:] == ["sync"]:  # public, like the real one (AOTY-55)
       if not (ctype or "").lower().startswith("application/json"):
         return 415, {"error": "send content-type: application/json"}, []
-      return (*self.visit(parts[0]), [])
+      return (*self.visit(parts[0], body), [])
     if method not in ("POST", "PATCH", "DELETE"):
       return 405, {"error": "method not allowed"}, []
     if not (ctype or "").lower().startswith("application/json"):
@@ -205,7 +212,7 @@ class FakeGroups:
   def _ready(self, g, now):
     return [m for m, at in g["members"].items() if now - at >= MEMBER_READY_S]
 
-  def get(self, slug):
+  def get(self, slug, query=None):
     g = self.groups.get(slug)
     if not g:
       return 404, {"error": "no such group"}
@@ -217,7 +224,7 @@ class FakeGroups:
                  **({"theme": g["theme"]} if g.get("theme", themes.DEFAULT) != themes.DEFAULT else {}),
                  **({"background": g["background"]} if backgrounds.engine(g.get("background")) else {})}  # fmt: skip
 
-  def visit(self, slug):
+  def visit(self, slug, body=None):
     """POST groups/<slug>/sync: every member re-syncs for RESYNC_S (ready members stay ready),
     then the chart rebuilds. A second visit within GROUP_COOLDOWN_S is a cooldown; paused-* groups
     answer as pause_syncs would."""
@@ -226,9 +233,14 @@ class FakeGroups:
       return 404, {"error": "no such group"}
     if slug.startswith("paused"):
       return 200, {"queued": 0, "reason": "paused"}
-    now = self.clock()
-    if now - g.get("synced_at", 0) < GROUP_COOLDOWN_S:
+    now = int(self.clock())
+    year, all_ = int((body or {}).get("year") or YEAR), bool((body or {}).get("all"))
+    claims = g.setdefault("claims", {})  # the meta's claim fields, as groups_store keeps them
+    field = grp.claim_field(year, all_)
+    if grp.claim_refusal(claims, field, now, GROUP_COOLDOWN_S):
       return 200, {"queued": 0, "reason": "cooldown"}
+    claims["claims"] = ",".join(str(t) for t in grp.recent_claims(claims, now) + [now])
+    claims[field] = claims["last_claim_at"] = now
     g["synced_at"], g["resync_until"] = now, now + RESYNC_S
     n = len(g["members"])
     return 200, {"queued": n, "members": {"queued": n}}
@@ -285,8 +297,9 @@ class FakeGroups:
 
   # ---- data/groups/<slug>/chart.json ----------------------------------------------------------
 
-  def chart(self, slug):
-    """The group's chart.json as the builder would have written it by now, or None (404)."""
+  def chart(self, slug, year=None, all_=False):
+    """The group's chart.json for (year, all) as the builder would have written it by now, or None (404)."""
+    year = year or YEAR
     g = self.groups.get(slug)
     if not g:
       return None
@@ -299,8 +312,13 @@ class FakeGroups:
     if built is None:
       return None
     ready = [m for m, at in g["members"].items() if at + MEMBER_READY_S <= built]
-    stores = {m: _store(m) for m in ready}
-    chart, _ = group_core.build_group_chart(stores, self.items, group_id=slug, name=g["name"], year=YEAR,
+    if all_:  # since release: each member's years summed (chart_core.merge_stores)
+      stores = {m: chart_core.merge_stores([_store(m, year=y) for y in range(year, YEAR + 1)], year) for m in ready}
+    else:
+      stores = {m: _store(m, year=year) for m in ready}
+    items = {k: {**v, "year": year} for k, v in self.items.items()}  # the albums, released that year
+    chart, _ = group_core.build_group_chart(stores, items, group_id=slug, name=g["name"], year=year,
                                             waiting=len(g["members"]) - len(ready), now=int(built),
                                             theme=g.get("theme"), background=g.get("background"))  # fmt: skip
+    chart["all"] = all_
     return chart

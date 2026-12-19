@@ -68,9 +68,10 @@ CONDITIONS = {
     for b, background in (("unset", groups_store.BACKGROUND_UNSET), ("same", groups_store.BACKGROUND_SAME))
   },
   # a group visit's sync claim and release (AOTY-55)
-  groups_store.CLAIM_SYNC:
-    lambda it, v: _has(it) and ("sync_requested_at" not in it or it["sync_requested_at"] <= v[":cool"]),
-  groups_store.RELEASE_SYNC: lambda it, v: _has(it) and it.get("sync_requested_at") == v[":now"],
+  # ... per window, at most WINDOWS_PER_HOUR an hour (AOTY-122): conditioned on last_claim_at as read
+  groups_store.CLAIM_FIRST: lambda it, v: _has(it) and "last_claim_at" not in it,
+  groups_store.CLAIM_NEXT: lambda it, v: _has(it) and it.get("last_claim_at") == v[":last"],
+  groups_store.RELEASE_SYNC: lambda it, v: _has(it) and it.get("last_claim_at") == v[":now"],
   # sign out everywhere (AOTY-57)
   groups_store.REVOKE: lambda it, v: it is None or "revoked_at" not in it or it["revoked_at"] < v[":now"],
 }  # fmt: skip
@@ -233,8 +234,11 @@ def deps(h, ddb=None, sqs=None, fm=None, lam=None, env=None, auth=None, **settin
 
 
 def call(h, d, method, path, body=None, user="alice", ctype="application/json"):
+  path, _, query = path.partition("?")
   event = {"rawPath": f"{BASE}api/{path}", "requestContext": {"http": {"method": method, "sourceIp": "1.2.3.4"}},
            "headers": {"content-type": ctype} if ctype else {}}  # fmt: skip
+  if query:
+    event["queryStringParameters"] = dict(part.split("=", 1) for part in query.split("&"))
   if user:
     event["cookies"] = [f"{session.SESSION_COOKIE}={session.new_session(user, KEY, NOW)}"]
   if body is not None:
@@ -262,7 +266,7 @@ def test_create_makes_the_owner_a_member_and_queues_their_sync(h):
   assert (meta["name"], meta["owner"], meta["member_count"]) == ("The Server", "alice", 1)
   assert d.ddb.members("the-server") == ["alice"]
   assert d.sqs.sent[0]["MessageGroupId"] == "alice"
-  assert d.lam.events == [{"group": "the-server", "requested_at": NOW}]
+  assert d.lam.events == [{"group": "the-server", "requested_at": NOW, "rebuild": "all"}]
 
 
 def test_create_refuses_a_taken_slug_and_takes_a_chosen_one(h):
@@ -379,7 +383,7 @@ def test_adding_a_new_member_checks_lastfm_and_queues_their_sync(h):
   assert d.lastfm.calls == 1
   assert d.ddb.rows["carol"]["display_name"] == "CaRoL"
   assert [m["MessageGroupId"] for m in d.sqs.sent] == ["carol"]
-  assert d.lam.events == [{"group": "g", "requested_at": NOW}]
+  assert d.lam.events == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
   assert len([k for k in d.ddb.guard if k.startswith("ip#")]) == 1  # counted against the IP's new names
 
 
@@ -575,7 +579,7 @@ def test_remove_is_idempotent_and_the_owner_may_leave(h):
   d.ddb.seed("g", "alice", ["alice", "bob"])
   assert call(h, d, "DELETE", "groups/g/members/bob") == (204, None)
   assert d.ddb.members("g") == ["alice"] and d.ddb.meta("g")["member_count"] == 1
-  assert d.lam.events == [{"group": "g", "requested_at": NOW}]
+  assert d.lam.events == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
   assert call(h, d, "DELETE", "groups/g/members/bob") == (204, None)
   assert d.ddb.meta("g")["member_count"] == 1 and len(d.lam.events) == 1  # nothing written
   assert call(h, d, "DELETE", "groups/g/members/alice") == (204, None)
@@ -591,7 +595,7 @@ def test_a_member_may_leave_anyones_group_and_its_chart_rebuilds(h):
   assert call(h, d, "DELETE", "groups/g/members/bob", user="bob") == (204, None)
   assert d.ddb.members("g") == ["alice", "carol"] and d.ddb.meta("g")["member_count"] == 2
   assert d.ddb.meta("g")["chart_requested_at"] == NOW and d.ddb.meta("g")["owner"] == "alice"
-  assert d.lam.events == [{"group": "g", "requested_at": NOW}]
+  assert d.lam.events == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
   # Again, or someone who was never in it: 204, nothing written.
   assert call(h, d, "DELETE", "groups/g/members/bob", user="bob") == (204, None)
   assert call(h, d, "DELETE", "groups/g/members/mallory", user="mallory") == (204, None)
@@ -745,7 +749,7 @@ def test_rename_moves_the_group_to_the_new_names_slug(h):
   assert d.ddb.members("best-group") == ["alice", "bob"]
   assert d.lam.events == [
     {"group": "test-group", "deleted": True},
-    {"group": "best-group", "requested_at": NOW},
+    {"group": "best-group", "requested_at": NOW, "rebuild": "all"},
   ]
 
 
@@ -754,7 +758,7 @@ def test_rename_to_the_same_slug_changes_only_the_name(h):
   d.ddb.seed("best-group", "alice", ["alice"], name="Best Group")
   assert call(h, d, "PATCH", "groups/best-group", {"name": "best group!"}) == (200, {"id": "best-group"})
   assert d.ddb.meta("best-group")["name"] == "best group!"
-  assert d.lam.events == [{"group": "best-group", "requested_at": NOW}]
+  assert d.lam.events == [{"group": "best-group", "requested_at": NOW, "rebuild": "all"}]
 
 
 def test_rename_onto_a_taken_slug_is_refused_and_moves_nothing(h):
@@ -886,8 +890,10 @@ def test_a_visit_whose_sends_all_failed_gives_the_claim_back(h):
 
 def test_the_release_never_undoes_a_later_visits_claim(h):
   d = deps(h)
-  d.ddb.seed("g", "alice", ["alice"], sync_requested_at=NOW + 5)  # another visit, a moment later
-  assert not groups_store.release_sync(d, "g", NOW, NOW - 7200)
+  # another visit, a moment later
+  d.ddb.seed("g", "alice", ["alice"], sync_requested_at=NOW + 5, last_claim_at=NOW + 5)
+  previous = {"field": "sync_requested_at", "at": NOW - 7200, "claims": "", "last": 0}
+  assert not groups_store.release_sync(d, "g", NOW, previous)
   assert d.ddb.meta("g")["sync_requested_at"] == NOW + 5
 
 
@@ -1211,3 +1217,115 @@ def test_a_theme_saved_while_a_rename_runs_is_not_lost(h):
   status, body = call(h, d, "PATCH", "groups/g", {"name": "The Crew"})
   assert status == 200 and body["id"] == "the-crew"
   assert d.ddb.meta("the-crew")["theme"] == "gabbie"  # the retry read the newer theme
+
+
+# ---- group visits for any year and window (AOTY-122) -------------------------------------------
+
+
+def _visit_window(h, d, year, all_=False, slug="g"):
+  return call(h, d, "POST", f"groups/{slug}/sync", {"year": year, "all": all_}, user=None)
+
+
+def test_a_group_visit_syncs_each_members_window_years_with_the_groups_window(h):
+  """2020 since release: each member's 2020..now (never before registration), the default year
+  first, each message carrying the group's window as origin "group" (no user chart is made)."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  d.ddb.rows["bob"]["registered_year"] = 2024
+  status, body = _visit_window(h, d, 2020, True)
+  assert status == 200 and body["queued"] == 2
+  sent = {}
+  for m in d.sqs.sent:
+    msg = json.loads(m["MessageBody"])
+    assert msg["chart"] == {"year": 2020, "all": True, "origin": "group"}
+    sent.setdefault(m["MessageGroupId"], []).append(msg["year"])
+  assert sent["alice"] == [2026, 2025, 2024, 2023, 2022, 2021, 2020]
+  assert sent["bob"] == [2026, 2025, 2024]  # registered in 2024
+  assert all("-g2020a-" in m["MessageDeduplicationId"] for m in d.sqs.sent)
+  assert d.ddb.meta("g")["sync_requested_at_2020a"] == NOW
+  assert d.ddb.meta("g")["last_claim_at"] == NOW
+
+
+def test_a_group_claims_three_windows_an_hour_twenty_minutes_apart(h):
+  """User decision 2026-12-18: at most 3 windows an hour, one claim per 20 minutes."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  clock = {"t": NOW}
+  d.clock = lambda: clock["t"]
+
+  def at(offset, year, all_=False):
+    clock["t"] = NOW + offset
+    return _visit_window(h, d, year, all_)[1]
+
+  assert at(0, 2026)["queued"] == 1
+  assert at(60, 2020) == {"queued": 0, "reason": "cooldown"}  # within 20 minutes of the last claim
+  assert at(1200, 2020)["queued"] == 1
+  assert at(2400, 2019, True)["queued"] == 1
+  assert at(3500, 2018) == {"queued": 0, "reason": "cooldown"}  # a fourth window inside the hour
+  assert at(3601, 2018)["queued"] == 1  # the first claim has left the hour
+  assert at(4801, 2018) == {"queued": 0, "reason": "cooldown"}  # this window's own cooldown
+  assert at(4801 + 3600, 2018)["queued"] == 1
+
+
+def test_claim_refusal_is_pure_and_reads_the_last_hour():
+  meta = {"claims": f"{NOW - 4000},{NOW - 3000},{NOW - 2000}", "last_claim_at": NOW - 2000}
+  assert grp.recent_claims(meta, NOW) == [NOW - 3000, NOW - 2000]
+  assert grp.claim_refusal(meta, "sync_requested_at_2020", NOW, 3600) is None
+  assert grp.claim_refusal({**meta, "claims": meta["claims"] + f",{NOW - 1500}"}, "x", NOW, 3600) == "hourly"
+  assert grp.claim_refusal({"last_claim_at": NOW - 100}, "x", NOW, 3600) == "spacing"
+  assert grp.claim_refusal({"sync_requested_at": NOW - 100}, "sync_requested_at", NOW, 3600) == "cooldown"
+  assert (
+    grp.claim_field(2026, False) == "sync_requested_at"
+    and grp.claim_field(2026, True) == "sync_requested_at_2026a"
+  )
+
+
+def test_a_racing_visit_loses_the_claim_as_a_cooldown(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  meta, _ = groups_store.load(d, "g")
+  assert groups_store.claim_sync(d, "g", meta, NOW, 3600, 2026, False)[0]
+  # a second visit that read the meta before the first one's write
+  assert groups_store.claim_sync(d, "g", meta, NOW + 1500, 3600, 2020, False) == (False, "cooldown")
+
+
+def test_a_group_visit_names_a_valid_year(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  assert _visit_window(h, d, 1700)[0] == 400
+  assert _visit_window(h, d, "x")[0] == 400
+
+
+def test_the_group_status_reports_the_window_asked_for(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  d.ddb.rows["alice"] |= {
+    "state_2020": "done",
+    "last_synced_at_2020": NOW - 50,
+    "sync_finished_at_2020": NOW - 40,
+  }
+  out = call(h, d, "GET", "groups/g?year=2020", user=None)
+  assert out[0] == 200 and out[1]["ready"] == 1 and out[1]["total"] == 2
+  assert call(h, d, "GET", "groups/g", user=None)[1]["ready"] == 2  # the default year
+  assert call(h, d, "GET", "groups/g?year=1700", user=None)[0] == 400
+
+
+def test_delete_and_move_tell_the_chart_builder_every_charts_window(h):
+  d = deps(h)
+  charts = json.dumps(
+    [{"year": 2019, "all": True, "built_at": 1, "read_at": 2}, {"year": 2026, "all": False}]
+  )
+  d.ddb.seed("g", "alice", ["alice"], charts=charts)
+  assert call(h, d, "PATCH", "groups/g", {"name": "Best Group"})[0] == 200
+  assert d.lam.events[0] == {"group": "g", "deleted": True,
+                             "charts": [{"year": 2019, "all": True}, {"year": 2026, "all": False}]}  # fmt: skip
+  # the moved meta keeps the list, its stamps cleared, so the new slug rebuilds every year
+  assert json.loads(d.ddb.meta("best-group")["charts"]) == [
+    {"year": 2019, "all": True},
+    {"year": 2026, "all": False},
+  ]
+  assert d.lam.events[1] == {"group": "best-group", "requested_at": NOW, "rebuild": "all"}

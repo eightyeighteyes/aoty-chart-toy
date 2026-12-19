@@ -49,12 +49,10 @@
   // ---- routes (AOTY-118) ----
   //
   // A page's path after the base: user/<name>/<year> (listened that year) or user/<name>/<year>/all
-  // (since release); group/<slug>/<year> likewise (a group has one chart, the default year's, until
-  // AOTY-122). parseRoute gives {kind: "user" | "group" | "other", name | slug, year, all, rewrite}:
+  // (since release); group/<slug>/<year>[/all] likewise (AOTY-122). parseRoute gives {kind: "user" | "group" | "other", name | slug, year, all, rewrite}:
   // rewrite is true when the address isn't the canonical one, which routePath builds. A bare page, a
   // year that isn't a year from FIRST_YEAR to now, or extra segments all mean the default year; the
-  // current year has one window, so its /all is the listened chart. A group is always its default year
-  // for now.
+  // current year has one window, so its /all is the listened chart.
   const ROUTE_RE = /^(user|group)\/([^/]+)(?:\/([^/]*))?(?:\/([^/]*))?\/?$/;
 
   function parseRoute(rest, nowMs) {
@@ -70,7 +68,6 @@
     let all = allSeg === "all";
     if (allSeg !== undefined && allSeg !== "all" && allSeg !== "") rewrite = true;
     if (all && year >= currentYear(nowMs)) { all = false; rewrite = true; }
-    if (kind === "group" && (year !== def || all)) { year = def; all = false; rewrite = true; }
     const key = kind === "user" ? "name" : "slug";
     return {kind, [key]: name, year, all, rewrite};
   }
@@ -104,10 +101,11 @@
 
   // The path a pick goes to: a past year keeps the page's window; the current year has none; a year
   // before the account's first scrobble opens on since release (listened that year can only be empty).
-  function pickPath(name, year, all, nowMs, registered) {
-    const before = typeof registered === "number" && year < registered;
+  // kind (AOTY-122): "group" builds a group's path (name = the slug); a group has no registration.
+  function pickPath(name, year, all, nowMs, registered, kind = "user") {
+    const before = kind === "user" && typeof registered === "number" && year < registered;
     const window = showsWindow(year, nowMs) && (all || before);
-    return routePath({kind: "user", name, year, all: window});
+    return routePath(kind === "group" ? {kind, slug: name, year, all: window} : {kind: "user", name, year, all: window});
   }
 
   const api = {FIRST_YEAR, DEFAULT_YEAR_GRACE, currentYear, defaultYear, validYear, pickerRange, introYear, now,

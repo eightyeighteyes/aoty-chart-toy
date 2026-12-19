@@ -124,3 +124,16 @@ test("a sync watch never outlives its cap, even with a member stuck as syncing",
   assert.ok(w);
   assert.equal(syncWatch(w, {syncing: 1}, SYNC_WATCH_MAX_MS), null);
 });
+
+// ---- AOTY-122's positive control ----
+
+test("a member's view of a since-release group chart is their own chart's order", async () => {
+  // Built by tests/test_chart_handler.py from the same stores as the member's own chart (chart_core).
+  const {readFile} = await import("node:fs/promises");
+  const f = JSON.parse(await readFile(new URL("./fixtures/group_since_release.json", import.meta.url), "utf8"));
+  const who = memberIndex(f.group, f.member);
+  assert.ok(who >= 0);
+  assert.deepEqual(rows(f.group, "album", who).map(r => r.album), f.expected);
+  // and the control fails when it should: another member's view isn't alice's order
+  assert.notDeepEqual(rows(f.group, "album", memberIndex(f.group, "bob")).map(r => r.album), f.expected);
+});

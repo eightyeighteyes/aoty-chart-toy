@@ -1452,8 +1452,8 @@ Notes:
 
 ## The year picker (AOTY-120, 2026-12-18)
 
-- **The heading's year is a button** on user pages (`#year-pick`, aria-label "pick a year, showing 2020"); a
-  group's stays text until AOTY-122. It keeps the `.year` gradient: the text is transparent, so the underline
+- **The heading's year is a button** on user and group pages (`#year-pick`, aria-label "pick a year, showing
+  2020"; groups since AOTY-122). It keeps the `.year` gradient: the text is transparent, so the underline
   and caret take `--accent-2`, and the caret only changes opacity (no layout shift, no transform).
 - **The picker** is `#years`, a plain `.sheet` dialog ("pick a year", the hint "albums released that year,
   ranked by your plays.", "close"): decade buttons (hidden when the range is one decade), then that decade's
@@ -1478,8 +1478,7 @@ Notes:
   extra segments rewrite to the default year; `<current>/all` to `<current>`. The rewrite happens at boot,
   before the one page view, so the view's template carries the real year. A year older than the picker's
   floor still loads.
-  - **Groups** rewrite to `group/<slug>/<default>` (keeping `?user=`) but still fetch their one chart:
-    group years are AOTY-122's.
+  - **Groups** keep their year and window too since AOTY-122 (`?user=` kept).
   - `routeName()`/`routeGroup()` still return just the name or slug; `routeWindow()` gives `{year, all}`.
     Every path rewrite (the display-name one too) keeps the window.
 - **Fetches follow the route:** chart.json at `data/users/<u>/<year>[/all]/`; the default listened chart
@@ -1501,6 +1500,47 @@ Notes:
 - Preview: `serve_shell.py --sample alice` writes 2026, 2020 and 2020/all; `presignup*` registered in 2015
   (try `user/presignup1/2012`); `newbie*`/`nothing*` answer at any year's path.
 
+## Group charts for any year and window (AOTY-122, 2026-12-18)
+
+- **A group chart is (release year X, window)**, built by `group_core` unchanged from each ready member's
+  store for X, or (since release) their stores from `max(X, registered_year)` to now merged per member
+  (`chart_core.merge_stores`, then dropped). A member is ready for a window once every listening year of it
+  has synced once (`_window_state`); a gone or hidden account is unavailable whatever the year.
+- **Paths:** `data/groups/<slug>/<X>[/all]/chart.json` + og.html/og.png (`og.group_page(per_year=True)`
+  for the canonical URL; card `validKey` takes group years). The default listened chart is also written at
+  the legacy `data/groups/<slug>/chart.json` (+og), one card for both, and keeps the meta's own
+  `chart_built_at`/`chart_read_at`.
+- **The index is on the meta**, `charts`: a JSON string of `{year, all, built_at, read_at, stale?}` (the
+  chart role updates the meta already and can't write the store bucket's `groups/`). `built_at` is the
+  `chart_requested_at` read before the build, as AOTY-48's.
+- **Events:** `{"group", "chart": {year, all}}` builds one; `{"group", "rebuild": "all"}` (rename, member
+  add/remove/leave, `rebuild_charts`, a member's pending rebuild) builds the default chart and every indexed
+  one; a member's sync of Y rebuilds the default chart if it reads Y, every indexed chart that reads Y, and
+  stale ones, while 60 s remain (the rest marked `stale`). Delete takes the api's chart list and removes
+  every candidate year from the earliest listed (or the default) to now, both windows, three files each,
+  plus the legacy path. Restyle reaches the legacy path and every indexed chart in one run.
+- **Group visits per window:** `POST api/groups/<id>/sync {year, all}` syncs each member's listening years
+  for the window with `chart: {year, all, origin: "group"}`: sync's track check covers a since-release year,
+  and the chart builder rebuilds only the member's existing charts, **never making a user chart they didn't
+  ask for**. Dedup tag `g<year>[a]`. A visit stops starting members after `GROUP_VISIT_BUDGET_S` (20 s,
+  `deferred`): a 25-member visit to 2004/all is 575 messages, about 11-23 s of DynamoDB and SQS calls.
+- **The claim bound** (user decision 2026-12-18): a group claims at most **3 windows an hour, at least 20
+  minutes apart** (`common/groups.WINDOWS_PER_HOUR`, `CLAIM_SPACING_S`), each window with its own
+  cooldown (`sync_requested_at[_<X>][a]`, 2026 listened keeping the old name). On the meta: `claims` (a
+  comma-separated string of the last hour's times) and `last_claim_at`; a claim is one write conditioned
+  on `last_claim_at` as read, so a racing visit reads as a cooldown. A release (every send failed) restores
+  all three. AOTY-123 may turn the constants into SSM knobs.
+- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window. Rename copies `charts` with only
+  `(year, all)` kept, then rebuilds every year on the new slug.
+- **Page:** group routes keep `<year>[/all]`; the chart is fetched per window, the default listened chart
+  falling back to the legacy path; the year button, picker ("ranked by the group's plays") and window
+  switch show on group pages; a rename keeps the year in the address. kampstats templates `group/<slug>/<year>/all`.
+- **Positive control:** `tests/test_chart_handler.py` builds a group's 2020/all chart and a member's own
+  2020/all chart from the same stores and keeps `web/test/fixtures/group_since_release.json` equal
+  (`AOTY_REGEN=1` rewrites it); `web/test/group.test.mjs` checks `group.js`'s member re-rank of it equals
+  the member's own order.
+- Preview: `serve_shell.py`, `group/full-house/2020[/all]`; visits follow the claim rule.
+
 ## Charts for any year and window (AOTY-119, 2026-12-18)
 
 - **A user chart is (release year X, window).** Listened: the store for X. Since release (`all`):
@@ -1521,8 +1561,7 @@ Notes:
   one nobody asked for. A POST that queues nothing (all in cooldown) sends
   `{"username", "chart", "create": true}`, which makes the chart only if it isn't indexed.
 - **Skip rule per chart is read-time** (AOTY-55's): skip when the chart's `read_at >= (sync_finished_at
-  of Y + 1) * 1000`. Groups stay one chart, the default year's, until AOTY-122: only a default-year
-  event rebuilds them.
+  of Y + 1) * 1000`. Groups follow the same rules since AOTY-122 (below).
 - **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups; dependents use
   cached covers and build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
   and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass

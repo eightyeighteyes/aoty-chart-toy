@@ -57,12 +57,14 @@ def user_page(chart, origin, base, card=None, per_year=False):
   return _page(title, _description(top, empty), url, top, card, default_image(origin, base))
 
 
-def group_page(chart, origin, base, card=None):
+def group_page(chart, origin, base, card=None, per_year=False):
   slug = chart.get("id") or ""
   name = chart.get("name") or slug
   year = chart.get("year")
   title = f"{name} · {NAME} {year}"
   url = f"{origin}{base}group/{quote(slug, safe='')}"
+  if per_year:  # AOTY-122: the chart's own page as its canonical URL
+    url += f"/{year}" + ("/all" if chart.get("all") else "")
   top = _top(chart, GROUP_MODES)
   empty = f"the {year} albums {name} played together. {SITE_NAME}."
   return _page(title, _description(top, empty), url, top, card, default_image(origin, base))

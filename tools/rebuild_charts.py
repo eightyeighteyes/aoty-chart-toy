@@ -88,11 +88,11 @@ def main():
 
   totals = {"built": 0, "skipped": 0, "failed": 0}
   # A user's every indexed chart (AOTY-119: each year and window, plus the legacy path); with --year,
-  # that year's listened chart only. Groups are one chart, the default year's, until AOTY-122.
+  # that year's listened chart only. A group's the same way (AOTY-122: the meta's chart index).
   user_event = {"year": args.year} if args.year else {"rebuild": "all"}
-  year = {"year": args.year} if args.year else {}
+  group_event = {"chart": {"year": args.year}} if args.year else {"rebuild": "all"}
   targets = [("user", u, {"username": u, **user_event}) for u in users] + [
-    ("group", g, {"group": g, **year}) for g in slugs
+    ("group", g, {"group": g, **group_event}) for g in slugs
   ]
   for i, (kind, name, payload) in enumerate(targets, 1):
     started = time.monotonic()
