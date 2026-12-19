@@ -4,8 +4,9 @@
 //
 // What is sent comes only from the templates and allowlists below, never from location or
 // document.title: no username ever reaches GA (user decision 2026-11-24). Paths are templated
-// (/toys/aoty/user/:name); a group's slug is sent on purpose, as group_id. Every replaceState that
-// changes the path is followed by setPage(), so later and automatic hits carry the templates too.
+// (/toys/aoty/user/:name); a group's slug is sent on purpose, as group_id. Every replaceState or
+// pushState that changes the path, and every popstate app.js handles in place (AOTY-130), is followed
+// by setPage(), so later and automatic hits carry the templates too.
 //
 // The measurement id comes from <meta name="aoty-ga"> (scripts/build_shell.py --ga-id, prod
 // only). Empty means nothing loads and every call does nothing. Anywhere but kamp.fm, hits are

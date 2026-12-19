@@ -51,6 +51,7 @@ ASSETS = {
   "year.js": "YEAR_JS",  # the UTC year rules, before app.js (AOTY-116)
   "pageload.js": "PAGELOAD",  # the chart loads, one generation at a time (AOTY-118)
   "stylepick.js": "STYLEPICK",  # the theme and background pickers' shared state (AOTY-128)
+  "yearswitch.js": "YEARSWITCH",  # a year or window change in place (AOTY-130)
   "backgrounds.js": "BACKGROUNDS",  # what every first-visit background shares (AOTY-77)
   "favicon.svg": "ICON",
   "apple-touch-icon.png": "TOUCH",

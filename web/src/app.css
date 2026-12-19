@@ -130,6 +130,12 @@ h1 .year {
 @media (prefers-reduced-motion: reduce) { .banner { transition: none; } }
 /* A repaint after a sync keeps everything still. */
 .no-anim .card, .no-anim .row { animation: none; }
+/* A year or window changed in place (AOTY-130): the old window's chart dims until the new one's chart
+   or panel replaces it. Only the chart: nothing else on the page changes. Opacity only, and only while
+   switching, so no layer stays promoted afterwards (Seam fix). */
+#ranking { transition: opacity .2s ease; }
+#ranking.switching { opacity: .4; }
+@media (prefers-reduced-motion: reduce) { #ranking { transition: none; } }
 
 /* Album links (AOTY-43): the whole hero, card, tile or row is one link to the album's Last.fm
    page. Before the hero, card, tile and row rules, so their display (grid) wins over block. */
