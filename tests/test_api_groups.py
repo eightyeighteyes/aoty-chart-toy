@@ -211,8 +211,16 @@ class FakeGroupsDDB(FakeDDB):
                                     for r in rows]}, "UnprocessedKeys": {}}  # fmt: skip
     assert table == "users"
     rows = [self.rows[k["username"]["S"]] for k in req["Keys"] if k["username"]["S"] in self.rows]
-    return {"Responses": {table: [dynamo.to_item({k: v for k, v in r.items() if k != "progress"}) for r in rows]},
-            "UnprocessedKeys": {}}  # fmt: skip
+    wanted = None
+    if "ProjectionExpression" in req:
+      # As DynamoDB: only the attributes named (placeholders or bare), and never the same path twice
+      # (AOTY-137: ignoring the projection hid a read that fetched only the default year's fields).
+      names = req.get("ExpressionAttributeNames", {})
+      paths = [names.get(a.strip(), a.strip()) for a in req["ProjectionExpression"].split(",")]
+      assert len(paths) == len(set(paths)), "Two document paths overlap"
+      wanted = set(paths)
+    out = [{k: v for k, v in r.items() if k != "progress" and (wanted is None or k in wanted)} for r in rows]
+    return {"Responses": {table: [dynamo.to_item(r) for r in out]}, "UnprocessedKeys": {}}
 
 
 class FakeLambda:
@@ -1427,3 +1435,46 @@ def test_chart_windows_reads_the_metas_index():
   }
   assert grp.chart_windows({}) == {} and grp.chart_windows({"charts": "not json"}) == {}
   assert grp.chart_windows({"charts": '{"year": 1}'}) == {}
+
+
+# ---- the group status reads the window's own years (AOTY-137) ------------------------------------
+
+
+def _done(row, *years):
+  for y in years:
+    row |= {f"state_{y}": "done", f"last_synced_at_{y}": NOW - 50, f"sync_finished_at_{y}": NOW - 40}
+
+
+def test_a_since_release_status_reads_each_members_years_from_their_registration(h):
+  """2020/all reads 2020..2026, but a member registered in 2023 is judged on 2023..2026 alone: the
+  read must carry registered_year, and every year's fields."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  d.ddb.rows["bob"]["registered_year"] = 2023
+  _done(d.ddb.rows["bob"], 2023, 2024, 2025)  # 2026 is the unsuffixed fields known() set
+  _done(d.ddb.rows["alice"], 2021, 2022, 2023, 2024, 2025)  # not 2020: alice isn't ready
+  out = call(h, d, "GET", "groups/g?year=2020&all=1", user=None)[1]
+  assert (out["ready"], out["total"]) == (1, 2)
+
+
+def test_a_window_past_the_projection_cap_reads_whole_rows(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  first = 2026 - h.PROJECT_MAX_YEARS - 2
+  d.ddb.rows["alice"]["registered_year"] = first
+  _done(d.ddb.rows["alice"], *range(first, 2026))
+  assert call(h, d, "GET", f"groups/g?year={first}&all=1", user=None)[1]["ready"] == 1
+
+
+def test_a_member_resyncing_a_year_only_a_group_built_reads_as_waiting(h):
+  """Today's rule, pinned (a follow-up may change it): queued again, with a finished sync before but no
+  chart_built_at of their own for the year, member_state says waiting, and the status says syncing."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  _done(d.ddb.rows["alice"], 2020)
+  d.ddb.rows["alice"] |= {"state_2020": "queued", "sync_requested_at_2020": NOW - 5}
+  out = call(h, d, "GET", "groups/g?year=2020", user=None)[1]
+  assert (out["ready"], out["syncing"]) == (0, 1)

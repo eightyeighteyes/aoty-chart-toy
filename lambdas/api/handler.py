@@ -843,8 +843,11 @@ def group_get(deps, slug, year=None, all_=False):
   meta, members = groups_store.load(deps, slug)
   if meta is None:
     return _response(404, {"error": "no such group"})
-  rows, now = _get_users(deps, members), int(deps.clock())
+  now = int(deps.clock())
   year = year or default_year(now)
+  # Every year the window can read, before each member's registration floor (AOTY-137): their own
+  # years are a subset, worked out per row below.
+  rows = _get_users(deps, members, years=core.listening_years(year, all_, now, None))
   # A member is ready for (year, all) when every listening year the window reads is (AOTY-122), and
   # syncing while any of them is queued or running (AOTY-55), so the page knows to look again.
   ready = syncing = 0
@@ -1268,19 +1271,31 @@ _BATCH_YEAR_FIELDS = ("state", "sync_finished_at", "chart_built_at", "sync_reque
 RETRIES = 4
 
 
-def _get_users(deps, names, full=False):
-  """{name: row} for the users rows that exist, with the fields groups.member_state reads (whole
-  rows when full, for request_sync). BatchGetItem (at most 25 names, under its 100), retrying
-  unprocessed keys. Eventually consistent: a group visit's rows may be a moment old, and
+# Past this many years a status read takes whole rows (AOTY-137). The real ceiling is the 4 KB
+# projection expression, about 130 years of placeholders; 25 whole rows stay far under BatchGetItem's
+# 16 MB, and unprocessed keys are retried below.
+PROJECT_MAX_YEARS = 8
+
+
+def _get_users(deps, names, full=False, years=None):
+  """{name: row} for the users rows that exist, with the fields groups.member_state and decide_sync
+  read for each of `years` (default: the default year), plus registered_year (whole rows when full,
+  for request_sync, or past PROJECT_MAX_YEARS years). BatchGetItem (at most 25 names, under its 100),
+  retrying unprocessed keys. Eventually consistent: a group visit's rows may be a moment old, and
   _mark_queued's condition is what stops a double queue."""
   table, found = deps.env["USERS_TABLE"], {}
   if not names:
     return found
   request = {"Keys": [{"username": {"S": n}} for n in names]}
-  if not full:
-    year = default_year(int(deps.clock()))
-    names = {f"#y{i}": yf.field(f, year) for i, f in enumerate(_BATCH_YEAR_FIELDS)}
-    request |= {"ProjectionExpression": "username, " + ", ".join(names), "ExpressionAttributeNames": names}
+  years = [default_year(int(deps.clock()))] if years is None else list(dict.fromkeys(years))
+  if not full and len(years) <= PROJECT_MAX_YEARS:
+    # Each year's fields under that year's names (AOTY-117; 2026's are the unsuffixed ones), each named
+    # once: a path projected twice is a ValidationException.
+    fields = list(
+      dict.fromkeys(["registered_year", *(yf.field(f, y) for y in years for f in _BATCH_YEAR_FIELDS)])
+    )
+    attrs = {f"#y{i}": f for i, f in enumerate(fields)}
+    request |= {"ProjectionExpression": "username, " + ", ".join(attrs), "ExpressionAttributeNames": attrs}
   pending = {table: request}
   for attempt in range(RETRIES + 1):
     out = deps.ddb.batch_get_item(RequestItems=pending)

@@ -1661,7 +1661,10 @@ Notes:
   comma-separated string of the last hour's times) and `last_claim_at`; a claim is one write conditioned
   on `last_claim_at` as read, so a racing visit reads as a cooldown. A release (every send failed) restores
   all three. AOTY-123 may turn the constants into SSM knobs.
-- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window.
+- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window. It reads each member's fields for every year
+  the window can read, plus `registered_year` (AOTY-137: it read only the default year's, so any other
+  window counted nobody ready). Past `PROJECT_MAX_YEARS` (8) it reads whole rows. The api tests' fake
+  honours projections now, and rejects a path named twice.
 - **A visit creates a window the group hasn't got** (AOTY-136, 2026-12-19). Members' syncs only rebuild
   windows already in the meta's `charts`, so before this a new window was never built (staging: a group's
   2025 page said "making" for good).
