@@ -239,3 +239,42 @@ test("a past year's none end names that year and doesn't ask for this year's rec
   assert.ok(text.includes("none came out in 2015") && !text.includes("this year's records"));
   assert.ok(endMessage("none", 2026, {scrobbles: 40})[1].includes("this year's records"));
 });
+
+// ---- keep checking (AOTY-133) ----
+
+const checking = {pending_top: 3};
+const T0 = 1_000_000;
+const fv = require("../src/firstvisit.js");
+
+test("a chart still being checked keeps the page watching quietly from idle, the dating cap and the timeout", () => {
+  for (const reason of ["idle", "dating_cap", "timeout"]) {
+    assert.deepEqual(fv.checkingNext({reason, chart: checking, since: null, now: T0}), {ms: 30000, since: T0});
+  }
+});
+
+test("nothing left to check, or no chart, stops", () => {
+  for (const chart of [null, {pending_top: 0}, {}]) {  // {}: a chart from before pending_top
+    assert.equal(fv.checkingNext({reason: "idle", chart, since: null, now: T0}), null);
+  }
+});
+
+test("checking lasts 30 minutes from when it started", () => {
+  const next = fv.checkingNext({reason: "idle", chart: checking, since: T0, now: T0 + fv.CHECKING_FOR_MS - 1});
+  assert.deepEqual(next, {ms: fv.CHECKING_POLL_MS, since: T0});
+  assert.equal(fv.checkingNext({reason: "idle", chart: checking, since: T0, now: T0 + fv.CHECKING_FOR_MS}), null);
+});
+
+test("a failure is quiet only once checking has started", () => {
+  assert.equal(fv.checkingNext({reason: "failure", chart: checking, since: null, now: T0}), null);
+  assert.deepEqual(fv.checkingNext({reason: "failure", chart: checking, since: T0, now: T0 + 5}), {ms: 30000, since: T0});
+  assert.equal(fv.checkingNext({reason: "failure", chart: {pending_top: 0}, since: T0, now: T0 + 5}), null);
+});
+
+test("an unknown reason never keeps polling", () => {
+  assert.equal(fv.checkingNext({reason: "not_found", chart: checking, since: T0, now: T0}), null);
+});
+
+test("a sync moving again starts the checking clock over; idle and dating keep it", () => {
+  for (const stage of ["queued", "reading", "building", "error"]) assert.equal(fv.checkingReset(stage, T0), null);
+  for (const stage of ["idle", "dating"]) assert.equal(fv.checkingReset(stage, T0), T0);
+});

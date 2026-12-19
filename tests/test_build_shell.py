@@ -513,3 +513,20 @@ def test_both_style_pickers_share_one_controller(tmp_path):
           "pickedBackground", "bgSaveTimer", "rememberBackground", "rememberTheme", "THEME_ERRORS",
           "BACKGROUND_ERRORS", "saveTheme(", "saveBackground("]  # fmt: skip
   assert [name for name in gone if name in js] == []
+
+
+def test_a_chart_still_being_checked_keeps_the_page_watching(tmp_path):
+  # AOTY-133: where the watcher used to stop (idle, the dating cap, the timeout, a failure) it asks
+  # firstvisit.checkingNext first, which keeps polling quietly while the chart's pending_top > 0. The
+  # rule is node-tested (web/test/firstvisit.test.mjs); this is the wiring, which app.js can't test.
+  js = (bs.SRC / "app.js").read_text()
+  watch = _fn(js, "watchSync")
+  assert "fv.checkingNext({reason, chart: current" in watch
+  assert 'if (s.stage === "idle") return keepChecking("idle") || stop("");' in watch
+  assert 'DATING_FOR_MS) return keepChecking("dating_cap") || stop("");' in watch
+  assert 'if (current && keepChecking("timeout")) return;' in watch
+  assert 'const quiet = () => { if (!keepChecking("failure")) stop(' in watch
+  assert "checkingSince = fv.checkingReset(s.stage, checkingSince);" in watch
+  # Quiet: it clears the banner rather than saying anything.
+  keep = watch[watch.index("const keepChecking") : watch.index("const quiet")]
+  assert 'say("")' in keep and "schedule(next.ms)" in keep

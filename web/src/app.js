@@ -1121,6 +1121,9 @@
     const baseTitle = document.title;
     let delay = POLL_FIRST_MS, timer = null, stopped = false, datingSince = null, watchFrom = null, retries = 0;
     let stalledSince = null;
+    // Keep checking (AOTY-133): when this watcher started polling quietly for a chart still being
+    // filled in (firstvisit.checkingNext); null until then.
+    let checkingSince = null;
     const onVisible = () => {
       if (!document.hidden && !stopped && timer === null) schedule(0);
     };
@@ -1133,7 +1136,19 @@
       say(msg || "");
       if (!current) document.title = baseTitle;  // a painted chart set its own title
     };
-    const quiet = () => stop("Couldn't update right now.");
+    // A chart still being filled in keeps the page watching quietly instead of stopping
+    // (firstvisit.checkingNext, AOTY-133). Reads `current`: showWindow (AOTY-130) stops this watcher
+    // before it resets that, so it's always this window's chart.
+    const keepChecking = reason => {
+      const next = fv.checkingNext({reason, chart: current, since: checkingSince, now: Date.now()});
+      if (!next) return false;
+      checkingSince = next.since;
+      delay = next.ms;
+      say("");
+      schedule(next.ms);
+      return true;
+    };
+    const quiet = () => { if (!keepChecking("failure")) stop("Couldn't update right now."); };
     const schedule = ms => { if (!stopped && !document.hidden) timer = setTimeout(tick, ms); };
     const timedOut = () => watchFrom !== null && Date.now() - watchFrom > WATCH_FOR_MS;
 
@@ -1232,22 +1247,27 @@
       if (watchFrom === null && s.stage !== "queued") watchFrom = Date.now();
       await maybeRefresh(s);
       if (stopped) return;
+      checkingSince = fv.checkingReset(s.stage, checkingSince);  // a sync moving again starts it over
       if (s.stage === "error") { gaveUp(s.reason); return current ? quiet() : stop(""); }
       if (handleFirstVisit(s)) return;
-      if (s.stage === "idle") return stop("");
+      if (s.stage === "idle") return keepChecking("idle") || stop("");
       // A first session keeps its progress line (and its quarters) once the chart shows.
       const [msg, detail] = firstSession ? Object.values(progress(s)) : fv.describe(s);
       say(msg, detail);
       if (s.stage === "dating") {
         datingSince = datingSince || Date.now();
-        if (!firstSession && Date.now() - datingSince > DATING_FOR_MS) return stop("");
+        if (!firstSession && Date.now() - datingSince > DATING_FOR_MS) return keepChecking("dating_cap") || stop("");
         delay = POLL_DATING_MS;
       } else if (fv.queuedPollMs(s) !== null) {
         delay = fv.queuedPollMs(s);
       } else {
         delay = Math.min(Math.round(delay * 1.5), POLL_MAX_MS);
       }
-      if (timedOut()) { gaveUp(); return stop(""); }
+      if (timedOut()) {
+        if (current && keepChecking("timeout")) return;
+        gaveUp();
+        return stop("");
+      }
       schedule(delay);
     }
 

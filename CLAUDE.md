@@ -1576,6 +1576,28 @@ Notes:
 - Known edges: Back across a group rename reloads to the old slug ("there's no group here"); a page whose
   first window never had a chart rebuilds its heading on the first paint (focus moves to the page).
 
+## Pages keep checking (AOTY-133, 2026-12-19)
+
+- **A user page whose chart is still being filled in keeps watching quietly** (decided from the chart's
+  `pending_top` alone: no status change). Every window's status already reports its chart's build time,
+  the pending pass's included (`chart_built_at_<X>`, `all_built_at_<X>`), so the existing in-place
+  repaint (`maybeRefresh`) picks up each rebuild.
+- Where `watchSync` used to stop (idle, the 2-minute dating cap, the 10-minute timeout) it asks
+  `firstvisit.checkingNext` first: while `pending_top > 0`, every 30 s for 30 minutes from the first
+  time, with no banner. Failures meanwhile (network, a bad answer, retries used up, an error stage
+  from another tab's sync) stay quiet too, but only once checking has started. A stage other than idle
+  or dating starts the clock over (`checkingReset`).
+- **A 30-minute poll is the usual case on a deep since-release page**: counting keys wait on cold
+  track lookups or the hot backlog. About 60 status GETs per open tab, paused while hidden.
+- **At the cap it says nothing new** (a default, not yet a user decision): "still checking…" stays, and a
+  reload shows the latest.
+- A since-release window has no "dating" stage of its own, but reports its slowest year's, which can
+  be a listened year's. The dating cap defers either way.
+- Deliberate stops with no checking: POST sync 404 or refusal, status 404. A first session's dating
+  keeps its progress banner, as before.
+- Group pages already re-read every 60 s while `waiting || pending`, with no cap.
+- `test_build_shell` has the wiring guard (`test_a_chart_still_being_checked_keeps_the_page_watching`).
+
 ## The page for any year (AOTY-118, 2026-12-18)
 
 - **Routes** (`year.parseRoute` / `routePath`, node-tested): `user/<name>/<year>` (listened) and
