@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -103,8 +104,11 @@ def put_group(env, slug, name, owner, members):
 
 
 def poke_chart(env, payload):
-  aws(["lambda", "invoke", "--function-name", f"kamp-aoty-{env}-chart", "--invocation-type", "Event",
-       "--cli-binary-format", "raw-in-base64-out", "--payload", json.dumps(payload), "/dev/null"])  # fmt: skip
+  """A chart request through the chart queue (AOTY-144), as common/chartq sends them: never a direct
+  invoke, which would race the queue's serial builds."""
+  url = aws(["sqs", "get-queue-url", "--queue-name", f"kamp-aoty-{env}-chart.fifo"])["QueueUrl"]
+  aws(["sqs", "send-message", "--queue-url", url, "--message-body", json.dumps(payload),
+       "--message-group-id", "charts", "--message-deduplication-id", uuid.uuid4().hex])  # fmt: skip
 
 
 def create(args):

@@ -36,9 +36,13 @@ resource "aws_iam_role" "mb_schedule" {
 
 data "aws_iam_policy_document" "mb_schedule" {
   statement {
-    actions = ["lambda:InvokeFunction"]
-    # The chart builder's pending pass too (AOTY-139): the same Scheduler role, below.
-    resources = [aws_lambda_function.fn["mb"].arn, aws_lambda_function.fn["chart"].arn]
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.fn["mb"].arn]
+  }
+  # The chart builder's pending pass (AOTY-139), through the chart queue since AOTY-144.
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.chart.arn]
   }
 }
 
@@ -86,10 +90,16 @@ resource "aws_scheduler_schedule" "chart_pending" {
     mode = "OFF"
   }
 
+  # The chart queue (AOTY-144), in the one message group every chart request uses. The Scheduler can't
+  # set a deduplication id, so the queue's content dedup applies to these alone: harmless, every 10 min.
   target {
-    arn      = aws_lambda_function.fn["chart"].arn
+    arn      = aws_sqs_queue.chart.arn
     role_arn = aws_iam_role.mb_schedule.arn
     input    = jsonencode({ pending = true })
+
+    sqs_parameters {
+      message_group_id = "charts"
+    }
 
     # A missed tick is covered by the next one.
     retry_policy {

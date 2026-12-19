@@ -39,6 +39,7 @@ ENV = {
   "MB_COLD_URL": "q/cold",
   "MB_FUNCTION": "mb",
   "CHART_FUNCTION": "chart",
+  "CHART_QUEUE_URL": "q/chart.fifo",  # chart requests go through its queue (AOTY-144)
 }
 
 
@@ -218,6 +219,11 @@ class AWS:
   # Lambda
   def invoke(self, FunctionName, InvocationType, Payload):
     self.invokes.append((FunctionName, json.loads(Payload)))
+
+  # The chart queue (AOTY-144): its requests join the same list, as the chart's, for take("chart").
+  def send_message(self, QueueUrl, MessageBody, MessageGroupId=None, MessageDeduplicationId=None, **kw):
+    assert QueueUrl == "q/chart.fifo" and MessageGroupId == "charts" and MessageDeduplicationId
+    self.invokes.append(("chart", json.loads(MessageBody)))
 
   def take(self, name):
     out = [p for f, p in self.invokes if f == name]

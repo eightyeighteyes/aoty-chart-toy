@@ -25,7 +25,7 @@ ENV = {
   "MB_HOT_URL": "q/hot",
   "MB_COLD_URL": "q/cold",
   "MB_FUNCTION": "mb",
-  "CHART_FUNCTION": "chart",
+  "CHART_QUEUE_URL": "q/chart.fifo",  # chart requests go through its queue (AOTY-144)
 }
 
 
@@ -236,6 +236,10 @@ class FakeSQS:
     self.visibility.append(kw)
 
   def send_message(self, **kw):
+    if kw.get("QueueUrl") == "q/chart.fifo":  # a chart request (AOTY-144): one group, never content-deduped
+      assert kw["MessageGroupId"] == "charts" and kw["MessageDeduplicationId"]
+      self.charts = getattr(self, "charts", []) + [json.loads(kw["MessageBody"])]
+      return
     if self.fail_sends:
       self.fail_sends -= 1
       raise Killed()
@@ -261,7 +265,8 @@ class FakeLambda:
 
   @property
   def charts(self):
-    return [json.loads(kw["Payload"]) for kw in self.all if kw["FunctionName"] == "chart"]
+    """Chart requests: through the chart queue since AOTY-144 (the Env links its SQS here)."""
+    return list(getattr(self.sqs, "charts", [])) if getattr(self, "sqs", None) is not None else []
 
 
 class Context:
@@ -278,6 +283,7 @@ class Env:
   def __init__(self, h, scrobbles, ddb=None, sqs=None):
     self.h, self.scrobbles = h, scrobbles
     self.s3, self.ddb, self.sqs, self.lam = FakeS3(), ddb or FakeDDB(), sqs or FakeSQS(), FakeLambda()
+    self.lam.sqs = self.sqs  # the chart queue's requests read through lam.charts (AOTY-144)
     self.now = NOW
 
   def deps(self, fm):
@@ -595,13 +601,21 @@ def test_a_sync_starts_one_chart_build_with_its_time(h):
   env = Env(h, make_world(5))
   env.run(msg={"username": "Alice"})
   assert env.lam.charts == [{"username": "alice", "year": 2026, "requested_at": NOW}]
-  assert [kw["InvocationType"] for kw in env.lam.all if kw["FunctionName"] == "chart"] == ["Event"]
+  # Through the chart queue (AOTY-144), never an invoke of the chart function.
+  assert [kw for kw in env.lam.all if kw["FunctionName"] == "chart"] == []
 
 
 def test_a_failed_chart_poke_doesnt_fail_the_sync(h):
   env = Env(h, make_world(5))
-  env.lam.fail = True
-  env.ddb.resolved = set(world_totals(make_world(5)))  # nothing for mb, so only chart is invoked
+  env.ddb.resolved = set(world_totals(make_world(5)))  # nothing for mb, so only chart is asked
+  send = env.sqs.send_message
+
+  def failing(**kw):
+    if kw.get("QueueUrl") == "q/chart.fifo":
+      raise RuntimeError("SQS down")
+    return send(**kw)
+
+  env.sqs.send_message = failing
   result, _ = env.run()
   assert result == "done"
   assert env.ddb.users["alice"]["state"] == "done"
@@ -641,14 +655,14 @@ def test_a_failed_or_foreign_display_name_isnt_stored(h):
 def test_the_finish_is_recorded_before_the_chart_build_starts(h):
   env = Env(h, make_world(5))
   seen = []
-  invoke = env.lam.invoke
+  send = env.sqs.send_message
 
   def spy(**kw):
-    if kw["FunctionName"] == "chart":
+    if kw.get("QueueUrl") == "q/chart.fifo":
       seen.append(dict(env.ddb.users["alice"]))
-    invoke(**kw)
+    return send(**kw)
 
-  env.lam.invoke = spy
+  env.sqs.send_message = spy
   env.run()
   (row,) = seen
   assert row["state"] == "done" and row["sync_finished_at"] == NOW and row["display_name"] == "AliCe"

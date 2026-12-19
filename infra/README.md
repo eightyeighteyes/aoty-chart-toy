@@ -891,6 +891,29 @@ A Spot interruption kills the run with nothing published: the old index stays li
 next day's run starts over. Scheduler retries only a RunTask that failed to start (no capacity),
 up to three times within an hour.
 
+## Chart queue (AOTY-144)
+
+Chart requests are messages on `kamp-aoty-<env>-chart.fifo` (one message group, `charts`), which an
+event source mapping feeds to the chart Lambda one at a time. Senders: sync, mb, the api, the
+`chart-pending` schedule, `tools/rebuild_charts.py` (paced: it sends only while the queue holds at most
+`--max-queued`) and `tools/beta_group.py`. Nothing invokes the chart function directly any more
+(`tests/test_chartq.py` checks).
+
+- **A request in the DLQ** (`chart-fifo-dlq.fifo`, alarm `dlq-chart`): its run failed twice (a crash or
+  a timeout). Read its body (`aws sqs receive-message`), fix the cause, then redrive with
+  `aws sqs start-message-move-task --source-arn <dlq arn> --destination-arn <chart queue arn>`.
+- **Backlog** (alarm `chart-backlog`, oldest request over 30 minutes): a slow build or a burst. The
+  dashboard's "Chart backlog" shows age and depth.
+- **Rollback to code from before AOTY-144:** disable the mapping first
+  (`aws lambda update-event-source-mapping --uuid <id> --no-enabled`), then deploy with Terraform
+  (`skip_terraform=false`). Old code reads a queue event as an invalid username and drops it; with the
+  mapping off, the old async invokes run as before (the invoke config and AOTY-140's destination stay).
+- **During the switch:** the schedule's messages that reach old code (between the apply and the code
+  upload) are dropped: harmless, the pending pass is idempotent and runs every 10 minutes. Async invokes
+  already in flight are throttled behind the queue's builds (reserved concurrency 1), never run alongside.
+- AOTY-140's `chart-dlq` (async-failure destination) stays for stragglers; retiring it, the invoke config
+  and the drain is a follow-up once nothing sends async.
+
 ## Track counts from the release dump (AOTY-125)
 
 `jobs/index/tracks.py` runs as its own task definition (`kamp-aoty-<env>-index-tracks`, same cluster,

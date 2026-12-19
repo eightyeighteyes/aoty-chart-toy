@@ -19,7 +19,7 @@ from common import dynamo
 NOW = 1_797_595_200
 DUMP = "20261216-001001"
 ENV = {"AOTY_ENV": "test", "STORE_BUCKET": "store", "ALBUMS_TABLE": "albums", "MB_COLD_URL": "q/cold",
-       "MB_HOT_URL": "q/hot", "MB_FUNCTION": "mb", "CHART_FUNCTION": "chart"}  # fmt: skip
+       "MB_HOT_URL": "q/hot", "MB_FUNCTION": "mb", "CHART_QUEUE_URL": "q/chart.fifo"}  # fmt: skip
 
 
 def release(rg, title, *, status="Official", date="2019-03-01", media=(10,), type_="Album", artist="Artist",
@@ -170,6 +170,9 @@ class AWS:
 
   def invoke(self, **kw):
     self.invokes.append(kw)
+
+  def send_message(self, **kw):  # the chart queue (AOTY-144): recorded as the chart's
+    self.invokes.append({"FunctionName": "chart", "Payload": kw["MessageBody"]})
 
   def item(self, title):
     return dynamo.from_item(self.albums[("artist", title.lower())])

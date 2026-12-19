@@ -66,7 +66,7 @@ from pathlib import Path
 import api_core as core
 import groups_store
 
-from common import backgrounds, dynamo, emf, guardrails, lastfm, session, themes
+from common import backgrounds, chartq, dynamo, emf, guardrails, lastfm, session, themes
 from common import groups as grp
 from common import yearfields as yf
 from common.config import current_year, default_year
@@ -821,11 +821,7 @@ def group_style(deps, user, slug, body, info, field, valid, ids):
 def _request_group_restyle(deps, slug):
   """Ask the chart builder to copy the meta's theme into the group's published chart. Async; a
   failure is logged and the next build carries the theme."""
-  try:
-    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
-                    Payload=json.dumps({"group": slug, "restyle": True}).encode())  # fmt: skip
-  except Exception:
-    log.exception("could not ask the chart builder to restyle group %s", slug)
+  chartq.send_chart(deps.sqs, deps.env.get("CHART_QUEUE_URL"), {"group": slug, "restyle": True})
 
 
 # Store words -> answers, for the ones every write shares.
@@ -970,11 +966,7 @@ def _create_window(deps, slug, meta, year, all_, now):
   if not groups_store.claim_create(deps, slug, now):
     return False
   payload = {"group": slug, "chart": {"year": year, "all": all_}, "create": True}
-  try:
-    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
-                    Payload=json.dumps(payload).encode())  # fmt: skip
-  except Exception:
-    log.exception("could not ask the chart builder to create group %s's chart", slug)
+  if not chartq.send_chart(deps.sqs, deps.env.get("CHART_QUEUE_URL"), payload):
     return False
   return True
 
@@ -1227,21 +1219,15 @@ def _chart_tag(chart):
 
 def _request_user_chart(deps, name, chart):
   """Ask the chart builder to make this chart if it doesn't exist yet (AOTY-119). Async, best effort."""
-  try:
-    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
-                    Payload=json.dumps({"username": name, "chart": chart, "create": True}).encode())  # fmt: skip
-  except Exception:
-    log.exception("could not ask the chart builder for a chart of %s", _tag(name))
+  chartq.send_chart(
+    deps.sqs, deps.env.get("CHART_QUEUE_URL"), {"username": name, "chart": chart, "create": True}
+  )
 
 
 def _request_restyle(deps, name):
   """Ask the chart builder to copy the row's theme into the published chart. Async; a failure is
   logged and the next build carries the theme, so the write still succeeds."""
-  try:
-    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
-                    Payload=json.dumps({"username": name, "restyle": True}).encode())  # fmt: skip
-  except Exception:
-    log.exception("could not ask the chart builder to restyle %s", _tag(name))
+  chartq.send_chart(deps.sqs, deps.env.get("CHART_QUEUE_URL"), {"username": name, "restyle": True})
 
 
 def _chart_list(meta):
@@ -1263,11 +1249,7 @@ def _request_chart(deps, slug, requested_at=None, deleted=False, charts=None):
     payload = {"group": slug, "deleted": True, **({"charts": charts} if charts else {})}
   else:
     payload = {"group": slug, "requested_at": requested_at, "rebuild": "all"}
-  try:
-    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
-                    Payload=json.dumps(payload).encode())  # fmt: skip
-  except Exception:
-    log.exception("could not ask the chart builder about group %s", slug)
+  chartq.send_chart(deps.sqs, deps.env.get("CHART_QUEUE_URL"), payload)
 
 
 # ---- users table --------------------------------------------------------------------------

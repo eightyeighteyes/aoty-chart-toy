@@ -134,13 +134,43 @@ def handler(event, context, deps=None):
   # The client lives as long as the warm container: count this run's calls as a difference.
   calls_before = _lastfm_calls(deps)
   totals = {"built": 0, "skipped": 0, "failed": 0, "checked": 0}
-  _dispatch(deps, event, totals, context)
+  # The chart queue (AOTY-144): an SQS event, one record (batch size 1), each body a chart request as
+  # the old async payloads were. A direct event (an async invoke still in flight from before the switch,
+  # a test) is one request itself.
+  records = event.get("Records") if isinstance(event.get("Records"), list) else None
+  requests, failures = [], []  # requests: [(the record's messageId or None, body)]
+  if records is None:
+    requests = [(None, event)]
+  else:
+    for r in records:
+      try:
+        body = json.loads(r.get("body") or "")
+      except ValueError:
+        body = None
+      if isinstance(body, dict):
+        requests.append((r.get("messageId"), body))
+      else:
+        log.warning("invalid chart request on the queue; dropped")
+        totals["skipped"] += 1
+  for message_id, request in requests:
+    try:
+      _dispatch(deps, request, totals, context)
+    except Exception:  # _guarded catches build errors; this is anything past it
+      log.exception("chart request failed")
+      totals["failed"] += 1
+      if records is None:
+        raise
+      failures.append(message_id)
   # Then, while time allows, requests Lambda couldn't run (AOTY-140): after this run's own work, so the
   # drain never pushes back the queue that made them expire. Not on a restyle or delete run (quick ones
   # the api starts: they shouldn't carry a build).
-  if not event.get("restyle") and not event.get("deleted"):
+  if not any(r.get("restyle") or r.get("deleted") for _, r in requests):
     _drain_failed(deps, totals, context)
   _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
+  if records is not None:
+    # ReportBatchItemFailures: exactly this shape. Batch size 1, so FIFO's "fail every later record
+    # too" rule never applies.
+    return {"batchItemFailures": [{"itemIdentifier": m} for m in failures]}
   return totals
 
 

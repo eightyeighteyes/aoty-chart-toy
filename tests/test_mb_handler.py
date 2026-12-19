@@ -44,6 +44,17 @@ class FakeSQS:
     self.received_from, self.waits, self.n = [], [], 0
     self.page_cap = page_cap  # real SQS often returns fewer than asked
 
+  def send_message(self, **kw):
+    """The chart queue (AOTY-144): the lane's pokes. chart_hook (a chart_world's) records them."""
+    assert (
+      kw["QueueUrl"] == "q/chart.fifo" and kw["MessageGroupId"] == "charts" and kw["MessageDeduplicationId"]
+    )
+    hook = getattr(self, "chart_hook", None)
+    if hook:
+      hook(kw)
+    else:
+      self.charts = getattr(self, "charts", []) + [json.loads(kw["MessageBody"])]
+
   def send(self, url, body):
     self.n += 1
     self.queues[url].append([f"r{self.n}", json.dumps(body) if isinstance(body, dict) else body, False])
@@ -339,7 +350,7 @@ def test_out_of_time_with_work_left_releases_failures_and_never_invokes_itself(h
   # Deadline 80 s (100 - margin); each search costs 45 s. Batch 1 finishes at 45 s. Batch 2's
   # search ends past the deadline, so its 20 albums fail; batch 3 is never received.
   deps, sqs, clock = world(h, cost=45.0)
-  deps.env = {**ENV, "CHART_FUNCTION": "chart"}
+  deps.env = {**ENV, "CHART_QUEUE_URL": "q/chart.fifo"}
   for i in range(60):
     sqs.send("q/cold", msg(f"A{i:02}"))
   out = h.handler({}, Context(clock, 100), deps)
@@ -347,7 +358,9 @@ def test_out_of_time_with_work_left_releases_failures_and_never_invokes_itself(h
   assert out["out_of_time"] and out["work_left"]
   # No self-invoke (AOTY-58): a chain of them was stopped by Lambda's recursive loop detection.
   # The schedule starts the next run. The chart builder is still poked for the albums written.
-  assert [i["FunctionName"] for i in deps.lambda_.invokes] == ["chart"]
+  assert deps.lambda_.invokes == [] and sqs.charts == [
+    {"pending": True}
+  ]  # through the chart queue (AOTY-144)
   assert emf(capsys)["work_left"] is True
   # The failed batch was released (visible again now), not left to a 15-minute timeout.
   assert sqs.get_queue_attributes(QueueUrl="q/cold", AttributeNames=[])["Attributes"] == {
@@ -495,9 +508,13 @@ class TimedLambda:
     self.clock, self.fail_chart, self.invokes = clock, fail_chart, []
 
   def invoke(self, **kw):
-    if kw["FunctionName"] == "chart" and self.fail_chart:
-      raise RuntimeError("invoke failed")
     self.invokes.append({**kw, "t": self.clock.t})
+
+  def chart_sent(self, kw):
+    """A chart queue send (AOTY-144), recorded as a poke with its time."""
+    if self.fail_chart:
+      raise RuntimeError("SQS down")
+    self.invokes.append({"FunctionName": "chart", "Payload": kw["MessageBody"], "t": self.clock.t})
 
   def charts(self):
     return [kw for kw in self.invokes if kw["FunctionName"] == "chart"]
@@ -505,8 +522,9 @@ class TimedLambda:
 
 def chart_world(h, n_albums, cost=10.0, fail_chart=False, ddb=None):
   deps, sqs, clock = world(h, cost=cost, ddb=ddb)
-  deps.env = {**ENV, "CHART_FUNCTION": "chart"}
+  deps.env = {**ENV, "CHART_QUEUE_URL": "q/chart.fifo"}
   deps.lambda_ = TimedLambda(clock, fail_chart)
+  sqs.chart_hook = deps.lambda_.chart_sent
   for i in range(n_albums):
     sqs.send("q/cold", msg(f"P{i:03}"))
   return deps, sqs, clock
@@ -517,7 +535,7 @@ def test_charts_are_poked_after_the_first_batch_then_at_most_once_a_minute(h, ca
   out = h.handler({}, Context(clock, 900), deps)
   pokes = deps.lambda_.charts()
   assert out["batches"] == 10 and out["written"] == 200
-  assert pokes[0]["Payload"] == b'{"pending":true}' and pokes[0]["InvocationType"] == "Event"
+  assert json.loads(pokes[0]["Payload"]) == {"pending": True}  # through the chart queue (AOTY-144)
   assert pokes[0]["t"] <= 2 * 10.0 + 1  # right after the first batch's searches
   gaps = [b["t"] - a["t"] for a, b in zip(pokes, pokes[1:-1])]
   assert all(g >= h.CHART_POKE_S for g in gaps)
@@ -665,7 +683,7 @@ def dump_msg(title, rg, tracks=11, type_="Album"):
 def test_a_dump_count_is_written_with_no_musicbrainz_request(h, capsys):
   item = {**stored(2019, "rg-t"), "title_key": {"S": "tail"}, "looked_up_at": {"N": "111"}}
   deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "tail"): item}))
-  deps.env = {**ENV, "CHART_FUNCTION": "chart"}
+  deps.env = {**ENV, "CHART_QUEUE_URL": "q/chart.fifo"}
   sqs.send("q/cold", dump_msg("Tail", "rg-t", tracks=11, type_="EP"))
   out = h.handler({}, Context(clock, 900), deps)
   written = deps.ddb.items[("artist", "tail")]
@@ -673,7 +691,7 @@ def test_a_dump_count_is_written_with_no_musicbrainz_request(h, capsys):
   assert written["tracks_source"] == {"S": "dump"} and written["looked_up_at"] == {"N": "111"}
   assert written["year"] == {"N": "2019"} and deps.mb.calls == [] and sqs.left("q/cold") == 0
   assert out["dump_tracks"] == 1 and out["written"] == 1
-  assert [i for i in deps.lambda_.invokes if i["FunctionName"] == "chart"]  # the pending pass is poked
+  assert sqs.charts == [{"pending": True}]  # the pending pass is poked, through the chart queue
   line = emf(capsys)
   assert line["dump_tracks"] == 1 and "RunSeconds" in line
 

@@ -21,7 +21,7 @@ HANDLER = Path(__file__).resolve().parent.parent / "lambdas" / "api" / "handler.
 BASE = "/toys/aoty-test/"
 KEY = "k" * 48
 ENV = {"USERS_TABLE": "users", "GUARD_TABLE": "guard", "GROUPS_TABLE": "groups", "SYNC_QUEUE_URL": "q/sync",
-       "CHART_FUNCTION": "chart", "GROUP_WRITES": "true"}  # fmt: skip
+       "CHART_QUEUE_URL": "q/chart.fifo", "GROUP_WRITES": "true"}  # fmt: skip
 
 
 @pytest.fixture
@@ -236,9 +236,12 @@ class FakeLambda:
 
 def deps(h, ddb=None, sqs=None, fm=None, lam=None, env=None, auth=None, **settings):
   s = guardrails.Settings(**settings)
-  return h.Deps(ddb=ddb or FakeGroupsDDB(), sqs=sqs or FakeSQS(), env={**ENV, **(env or {})},
+  # Chart requests go to the chart queue (AOTY-144); `lam.events` stays the tests' view of them.
+  sqs, lam = sqs or FakeSQS(), lam or FakeLambda()
+  sqs.chart, sqs.chart_fail = lam.events, lam.fail
+  return h.Deps(ddb=ddb or FakeGroupsDDB(), sqs=sqs, env={**ENV, **(env or {})},
                 lastfm_client=fm or FakeLastfm(), clock=lambda: NOW, settings=lambda: s,
-                auth_secrets=lambda: ({"session_key": KEY} if auth is None else auth), lam=lam or FakeLambda(),
+                auth_secrets=lambda: ({"session_key": KEY} if auth is None else auth), lam=lam,
                 sleep=lambda s: None)  # fmt: skip
 
 

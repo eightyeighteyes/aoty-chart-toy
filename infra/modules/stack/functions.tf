@@ -48,9 +48,11 @@ locals {
     CARD_FUNCTION  = "${local.prefix}-card" # AOTY-91: the chart builder's preview cards
     # AOTY-140: chart requests Lambda couldn't run, which the chart builder drains.
     CHART_FAILED_URL = aws_sqs_queue.chart_failed.url
-    SHORT_HOST       = local.short_host # the card's printed link, as the page's
-    SITE_PREFIX      = local.s3_key_prefix
-    ENFORCE_ORIGIN   = tostring(var.enforce_origin)
+    # AOTY-144: chart requests go through this FIFO queue, never an async invoke (common/chartq).
+    CHART_QUEUE_URL = aws_sqs_queue.chart.url
+    SHORT_HOST      = local.short_host # the card's printed link, as the page's
+    SITE_PREFIX     = local.s3_key_prefix
+    ENFORCE_ORIGIN  = tostring(var.enforce_origin)
     # For the status API's estimated wait (AOTY-26): syncs that run side by side.
     SYNC_CONCURRENCY = tostring(var.sync_concurrency)
     # Sign-in's callback host (AOTY-47): kamp.fm, or sandbox's own execute-api URL, since sandbox
@@ -71,6 +73,8 @@ locals {
         actions   = ["sqs:SendMessage", "sqs:GetQueueAttributes"]
         resources = [aws_sqs_queue.main["sync"].arn]
       },
+      # Chart requests (AOTY-144): restyles, a group's create, rebuild and delete, a user's create.
+      { actions = ["sqs:SendMessage"], resources = [aws_sqs_queue.chart.arn] },
       {
         # BatchGetItem: a group's members' rows, for its ready count (AOTY-48).
         actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:BatchGetItem"]
@@ -112,9 +116,11 @@ locals {
       { actions = local.queue_consume, resources = [aws_sqs_queue.main["sync"].arn] },
       {
         # The sync queue too: a sync out of time continues in a fresh message (AOTY-46).
+        # And the chart queue (AOTY-144): each year's sync asks for its charts there.
         actions = ["sqs:SendMessage"]
         resources = [
           aws_sqs_queue.main["mb-hot"].arn, aws_sqs_queue.main["mb-cold"].arn, aws_sqs_queue.main["sync"].arn,
+          aws_sqs_queue.chart.arn,
         ]
       },
       {
@@ -142,6 +148,8 @@ locals {
         actions   = local.queue_consume
         resources = [aws_sqs_queue.main["mb-hot"].arn, aws_sqs_queue.main["mb-cold"].arn]
       },
+      # Its pending pokes go to the chart queue (AOTY-144).
+      { actions = ["sqs:SendMessage"], resources = [aws_sqs_queue.chart.arn] },
       {
         actions = [
           "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
@@ -166,6 +174,8 @@ locals {
       },
     ]
     chart = [
+      # Its requests' queue (AOTY-144), which the event source mapping below reads with this role.
+      { actions = local.queue_consume, resources = [aws_sqs_queue.chart.arn] },
       {
         # Its failure destination (AOTY-140): Lambda sends with this role; the builder drains it.
         actions   = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
@@ -438,4 +448,27 @@ resource "aws_lambda_event_source_mapping" "sync" {
   lifecycle {
     ignore_changes = [enabled]
   }
+}
+
+# The chart queue drives the chart builder (AOTY-144). One request per invocation; the handler reports a
+# failure per item. maximum_concurrency 2 is the mapping's floor, but every request is in one message
+# group, so FIFO delivers one at a time: builds stay serial. Reserved concurrency stays 1 (functions
+# above), so an async invoke still in flight from before the switch is throttled, never run alongside a
+# queued build. Rollback (infra/README.md, "Chart queue"): disable this mapping, then apply with the old
+# code. Like sync's, Terraform ignores `enabled`.
+resource "aws_lambda_event_source_mapping" "chart" {
+  event_source_arn        = aws_sqs_queue.chart.arn
+  function_name           = aws_lambda_function.fn["chart"].arn
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 2
+  }
+
+  lifecycle {
+    ignore_changes = [enabled]
+  }
+
+  depends_on = [aws_iam_role_policy.fn]
 }

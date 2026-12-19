@@ -23,7 +23,22 @@ locals {
   alerts_topic_arn = "arn:aws:sns:${local.region}:${local.account}:kamp-aoty-alerts"
   runbook          = "https://github.com/eightyeighteyes/aoty-chart-toy/blob/main/infra/README.md"
 
-  dlq_alarms = {
+  dlq_alarms = merge({
+    # The chart queue's (AOTY-144): a request whose run failed twice (a crash or a timeout).
+    dlq-chart = {
+      summary   = "A chart request failed twice and is in the chart queue's dead-letter queue."
+      anchor    = "dlq-messages"
+      namespace = "AWS/SQS"
+      metric    = "ApproximateNumberOfMessagesVisible"
+      dims      = tomap({ QueueName = aws_sqs_queue.chart_dlq_fifo.name })
+      stat      = "Maximum"
+      period    = 300
+      evals     = 1
+      op        = "GreaterThanThreshold"
+      threshold = 0
+      missing   = "missing"
+    }
+    }, {
     for k, q in aws_sqs_queue.dlq : "dlq-${k}" => {
       summary   = "A ${k} message failed 5 times and is in its dead-letter queue."
       anchor    = "dlq-messages"
@@ -37,7 +52,7 @@ locals {
       threshold = 0
       missing   = "missing"
     }
-  }
+  })
 
   basic_alarms = merge(local.dlq_alarms, {
     uptime-failing = {
@@ -195,30 +210,19 @@ locals {
         threshold = 3
         missing   = "notBreaching"
       }
-      chart-event-age = {
-        summary   = "Chart builds are waiting over 30 minutes to start; past an hour they're dropped."
+      # The chart queue's oldest request (AOTY-144; requests were async invokes, alarmed on AsyncEventAge
+      # and AsyncEventsDropped, until then). One alarm for the two: the count stays flat.
+      chart-backlog = {
+        summary   = "A chart request has waited over 30 minutes in the chart queue."
         anchor    = "chart-backlog"
-        namespace = "AWS/Lambda"
-        metric    = "AsyncEventAge"
-        dims      = tomap({ FunctionName = aws_lambda_function.fn["chart"].function_name })
+        namespace = "AWS/SQS"
+        metric    = "ApproximateAgeOfOldestMessage"
+        dims      = tomap({ QueueName = aws_sqs_queue.chart.name })
         stat      = "Maximum"
         period    = 900
         evals     = 1
         op        = "GreaterThanThreshold"
-        threshold = 1800000 # AsyncEventAge is in milliseconds: 30 min
-        missing   = "notBreaching"
-      }
-      chart-events-dropped = {
-        summary   = "Chart build requests were dropped after waiting an hour."
-        anchor    = "chart-backlog"
-        namespace = "AWS/Lambda"
-        metric    = "AsyncEventsDropped"
-        dims      = tomap({ FunctionName = aws_lambda_function.fn["chart"].function_name })
-        stat      = "Sum"
-        period    = 900
-        evals     = 1
-        op        = "GreaterThanThreshold"
-        threshold = 0
+        threshold = 1800 # seconds: 30 min
         missing   = "notBreaching"
       }
     },

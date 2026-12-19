@@ -15,7 +15,9 @@ from common import dynamo, guardrails, lastfm, session
 HANDLER = Path(__file__).resolve().parent.parent / "lambdas" / "api" / "handler.py"
 BASE = "/toys/aoty-test/"
 NOW = 1_795_400_000
-ENV = {"USERS_TABLE": "users", "GUARD_TABLE": "guard", "GROUPS_TABLE": "groups", "SYNC_QUEUE_URL": "q/sync"}
+CHART_QUEUE = "q/chart.fifo"
+ENV = {"USERS_TABLE": "users", "GUARD_TABLE": "guard", "GROUPS_TABLE": "groups", "SYNC_QUEUE_URL": "q/sync",
+       "CHART_QUEUE_URL": CHART_QUEUE}  # fmt: skip
 
 
 @pytest.fixture
@@ -115,8 +117,18 @@ class FakeDDB:
 class FakeSQS:
   def __init__(self, depth=0, fail=False):
     self.sent, self.depth, self.fail = [], depth, fail
+    # The chart queue (AOTY-144): its requests, parsed, and whether sends to it fail.
+    self.chart, self.chart_fail = [], False
 
   def send_message(self, **kw):
+    if kw.get("QueueUrl") == CHART_QUEUE:
+      assert (
+        kw["MessageGroupId"] == "charts" and kw["MessageDeduplicationId"]
+      )  # one group; never content-deduped
+      if self.chart_fail:
+        raise RuntimeError("SQS down")
+      self.chart.append(json.loads(kw["MessageBody"]))
+      return
     if self.fail:
       raise RuntimeError("SQS down")
     self.sent.append(kw)
@@ -969,8 +981,7 @@ def test_a_window_request_carries_its_chart_and_dedup_ids_tell_windows_apart(h):
 
 
 def test_a_request_that_queues_nothing_asks_the_builder_to_make_the_chart(h):
-  d = deps(h, env={"CHART_FUNCTION": "chart"})
-  d.lam = FakeLam()
+  d = deps(h)
   d.ddb.rows["alice"] = {
     "username": "alice",
     "state": "done",
@@ -979,7 +990,8 @@ def test_a_request_that_queues_nothing_asks_the_builder_to_make_the_chart(h):
   }
   code, body = sync(h, d, body={"year": 2026})  # 2026 is in cooldown: nothing queued
   assert code == 200 and body["queued"] is False
-  assert d.lam.calls == [{"username": "alice", "chart": {"year": 2026, "all": False}, "create": True}]
+  # Through the chart queue now (AOTY-144), not an async invoke.
+  assert d.sqs.chart == [{"username": "alice", "chart": {"year": 2026, "all": False}, "create": True}]
 
 
 def test_a_windows_status_is_building_until_its_chart_is_newer_than_the_last_sync(h):
