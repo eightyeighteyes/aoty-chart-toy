@@ -4,6 +4,7 @@ import calendar
 import gzip
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,13 @@ class FakeDDB:
       self.groups[(pk, f"member#{m}")] = {"pk": pk, "sk": f"member#{m}", "username": m}
 
   def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, IndexName=None, **kw):
+    if TableName == "users":
+      # The sparse pending GSI (AOTY-127): only rows carrying the key, as the string "1".
+      assert IndexName == "pending" and KeyConditionExpression == "#k = :p"
+      assert kw["ExpressionAttributeNames"] == {"#k": "pending_gsi"} and ExpressionAttributeValues == {":p": {"S": "1"}}
+      self.pending_queries = getattr(self, "pending_queries", 0) + 1
+      rows = [{"username": r["username"]} for r in self.users.values() if r.get("pending_gsi") == "1"]
+      return {"Items": [dynamo.to_item(r) for r in rows]}
     assert TableName == "groups"
     v = dynamo.from_item(ExpressionAttributeValues)
     if IndexName == "by_member":
@@ -143,6 +151,14 @@ class FakeDDB:
         field, value = part.split(" = ")
         self.groups[key][field] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
       return
+    if ConditionExpression == "pending_charts > :zero OR chart_pending > :zero":  # the GSI migration
+      assert UpdateExpression == "SET #k = :p" and ExpressionAttributeNames == {"#k": "pending_gsi"}
+      assert ExpressionAttributeValues[":p"] == {"S": "1"}
+      row = self.users.get(Key["username"]["S"])
+      if not row or not ((row.get("pending_charts") or 0) > 0 or (row.get("chart_pending") or 0) > 0):
+        raise ConditionFailed()
+      row["pending_gsi"] = "1"
+      return
     row = self.users.setdefault(Key["username"]["S"], {"username": Key["username"]["S"]})
     if ConditionExpression is not None:  # only the earliest_year floor's (AOTY-116)
       assert UpdateExpression == "SET earliest_year = :y"
@@ -155,6 +171,9 @@ class FakeDDB:
     sets, _, removes = UpdateExpression.removeprefix("SET ").partition(" REMOVE ")
     for part in sets.split(", "):
       name, value = part.split(" = ")
+      if ExpressionAttributeNames[name] == "pending_gsi":
+        # A GSI key of any other type fails the whole write in DynamoDB (AOTY-127).
+        assert ExpressionAttributeValues[value] == {"S": "1"}
       row[ExpressionAttributeNames[name]] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
     for name in filter(None, removes.split(", ")):
       row.pop(ExpressionAttributeNames[name], None)
@@ -175,7 +194,8 @@ class FakeDDB:
     return {"Responses": {table: hits}, "UnprocessedKeys": {}}
 
   def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
-    # "pending_charts > :zero OR chart_pending > :zero" (AOTY-119): either field over zero.
+    # Only the one-time GSI migration Scans (AOTY-127), with the old filter: either field over zero.
+    self.scans = getattr(self, "scans", 0) + ("ExclusiveStartKey" not in kw)  # Scans, not pages
     fields = [part.split(" ")[0] for part in FilterExpression.split(" OR ")]
     assert set(fields) == {"pending_charts", "chart_pending"}
     rows = [r for r in self.users.values() if any(r.get(f, 0) > 0 for f in fields)]
@@ -1316,3 +1336,56 @@ def test_deleting_a_group_removes_every_years_files(h):
     del ddb.groups[k]
   h.handler({"group": GROUP, "deleted": True, "charts": charts}, None, Deps(s3, ddb))
   assert not any(k[1].startswith(f"toys/aoty-test/data/groups/{GROUP}/") for k in s3.objects)
+
+
+# ---- the pending GSI (AOTY-127) ---------------------------------------------------------------
+
+MIGRATED = ("store", "meta/pending_gsi.json")
+
+
+def test_the_first_pass_marks_rows_pending_before_the_gsi_once_then_only_queries(h, world):
+  s3, ddb = world
+  ddb.users["alice"]["chart_pending"] = 1  # a pre-AOTY-119 row: no index, no pending_gsi
+  ddb.users["carol"] = {"username": "carol", "pending_charts": 2}  # AOTY-119's count, pre-GSI
+  ddb.users["dave"] = {"username": "dave", "pending_charts": 0, "chart_pending": 0}
+  h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert ddb.scans == 1 and s3.json(MIGRATED)["marked"] == 2
+  assert ddb.users["carol"].get("pending_gsi") is None and "pending_gsi" not in ddb.users["dave"]
+  # carol was marked, then looked at by the same pass: she has no charts index, so her saved index
+  # says nothing waits and removes the mark (a stale count heals itself).
+  assert ddb.users["carol"]["pending_charts"] == 0
+  # alice was rebuilt by that same pass; her saved index keeps the mark while "Waiting" is undated.
+  assert ddb.users["alice"]["pending_gsi"] == "1" and ddb.users["alice"]["pending_charts"] == 1
+  h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert ddb.scans == 1 and ddb.pending_queries == 2  # never scans again
+
+
+def test_after_the_migration_only_rows_on_the_index_are_looked_at(h, world):
+  s3, ddb = world
+  s3.objects[MIGRATED] = b'{"version": 1}'
+  ddb.users["alice"]["chart_pending"] = 1  # pending, but not on the index: the Scan's era is over
+  out = h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert out["checked"] == 0 and getattr(ddb, "scans", 0) == 0
+
+
+def test_the_key_is_set_while_charts_wait_and_removed_when_they_settle(h, world):
+  s3, ddb = world
+  s3.objects[MIGRATED] = b'{"version": 1}'
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb, clock=NOW - 3))
+  assert ddb.users["alice"]["pending_charts"] == 1 and ddb.users["alice"]["pending_gsi"] == "1"
+  ddb.add_album("B", "Waiting", tracks=4)
+  out = h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert out["built"] == 1 and out["checked"] == 1
+  assert ddb.users["alice"]["pending_charts"] == 0 and "pending_gsi" not in ddb.users["alice"]
+
+
+def test_terraform_declares_the_index_the_handler_queries(h):
+  """The handler's names and tables.tf's must agree: a mismatch only shows in a deployed Lambda."""
+  tf = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "tables.tf").read_text()
+  users = " ".join(tf.split('resource "aws_dynamodb_table" "users"')[1].split('\nresource "')[0].split())
+  assert f'attribute {{ name = "{h.PENDING_KEY}" type = "S" }}' in users
+  assert re.search(
+    rf'global_secondary_index {{ name = "{h.PENDING_INDEX}" projection_type = "KEYS_ONLY" '
+    rf'key_schema {{ attribute_name = "{h.PENDING_KEY}" key_type = "HASH" }} }}',
+    users,
+  )
