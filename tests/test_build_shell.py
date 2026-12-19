@@ -461,3 +461,18 @@ def test_the_year_picker_and_window_switch_are_in_the_shell(tmp_path):
   assert html.index('id="window-switch"') < html.index('id="year-note"')  # the note takes the switch's row
   js = (bs.SRC / "app.js").read_text()
   assert 'location.assign(' in js and "year_pick" in js  # a pick is a page load, counted
+
+
+def test_both_style_pickers_share_one_controller(tmp_path):
+  # AOTY-128: the theme and background pickers are two web/src/stylepick.js instances, loaded before
+  # app.js. app.js has no runtime tests, so this is the wiring guard: none of the duplicated state the
+  # controller replaced may come back (a leftover name is a ReferenceError only an owner would hit).
+  published = bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  assert html.index(published["stylepick.js"]) < html.index(published["app.js"])
+  js = (bs.SRC / "app.js").read_text()
+  assert js.count("createStylePicker(") == 2
+  gone = ["savedTheme", "pickedTheme", "themeTarget", "themeSaveTimer", "bgTarget", "savedBackground",
+          "pickedBackground", "bgSaveTimer", "rememberBackground", "rememberTheme", "THEME_ERRORS",
+          "BACKGROUND_ERRORS", "saveTheme(", "saveBackground("]  # fmt: skip
+  assert [name for name in gone if name in js] == []

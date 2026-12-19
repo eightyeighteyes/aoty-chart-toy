@@ -17,6 +17,7 @@
   const years = globalThis.aotyYear;  // web/src/year.js, loaded first
   const YEAR = years.defaultYear(years.now(document));
   const pageLoad = globalThis.aotyPageLoad;  // web/src/pageload.js, loaded first (AOTY-118)
+  const stylePick = globalThis.aotyStylePick;  // web/src/stylepick.js, loaded first (AOTY-128)
 
   // The page's year and window from its path (AOTY-118): user/<name>/<year>[/all]. Routing has
   // already rewritten a bare or junk path to its canonical form, so this is always a real year.
@@ -955,37 +956,50 @@
   // first visit) or GET api/groups/<id>, and the owner's pick wins until its save lands, so a poll
   // never undoes it. The last one a page had is remembered per viewer (aoty-bg:<kind>:<id>), so its
   // engine starts loading before chart.json arrives.
-  let bgTarget = null;  // {kind, id}, as themeTarget
-  // savedBackground: the stored one ("none" included), or null until chart.json or a status says.
-  let savedBackground = null, pickedBackground = null;
   const validBg = id => (bgs && bgs.ids().includes(id) ? id : "none");
-  const bgKey = target => `aoty-bg:${target.kind}:${target.id}`;
+  // The shared picker state (web/src/stylepick.js, AOTY-128). Its stored value ("none" included) is
+  // null until chart.json or a status says.
+  const bgPick = stylePick.createStylePicker({
+    fallback: "none",
+    storageKey: target => `aoty-bg:${target.kind}:${target.id}`,
+    savePath: target => bgs.savePath(target),
+    body: id => ({background: id}),
+    apiCall: (...a) => apiCall(...a),
+    saveMs: () => THEME_SAVE_MS,
+    onRollback: savedId => { pageBackdrop(savedId || "none"); markBackgroundPills(); },
+    onSaved: () => markBackgroundPills(),
+    say: (text, opts) => railSay($("style-msg"), text, opts),
+    track: id => track("event", "background_set", {background: id}),
+    onSignedOut: () => { me = null; renderAccount(); },
+    savedText: "background saved. everyone sees it now.",
+    failText: "couldn't save the background. try again in a minute.",
+    errors: {
+      signed_out: "you're signed out. sign in again to change the background.",
+      not_owner: "only this page's owner can change its background.",
+      no_chart: "one moment: your page is still being set up. try again in a few seconds.",
+      writes_off: "background changes are switched off for now. the page keeps its background.",
+      "not your group": "only this group's owner can change its background.",
+      "no such group": "this group isn't here any more.",
+      groups_unavailable: "background changes are switched off for now. the group keeps its background.",
+    },
+  });
 
-  function rememberBackground(target, id) {
-    try {
-      if (id === "none") localStorage.removeItem(bgKey(target));
-      else localStorage.setItem(bgKey(target), id);
-    } catch (_) { /* blocked storage: fine */ }
-  }
   function startRememberedBackground(target) {
-    let id = null;
-    try { id = localStorage.getItem(bgKey(target)); } catch (_) { id = null; }
-    pageBackdrop(validBg(id));
+    pageBackdrop(validBg(bgPick.recall(target)));
   }
 
   // A user's or a group's page, whatever its chart's state (called with themeForPage).
   // With no chart yet (a first visit, a group's first build), nothing is known from it: the
   // remembered head start stays until the status (or GET groups/<id>) says.
   function backgroundForPage(target, chart) {
-    if (!sameTarget(bgTarget, target)) pickedBackground = savedBackground = null;
-    bgTarget = target;
+    if (bgPick.setTarget(target)) bgPick.setSaved(null);  // a new page: its stored value is unknown again
     const built = !!chart && !(target.kind === "user" && fv.isFirstVisit(chart));
     setBackdropStrength(built);
     if (chart) {
-      savedBackground = validBg(chart.background);
-      rememberBackground(target, savedBackground);
+      bgPick.setSaved(validBg(chart.background));
+      bgPick.remember(target, bgPick.saved);
     }
-    if (pickedBackground || savedBackground) pageBackdrop(pickedBackground || savedBackground);
+    if (bgPick.picked || bgPick.saved) pageBackdrop(bgPick.picked || bgPick.saved);
     if (built) chartBackdropPalette(chart);
     markBackgroundPills();
   }
@@ -993,18 +1007,16 @@
   // The status API (a user) or GET api/groups/<id> (a group) carries the stored background too:
   // newer than a chart.json the restyle hasn't reached, and the only source before any chart.
   function backgroundFromStatus(s) {
-    if (!bgTarget || pickedBackground || !s) return;
-    const id = validBg(s.background);
-    if (id === savedBackground) return;
-    savedBackground = id;
-    rememberBackground(bgTarget, id);
+    if (!s) return;
+    const id = bgPick.fromStatus(validBg(s.background));
+    if (id === null) return;
     pageBackdrop(id);
     markBackgroundPills();
   }
 
   // Off a page (the intro, a user or group that doesn't exist): no background.
   function clearBackground() {
-    bgTarget = pickedBackground = savedBackground = null;
+    bgPick.reset(null);
     setBackdrop(null);
   }
 
@@ -1386,7 +1398,7 @@
       }
     }
     // The group's record carries the owner (who gets the picker) and its stored theme.
-    if (info && themeTarget) { themeFromStatus(info); backgroundFromStatus(info); renderThemeTools(); }
+    if (info && themePick.target) { themeFromStatus(info); backgroundFromStatus(info); renderThemeTools(); }
     showGroupTools(first);
     let next = null;
     if (watch) {
@@ -2470,7 +2482,7 @@
     const info = await loadGroupInfo(groupId);
     if (gen !== groupGen) return;
     if (info) groupInfo = info;
-    if (info && themeTarget) { themeFromStatus(info); backgroundFromStatus(info); renderThemeTools(); }  // an owner change moves the picker
+    if (info && themePick.target) { themeFromStatus(info); backgroundFromStatus(info); renderThemeTools(); }  // an owner change moves the picker
     renderMembers();
     startWatch();
   }
@@ -2559,17 +2571,9 @@
         groupGen++;
         groupId = out.id;
         // The theme moved with it (the meta carries it): follow it, keeping a pick not yet saved.
-        if (themeTarget && themeTarget.kind === "group") {
-          rememberTheme(themeTarget, th.DEFAULT);
-          themeTarget = {kind: "group", id: out.id};
-          rememberTheme(themeTarget, savedTheme);
-        }
+        themePick.followRename(out.id);
         // So did its background (AOTY-96): the same way, keeping a pick not yet saved.
-        if (bgTarget && bgTarget.kind === "group") {
-          rememberBackground(bgTarget, "none");
-          bgTarget = {kind: "group", id: out.id};
-          if (savedBackground) rememberBackground(bgTarget, savedBackground);
-        }
+        bgPick.followRename(out.id);
         const url = new URL(location.href);
         url.pathname = `${BASE}group/${encodeURIComponent(out.id)}${windowPath(routeWindow())}`;  // the year stays
         try { history.replaceState(null, "", url); } catch (_) {}
@@ -2616,13 +2620,39 @@
   // repaint, and the page mustn't flick back.
   const THEME_SAVE_MS = 800;
   const THEME_FADE_MS = 450;
-  // Whose page's theme is on screen (AOTY-76): {kind: "user", id: lowercased name} or
-  // {kind: "group", id: slug}; null on any other view.
-  let themeTarget = null;
+  // Whose page's theme is on screen (AOTY-76): themePick.target, {kind: "user", id: lowercased name}
+  // or {kind: "group", id: slug}; null on any other view. The stored and picked theme, the save
+  // timer and the remembered value are the shared picker's (web/src/stylepick.js, AOTY-128).
+  const themePick = stylePick.createStylePicker({
+    fallback: th.DEFAULT,
+    storageKey: target => th.themeKey(target),
+    savePath: target => th.savePath(target),
+    body: id => ({theme: id}),
+    apiCall: (...a) => apiCall(...a),
+    saveMs: THEME_SAVE_MS,
+    onRollback: savedId => showTheme(savedId, true),
+    say: (text, opts) => railSay($("style-msg"), text, opts),
+    track: id => track("event", "theme_set", {theme: id}),
+    onSignedOut: () => { me = null; renderAccount(); },
+    savedText: "theme saved. everyone sees it now.",
+    failText: "couldn't save your theme. try again in a minute.",
+    // By the answer's error word, not its status (as groupedit does): a 404 is also "no such route",
+    // which an api without the theme route (an older deploy) answers.
+    errors: {
+      signed_out: "you're signed out. sign in again to change your theme.",
+      not_owner: "only this page's owner can change its theme.",
+      no_chart: "one moment: your page is still being set up. try again in a few seconds.",
+      writes_off: "theme changes are switched off for now. your page keeps its theme.",
+      // a group's (AOTY-76): the group routes' own words
+      "not your group": "only this group's owner can change its theme.",
+      "no such group": "this group isn't here any more.",
+      groups_unavailable: "theme changes are switched off for now. the group keeps its theme.",
+    },
+  });
+  themePick.setSaved(th.DEFAULT);
   let themeChart = null;  // that page's chart, for the #1 cover
-  const sameTarget = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id;
-  let shownTheme = th.DEFAULT, savedTheme = th.DEFAULT, pickedTheme = null;
-  let themeGen = 0, themeSaveTimer = 0, fadeTimer = 0;
+  let shownTheme = th.DEFAULT;
+  let themeGen = 0, fadeTimer = 0;
 
   function fade(on) {
     if (!on) return;
@@ -2689,9 +2719,9 @@
   // Off a themed page (intro, a message, "your groups"): the default, no picker.
   function clearTheme() {
     themeGen++;
-    themeTarget = themeChart = pickedTheme = null;
-    shownTheme = savedTheme = th.DEFAULT;
-    clearTimeout(themeSaveTimer);
+    themeChart = null;
+    themePick.reset(th.DEFAULT);
+    shownTheme = th.DEFAULT;
     applyTheme(null);
     renderThemeTools();
   }
@@ -2707,12 +2737,11 @@
   // until a chart ranks something, and keeps the default until then. A group's member view
   // (?user=) only re-ranks the page: the theme and its #1 stay the group's.
   function themeForPage(target, chart, withFade = false) {
-    if (!sameTarget(themeTarget, target)) pickedTheme = null;
-    themeTarget = target;
+    themePick.setTarget(target);
     themeChart = chart && !(target.kind === "user" && fv.isFirstVisit(chart)) ? chart : null;
-    savedTheme = chart && th.IDS.includes(chart.theme) ? chart.theme : th.DEFAULT;
-    rememberTheme(target, savedTheme);
-    showTheme(pickedTheme || savedTheme, withFade);
+    themePick.setSaved(chart && th.IDS.includes(chart.theme) ? chart.theme : th.DEFAULT);
+    themePick.remember(target, themePick.saved);
+    showTheme(themePick.picked || themePick.saved, withFade);
     renderThemeTools();
     backgroundForPage(target, chart);  // the page's other style (AOTY-96)
   }
@@ -2721,33 +2750,25 @@
   // is newer than a chart.json the restyle hasn't reached, and the only source while there's no
   // chart at all.
   function themeFromStatus(s) {
-    if (!themeTarget || pickedTheme || !s) return;
-    const id = th.IDS.includes(s.theme) ? s.theme : th.DEFAULT;
-    if (id === savedTheme) return;
-    savedTheme = id;
-    rememberTheme(themeTarget, id);
-    showTheme(id, true);
+    if (!s) return;
+    const id = themePick.fromStatus(th.IDS.includes(s.theme) ? s.theme : th.DEFAULT);
+    if (id !== null) showTheme(id, true);
   }
 
   // The theme a page last had, per viewer (AOTY-75): painted before chart.json arrives, so a
   // light page doesn't open dark and then flip. A convenience only: chart.json and the status
   // stay the truth, and replace it as soon as they arrive. "album of the year" isn't painted early
   // (its colours need the #1 cover). Storage can be blocked: then there's just no head start.
-  function rememberTheme(target, id) {
-    try {
-      if (id === th.DEFAULT) localStorage.removeItem(th.themeKey(target));
-      else localStorage.setItem(th.themeKey(target), id);
-    } catch (_) { /* blocked storage: fine */ }
-  }
   function paintRememberedTheme(target) {
-    let id = null;
-    try { id = localStorage.getItem(th.themeKey(target)); } catch (_) { id = null; }
+    const id = themePick.recall(target);
     if (id && id !== th.MATCH && th.IDS.includes(id)) applyTheme(th.tokens(id));
   }
 
   // A group's owner is only known once GET api/groups/<id> answers; until then, no picker.
-  const isThemeOwner = () => !!themeTarget && canWrite()
-      && th.ownsTheme(themeTarget, me.username, themeTarget.kind === "group" && groupInfo ? groupInfo.owner : null);
+  const isThemeOwner = () => {
+    const t = themePick.target;
+    return !!t && canWrite() && th.ownsTheme(t, me.username, t.kind === "group" && groupInfo ? groupInfo.owner : null);
+  };
 
   function renderThemeTools() {
     renderBackgroundTools();  // the page's other style, for the same owner (AOTY-96)
@@ -2803,49 +2824,8 @@
 
   function pickTheme(id) {
     if (!isThemeOwner()) return;
-    pickedTheme = id;
-    railSay($("style-msg"), "");
+    themePick.pick(id);  // saves THEME_SAVE_MS later, to the page's target as it is then (a rename)
     showTheme(id, true);
-    clearTimeout(themeSaveTimer);
-    // The target is read when the timer fires, not now: a group renamed in between has moved its
-    // slug, and themeTarget follows it (rename).
-    themeSaveTimer = setTimeout(() => saveTheme(id), THEME_SAVE_MS);
-  }
-
-  // By the answer's error word, not its status (as groupedit does): a 404 is also "no such route",
-  // which an api without the theme route (an older deploy) answers.
-  const THEME_ERRORS = {
-    signed_out: "you're signed out. sign in again to change your theme.",
-    not_owner: "only this page's owner can change its theme.",
-    no_chart: "one moment: your page is still being set up. try again in a few seconds.",
-    writes_off: "theme changes are switched off for now. your page keeps its theme.",
-    // a group's (AOTY-76): the group routes' own words
-    "not your group": "only this group's owner can change its theme.",
-    "no such group": "this group isn't here any more.",
-    groups_unavailable: "theme changes are switched off for now. the group keeps its theme.",
-  };
-  async function saveTheme(id) {
-    const target = themeTarget;
-    if (!target || id !== pickedTheme) return;
-    const r = await apiCall("POST", th.savePath(target), {theme: id});
-    // The page or the pick moved on. A rename keeps the page (same kind, new slug), so a group
-    // matches on kind alone: themeTarget is the renamed one, which the theme moved with.
-    const moved = !themeTarget || themeTarget.kind !== target.kind
-        || (target.kind === "user" && themeTarget.id !== target.id);
-    if (moved || id !== pickedTheme) return;
-    if (r.status === 200) {
-      savedTheme = id;
-      rememberTheme(themeTarget, id);
-      railSay($("style-msg"), "theme saved. everyone sees it now.", {fade: true});
-      track("event", "theme_set", {theme: id});
-      return;
-    }
-    pickedTheme = null;
-    showTheme(savedTheme, true);
-    const word = r.body && typeof r.body.error === "string" ? r.body.error : "";
-    railSay($("style-msg"), (Object.hasOwn(THEME_ERRORS, word) && THEME_ERRORS[word])
-        || "couldn't save your theme. try again in a minute.");
-    if (word === "signed_out") { me = null; renderAccount(); }
   }
 
   // ---- the owner's background picker (AOTY-96) --------------------------------------------------
@@ -2854,7 +2834,7 @@
   // "none" first, then every background alphabetically (backgrounds.pickerOrder). A pick shows at
   // once (a 0.6 s fade, a cut under reduced motion) and saves THEME_SAVE_MS later, as a theme does;
   // until that save lands, the pick wins over polls and chart.json (backgroundFromStatus).
-  let bgSaveTimer = 0, bgPillsBuilt = false;
+  let bgPillsBuilt = false;
 
   function renderBackgroundTools() {
     const owner = isThemeOwner() && !!bgs && bgs.ids().length > 0;
@@ -2879,7 +2859,7 @@
   }
 
   function markBackgroundPills() {
-    const shown = pickedBackground || savedBackground || "none";
+    const shown = bgPick.picked || bgPick.saved || "none";
     for (const b of $("background-row").querySelectorAll("[data-background]")) {
       b.setAttribute("aria-pressed", String(b.dataset.background === shown));
     }
@@ -2899,49 +2879,10 @@
     toggleStyleRow($("background-row"), $("background-toggle"), $("theme-row"), $("theme-toggle")));
 
   function pickBackground(id) {
-    if (!isThemeOwner() || !bgTarget) return;
-    pickedBackground = id;
-    railSay($("style-msg"), "");
+    if (!isThemeOwner() || !bgPick.target) return;
+    bgPick.pick(id);  // saves THEME_SAVE_MS later, to the page's target as it is then (a rename)
     pageBackdrop(id);
     markBackgroundPills();
-    clearTimeout(bgSaveTimer);
-    // The target is read when the timer fires: a group renamed in between has moved its slug.
-    bgSaveTimer = setTimeout(() => saveBackground(id), THEME_SAVE_MS);
-  }
-
-  const BACKGROUND_ERRORS = {
-    signed_out: "you're signed out. sign in again to change the background.",
-    not_owner: "only this page's owner can change its background.",
-    no_chart: "one moment: your page is still being set up. try again in a few seconds.",
-    writes_off: "background changes are switched off for now. the page keeps its background.",
-    "not your group": "only this group's owner can change its background.",
-    "no such group": "this group isn't here any more.",
-    groups_unavailable: "background changes are switched off for now. the group keeps its background.",
-  };
-  async function saveBackground(id) {
-    const target = bgTarget;
-    if (!target || id !== pickedBackground) return;
-    const r = await apiCall("POST", bgs.savePath(target), {background: id});
-    // The page or the pick moved on (a rename keeps the page: same kind, new slug).
-    const moved = !bgTarget || bgTarget.kind !== target.kind || (target.kind === "user" && bgTarget.id !== target.id);
-    if (moved || id !== pickedBackground) return;
-    if (r.status === 200) {
-      // The pick stays the page's for this session, as a theme's does: a chart.json fetched before
-      // the restyle lands still names the old one.
-      savedBackground = id;
-      rememberBackground(bgTarget, id);
-      railSay($("style-msg"), "background saved. everyone sees it now.", {fade: true});
-      track("event", "background_set", {background: id});
-      markBackgroundPills();
-      return;
-    }
-    pickedBackground = null;
-    pageBackdrop(savedBackground || "none");
-    markBackgroundPills();
-    const word = r.body && typeof r.body.error === "string" ? r.body.error : "";
-    railSay($("style-msg"), (Object.hasOwn(BACKGROUND_ERRORS, word) && BACKGROUND_ERRORS[word])
-        || "couldn't save the background. try again in a minute.");
-    if (word === "signed_out") { me = null; renderAccount(); }
   }
 
   // ---- routing ---------------------------------------------------------------------------------
