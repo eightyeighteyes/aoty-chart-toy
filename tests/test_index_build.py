@@ -342,3 +342,15 @@ def test_a_manifest_read_error_other_than_missing_is_raised():
 
   with pytest.raises(S3Error):
     build.read_manifest(Broken(), "b")
+
+
+def test_a_past_years_index_miss_isnt_retried_live_every_month():
+  """AOTY-138: an index_miss comes back only when a dump gains the album (dump_match or changed)."""
+  old = item("X", None, None, looked_up_at=NOW - 31 * DAY) | {"year_source": "index_miss"}
+  assert build.recheck_reason(old, None, NOW) is None
+  untrusted = ri.Hit(year="2015", id="rg-s", type="EP", trusted=False, candidate_ids=frozenset({"rg-s"}))
+  assert build.recheck_reason(old, untrusted, NOW) == "dump_match"
+  trusted = ri.Hit(year="2015", id="rg-a", type="Album", trusted=True, candidate_ids=frozenset({"rg-a"}))
+  assert build.recheck_reason(old, trusted, NOW) == "changed"
+  # A live miss from before keeps its monthly retry.
+  assert build.recheck_reason(item("X", None, None, looked_up_at=NOW - 31 * DAY), None, NOW) == "stale_miss"

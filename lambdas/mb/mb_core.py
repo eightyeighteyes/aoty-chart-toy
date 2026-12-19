@@ -18,6 +18,12 @@ gets the same answers:
      the live search then confirms a miss, an untrusted hit is used after all, and the item
      gets year_source "index_fallback" (AOTY-108): nothing newer turned up, and the phrase
      search misses some joined credits and editions the index matches.
+     Past listening years (AOTY-138, user decision 2026-12-19): when every year a key's
+     messages name had ended INDEX_FINAL_DAYS before the dump was made, the dump has the album
+     if MusicBrainz does under that name, so a miss is final (year_source "index_miss") and an
+     untrusted hit no newer than those years, and at least OLD_YEARS old, is used
+     ("index_old"), with no live search. Re-checks, and keys whose messages name no year or a
+     recent one, keep the rules above.
   1. Year: one release-group search per MB_BATCH_SIZE albums, then one search per miss.
   2. Track count, for albums a chart can rank: `track_years` (the default and current years), an
      album dated a year one of its messages names (hot or cold: AOTY-36, AOTY-124), a track-only
@@ -32,11 +38,15 @@ Queries use the Last.fm display names; items are keyed by the message's own keys
 recomputed, because the sync worker looks them up by those exact keys.
 """
 
+import calendar
+import time
 from dataclasses import dataclass, field
 
 from common.mbmatch import pick_release, pick_release_group, release_clause, rg_clause
 
 MB_BATCH_SIZE = 20  # release groups per search (AOTY-10: fastest of 10/20/40)
+INDEX_FINAL_DAYS = 30  # a year that ended this long before the dump was made is final in it (AOTY-138)
+OLD_YEARS = 2  # an untrusted hit at least this many years old is used for a past key (AOTY-138)
 MB_TRACK_BATCH_SIZE = 10  # releases per search: each album has many editions
 RG_LIMIT, RG_RETRY_LIMIT = 100, 25
 REL_LIMIT, REL_RETRY_LIMIT = 100, 50
@@ -53,8 +63,18 @@ def key_of(album):
   return album["artist_key"], album["title_key"]
 
 
+def is_past(years, dump_time):
+  """True when `years` (the listening years a key's messages name) is non-empty and each had ended
+  INDEX_FINAL_DAYS before dump_time (the release dump's own date: a stale index never makes a miss
+  final). None dump_time: never."""
+  if not years or dump_time is None:
+    return False
+  final = INDEX_FINAL_DAYS * 86400
+  return all(dump_time >= calendar.timegm((int(y) + 1, 1, 1, 0, 0, 0)) + final for y in years)
+
+
 def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=None, previous=None,
-            msg_years=None, tracks_only=None):  # fmt: skip
+            msg_years=None, tracks_only=None, dump_time=None, recheck=None):  # fmt: skip
   """Resolve a batch of queue messages (dicts with artist_key, title_key, artist, album, mbid).
 
   previous: key -> the stored albums-table item (plain values), for re-checked albums.
@@ -64,20 +84,26 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
   tracks_only (AOTY-36): key -> the stored item of an album that's dated but has no `tracks`
     (mbmatch.needs_tracks). Its year, release group and type are kept as they are (no index, no
     year search); only the track lookup runs, and the item is written back with the count added.
+  dump_time (AOTY-138): when the release index's dump was made (epoch seconds), or None to never
+    treat a key as past. recheck: keys with a re-check message in the batch, which are never past.
   """
   unique = {}
   for a in albums:
     unique.setdefault(key_of(a), a)  # the first message for a key wins; order is kept
   albums = list(unique.values())
   previous = previous or {}
+  # Ints for the past rule (AOTY-138), strings for the dated-year comparisons below.
+  past_years = {k: {int(y) for y in ys} for k, ys in (msg_years or {}).items()}
   msg_years = {k: {str(y) for y in ys} for k, ys in (msg_years or {}).items()}
+  recheck = set(recheck or ())
+  this_year = time.gmtime(now).tm_year
   tracks_only = tracks_only or {}
   stats = {"albums": len(albums), "index_hits": 0, "index_untrusted": 0, "index_misses": 0,
            "index_errors": 0, "index_fallbacks": 0, "year_wasted": 0, "tracks_reused": 0,
-           "tracks_only": 0}  # fmt: skip
+           "tracks_only": 0, "index_final_misses": 0, "index_old_trusted": 0}  # fmt: skip
   years, failed = {}, set()
 
-  todo, untrusted = [], {}
+  todo, untrusted, final_miss, old = [], {}, set(), set()
   for a in albums:
     stored = tracks_only.get(key_of(a))
     if stored is not None:
@@ -88,16 +114,26 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
       }
       stats["tracks_only"] += 1
       continue
-    hit = None
+    hit, answered = None, False
     if year_from_index:
       try:
         hit = year_from_index(a)
       except Exception:
         stats["index_errors"] += 1
       else:
+        answered = True
         stats["index_misses" if hit is None else "index_hits" if hit.trusted else "index_untrusted"] += 1
+    k = key_of(a)
+    played = past_years.get(k)
+    past = answered and k not in recheck and is_past(played, dump_time)
     if hit and hit.trusted:
-      years[key_of(a)] = hit.as_match()
+      years[k] = hit.as_match()
+    elif past and hit is None:
+      years[k] = {}  # a past year's miss is final (AOTY-138): no live search
+      final_miss.add(k)
+    elif past and int(hit.year) <= max(played) and int(hit.year) <= this_year - OLD_YEARS:
+      years[k] = hit.as_match()  # an old untrusted hit, for an album played no earlier than it
+      old.add(k)
     else:
       todo.append(a)
       if hit:
@@ -111,6 +147,7 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
       years[k] = hit.as_match()
       fallbacks.add(k)
   stats["index_fallbacks"] = len(fallbacks)
+  stats["index_final_misses"], stats["index_old_trusted"] = len(final_miss), len(old)
 
   tracks = {}
   wanted = {str(y) for y in track_years}
@@ -156,6 +193,10 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
     result.items[k] = build_item(a, years[k], tracks.get(k), now)
     if k in fallbacks:
       result.items[k]["year_source"] = "index_fallback"  # findable, should one prove wrong
+    elif k in final_miss:
+      result.items[k]["year_source"] = "index_miss"  # the index build's stale-miss retry skips these
+    elif k in old:
+      result.items[k]["year_source"] = "index_old"
   stats.update(
     resolved=len(result.items),
     missed=sum(1 for i in result.items.values() if i["year"] is None),

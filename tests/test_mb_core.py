@@ -1,5 +1,7 @@
 """The mb lane's pure core (lambdas/mb/mb_core.py): lookups in M0's order, items, failures."""
 
+import calendar
+
 import pytest
 
 import mb_core as core
@@ -415,3 +417,83 @@ def test_needs_tracks_means_dated_and_never_looked_up():
   assert not needs_tracks({"year": 2019, "tracks": None})  # looked up, nothing found: done
   assert not needs_tracks({"year": None})
   assert not needs_tracks({})
+
+
+# ---- past listening years from the index alone (AOTY-138) -----------------------------------------
+
+DUMP = calendar.timegm((2026, 12, 18, 0, 0, 0))  # a fresh dump: 2025 ended more than 30 days before it
+KEY = ("artist", "x")
+
+
+def past(mb, index, years, **kw):
+  return resolve([msg("Artist", "X")], mb, year_from_index=index, msg_years={KEY: set(years)},
+                 dump_time=DUMP, **kw)  # fmt: skip
+
+
+def test_a_past_years_index_miss_is_final_with_no_live_search():
+  mb = FakeMB()
+  out = past(mb, lambda a: None, {2019})
+  assert mb.calls == []
+  item = out.items[KEY]
+  assert (item["year"], item["year_source"]) == (None, "index_miss")
+  assert (out.stats["index_final_misses"], out.stats["missed"]) == (1, 1)
+
+
+def test_the_same_miss_for_a_recent_year_still_searches_live():
+  """The control on the other side of the rule: the default year, or one recent year among old ones."""
+  for years in ({2026}, {2019, 2026}, {2025, 2026}):
+    mb = FakeMB()
+    out = past(mb, lambda a: None, years)
+    assert mb.calls and out.items[KEY].get("year_source") is None, years
+  mb = FakeMB()
+  past(mb, lambda a: None, {2019}, recheck={KEY})  # a re-check is never final
+  assert mb.calls
+
+
+def test_no_year_named_or_no_dump_date_keeps_todays_rules():
+  mb = FakeMB()
+  resolve([msg("Artist", "X")], mb, year_from_index=lambda a: None, dump_time=DUMP)
+  assert mb.calls
+  mb = FakeMB()
+  resolve([msg("Artist", "X")], mb, year_from_index=lambda a: None, msg_years={KEY: {2019}})
+  assert mb.calls
+
+
+def test_a_stale_dump_never_makes_a_miss_final():
+  """A dump made before 2025 had ended a month: its 2025 misses aren't final (builds may be failing)."""
+  mb = FakeMB()
+  resolve([msg("Artist", "X")], mb, year_from_index=lambda a: None, msg_years={KEY: {2025}},
+          dump_time=calendar.timegm((2026, 1, 15, 0, 0, 0)))  # fmt: skip
+  assert mb.calls
+
+
+def test_an_index_error_goes_live_even_for_a_past_year():
+  def broken(a):
+    raise OSError("shard")
+
+  mb = FakeMB()
+  out = past(mb, broken, {2019})
+  assert mb.calls and out.stats["index_errors"] == 1
+
+
+def test_an_old_untrusted_hit_is_used_for_a_past_year():
+  mb = FakeMB()
+  out = past(mb, lambda a: hit("2015", trusted=False, type_="EP"), {2019, 2021})
+  assert mb.calls == []
+  item = out.items[KEY]
+  assert (item["year"], item["year_source"], item["primary_type"]) == (2015, "index_old", "EP")
+  assert (out.stats["index_old_trusted"], out.stats["index_untrusted"]) == (1, 1)
+
+
+def test_an_untrusted_hit_newer_than_any_year_played_or_too_recent_goes_live():
+  for hit_year, years in (("2022", {2019, 2021}), ("2025", {2025})):  # played before it; under 2 years old
+    mb = FakeMB()
+    past(mb, lambda a, y=hit_year: hit(y, trusted=False), years)
+    assert mb.calls, (hit_year, years)
+
+
+def test_is_past_needs_every_year_to_have_ended_thirty_days_before_the_dump():
+  jan31 = calendar.timegm((2026, 1, 31, 0, 0, 0))
+  assert core.is_past({2025}, jan31) and not core.is_past({2025}, jan31 - 1)
+  assert not core.is_past({2024, 2025}, jan31 - 1) and not core.is_past(set(), DUMP)
+  assert not core.is_past({2019}, None) and core.is_past({"2019"}, DUMP)

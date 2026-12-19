@@ -693,3 +693,25 @@ def test_a_failed_track_only_lookup_leaves_the_item_and_the_message(h):
   sqs.send("q/hot", {**msg("Gone"), "year": 2019, "tracks_only": True})
   h.handler({}, Context(clock, 900), deps)
   assert deps.ddb.items[("artist", "gone")] == item and sqs.left("q/hot") == 1
+
+
+def test_a_past_years_miss_costs_no_musicbrainz_request_and_is_counted(h, capsys):
+  """AOTY-138, end to end in the lane: a sync's message naming 2019 (its store's listening year), the
+  index readable and missing it: stored as a final miss, no search. The same miss named for the
+  default year still searches (the control)."""
+  s3 = FakeS3([dump_rg("Old", "1994-05-10")])
+  deps, sqs, clock = world(h, s3=s3)
+  sqs.send("q/cold", msg("Gone") | {"year": 2019})
+  out = h.handler({}, Context(clock, 900), deps)
+  assert deps.mb.calls == []
+  item = deps.ddb.items[("artist", "gone")]
+  assert item["year"] == {"NULL": True} and item["year_source"] == {"S": "index_miss"}
+  assert out["index_final_misses"] == 1
+  line = emf(capsys)
+  assert line["index_final_misses"] == 1 and line["index_old_trusted"] == 0
+  assert "index_final_misses" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
+
+  deps, sqs, clock = world(h, s3=s3)
+  sqs.send("q/cold", msg("Gone") | {"year": 2026})
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.mb.calls  # the default year's miss still goes live
