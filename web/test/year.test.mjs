@@ -77,13 +77,15 @@ test("user routes: a year and a window, or a rewrite to the default year", () =>
   assert.deepEqual(r(""), {kind: "other"});
 });
 
-test("group routes are the default year's until AOTY-122", () => {
+test("group routes keep their year and window (AOTY-122)", () => {
   const jan = at(2027, 1, 15);
   assert.deepEqual(year.parseRoute("group/full-house", jan),
                    {kind: "group", slug: "full-house", year: 2026, all: false, rewrite: true});
   assert.deepEqual(year.parseRoute("group/full-house/2026", jan),
                    {kind: "group", slug: "full-house", year: 2026, all: false, rewrite: false});
-  assert.equal(year.parseRoute("group/full-house/2020/all", jan).rewrite, true);
+  assert.deepEqual(year.parseRoute("group/full-house/2020/all", jan),
+                   {kind: "group", slug: "full-house", year: 2020, all: true, rewrite: false});
+  assert.equal(year.parseRoute("group/full-house/1700", jan).rewrite, true);
 });
 
 test("routePath builds the canonical path", () => {
@@ -120,5 +122,8 @@ test("a pick keeps a past window, drops the current year's, and opens before sig
   assert.equal(year.pickPath("AliCe", 2020, true, dec), "user/AliCe/2020/all");
   assert.equal(year.pickPath("AliCe", 2020, false, dec), "user/AliCe/2020");
   assert.equal(year.pickPath("AliCe", 2026, true, dec), "user/AliCe/2026");
+  // a group's (AOTY-122): no registration to force since release
+  assert.equal(year.pickPath("full-house", 2020, true, dec, undefined, "group"), "group/full-house/2020/all");
+  assert.equal(year.pickPath("full-house", 2012, false, dec, 2015, "group"), "group/full-house/2012");
   assert.equal(year.pickPath("AliCe", 2008, false, dec, 2011), "user/AliCe/2008/all");
 });

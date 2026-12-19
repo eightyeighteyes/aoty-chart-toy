@@ -281,6 +281,9 @@ test("a year and a window are templated, and nothing else in the path is (AOTY-1
   assert.deepEqual(template(`${BASE}user/alice/2020/all`, BASE), {type: "user", path: `${BASE}user/:name/2020/all`});
   assert.deepEqual(template(`${BASE}group/night-owls/2026`, BASE),
                    {type: "group", path: `${BASE}group/night-owls/2026`, group_id: "night-owls"});
+  assert.deepEqual(template(`${BASE}group/night-owls/2020/all`, BASE),
+                   {type: "group", path: `${BASE}group/night-owls/2020/all`, group_id: "night-owls"});
+  assert.equal(template(`${BASE}group/night-owls/2020/zzsentinel`, BASE).type, "intro");
   for (const leak of ["user/alice/bob", "user/alice/zzsentinel/all", "user/alice/2020/zzsentinel", "user/alice/20201"]) {
     assert.deepEqual(template(`${BASE}${leak}`, BASE), {type: "intro", path: BASE}, leak);
   }

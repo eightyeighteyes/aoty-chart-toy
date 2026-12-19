@@ -27,7 +27,7 @@ It builds the shell (scripts/build_shell.py) for the base path, then serves:
                                         for staging and prod; for sandbox, its execute-api URL
                                         and its site bucket (it has no CloudFront path).
   <base>api/{me,auth/*,groups*}         fake sign-in and groups (AOTY-52, tools/preview_groups.py:
-  <base>data/groups/<id>/chart.json     its docstring lists the special names and seeded groups).
+  <base>data/groups/<id>[/<year>[/all]]/chart.json   its docstring lists the special names and seeded groups).
                                         "sign in with last.fm" signs you in as alice;
                                         <base>api/auth/start?as=bob&next=<path> as anyone else.
                                         With --proxy sandbox --sign-in-as NAME, sign-in mints a
@@ -621,9 +621,11 @@ def handler_for(base, out, data, proxy=None):
           return None
         if self.presignup_chart(rest):
           return None
-        gparts = rest.split("/")  # data, groups, <slug>, chart.json
-        if len(gparts) == 4 and gparts[1] == "groups" and gparts[3] == "chart.json" and gparts[2] in groups.groups:
-          chart = groups.chart(gparts[2])
+        gparts = rest.split("/")  # data, groups, <slug>, [<year>, [all,]] chart.json (AOTY-122)
+        window = gparts[3:-1]
+        if (len(gparts) >= 4 and gparts[1] == "groups" and gparts[-1] == "chart.json" and gparts[2] in groups.groups
+            and (not window or (window[0].isdigit() and len(window[0]) == 4 and window[1:] in ([], ["all"])))):
+          chart = groups.chart(gparts[2], int(window[0]) if window else None, window[1:] == ["all"])
           return self.send(*((200, json.dumps(chart).encode()) if chart else (404, b"{}")), "application/json", "no-cache")
         f = data / rest[len("data/") :]
         return self.file(f, "no-cache") if f.is_file() else self.send(404, b"{}", "application/json")

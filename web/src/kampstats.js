@@ -98,9 +98,9 @@
     // copied, so a second name in the path can't leak.
     const u = rest === null ? null : rest.match(/^user\/[^/]+(?:\/(\d{4})(\/all)?)?\/?$/);
     if (u) return {type: "user", path: `${base}user/:name${u[1] ? `/${u[1]}${u[2] ? "/all" : ""}` : ""}`};
-    const g = rest === null ? null : rest.match(/^group\/([^/]+)(?:\/(\d{4}))?\/?$/);
+    const g = rest === null ? null : rest.match(/^group\/([^/]+)(?:\/(\d{4})(\/all)?)?\/?$/);  // + /all (AOTY-122)
     if (g) {
-      const slug = g[1].toLowerCase(), year = g[2] ? `/${g[2]}` : "";
+      const slug = g[1].toLowerCase(), year = g[2] ? `/${g[2]}${g[3] ? "/all" : ""}` : "";
       if (SLUG_RE.test(slug)) return {type: "group", path: `${base}group/${slug}${year}`, group_id: slug};
       return {type: "group", path: `${base}group/:id${year}`};
     }
