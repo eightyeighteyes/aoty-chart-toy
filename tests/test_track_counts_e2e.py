@@ -416,7 +416,9 @@ def test_a_group_chart_of_the_year_fills_in_when_its_counts_land(handlers):
                           clock=lambda: NOW, sleep=lambda s: None)  # fmt: skip
   visit = {"year": YEAR, "all": False, "origin": "group"}
   assert sync_h.sync_user({"username": "alice", "year": YEAR, "chart": visit}, None, sync_deps) == "done"
-  chart_deps = chart_h.Deps(s3=aws, ddb=aws, env=ENV, clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None)
+  chart_deps = chart_h.Deps(
+    s3=aws, ddb=aws, env=ENV, clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None
+  )
   for poke in aws.take("chart"):
     chart_h.handler(poke, None, chart_deps)
   assert ("site", f"toys/aoty-test/data/users/alice/{YEAR}/chart.json") not in aws.objects  # no user chart

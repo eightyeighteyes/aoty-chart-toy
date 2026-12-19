@@ -162,7 +162,9 @@ class FakeDDB:
         field, value = part.split(" = ")
         if names.get(field) == "pending_gsi":
           assert ExpressionAttributeValues[value] == {"S": "1"}  # a GSI key of another type fails the write
-        self.groups[key][names.get(field, field)] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
+        self.groups[key][names.get(field, field)] = dynamo.from_item({"v": ExpressionAttributeValues[value]})[
+          "v"
+        ]
       for field in filter(None, removes.split(", ")):
         self.groups[key].pop(names.get(field, field), None)
       return

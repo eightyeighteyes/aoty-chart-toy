@@ -437,6 +437,7 @@ and the next day's run starts over.
 |---|---|---|
 | store bucket `users/*/YEAR/weeks.json.gz` | sync | chart builder |
 | store bucket `users/*/YEAR/chart_pending.json` | chart builder | chart builder (pending pass) |
+| store bucket `groups/*/YEAR/chart_pending.json` (AOTY-132) | chart builder | chart builder (group pending pass) |
 | store bucket `index/current.json`, `index/DUMP/*.json.gz` | index build | mb lane |
 | store bucket `code/index.zip` | CD | index build, track counts job (at start) |
 | store bucket `tracks/state.json` (AOTY-125) | track counts job (last) | track counts job (skip a done dump) |
@@ -486,10 +487,11 @@ sequenceDiagram
     Note over CB: yes: skip (a repeated or retried event)
   else while albums resolve
     MB-)CB: {"pending": true}
-    CB->>U: Scan chart_pending > 0
+    CB->>U: Query the sparse pending GSI (AOTY-127)
     CB->>ST: chart_pending.json per user
     CB->>AT: keys-only BatchGet: any pending album answered?
     Note over CB: no: skip that user
+    Note over CB: then the groups table's pending GSI and each group's<br/>chart_pending.json the same way (AOTY-132)
   end
   CB->>ST: weeks.json.gz
   CB->>AT: BatchGet every played album
@@ -506,6 +508,8 @@ Reserved concurrency 1 runs builds one at a time, so a build that read older dat
 overwrite a newer chart. The year comes from the `albums` table at build time, so a re-check
 that corrects an album reaches the chart at the user's next sync. The pending pass Queries the
 users table's sparse `pending` GSI (AOTY-127): only rows with a chart waiting carry `pending_gsi`.
+Then the groups table's own `pending` GSI (AOTY-132): group metas carry it while a group chart waits on
+albums or was left stale, so a past year's group chart fills in without a member's sync.
 
 ### Page themes (AOTY-65)
 

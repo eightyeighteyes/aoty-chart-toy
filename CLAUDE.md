@@ -589,9 +589,29 @@ not daily totals from paging scrobbles (the story text was revised to match).
     "still checking…" instead of showing a short chart as final. The pending file is
     `{"keys": undated, "tracks": counting}`, and the pending pass rebuilds only once an undated key
     has an item or a counting key a `tracks` attribute (an item alone would rebuild on every poke).
-    Group charts add them to `pending` only (the quiet "deep cuts" line): groups have no pending
-    index to rebuild them. Before this, a chart with nothing undated had `pending` 0 and the pass
+    Group charts count them in `pending_top` too since AOTY-132 (below), which gave groups a
+    pending pass of their own. Before this, a chart with nothing undated had `pending` 0 and the pass
     never rebuilt it, so even a top-150 count waited for the next sync.
+  - **Group charts wait on albums too (AOTY-132, 2026-12-19).** A group visit's sync makes no user
+    chart (AOTY-122), so a past year's or since-release group chart often has no member chart whose
+    rebuild would reach it (the pass's `_groups_with(*rebuilt)`).
+    - Each `build_group` writes `groups/<slug>/<window>chart_pending.json` in the store bucket
+      (`{"keys", "tracks", "top"}`: undated, counting, and those in some member's top 150), and the
+      entry's `pending` in the meta's `charts`.
+    - `_save_group_index` sets `pending_gsi = "1"` on the meta while any entry is pending or stale,
+      REMOVEs it at 0. The groups table has its own sparse KEYS_ONLY GSI `pending`.
+    - The pass Queries it after the users (skipping groups `_groups_with` just rebuilt) and runs
+      `_rebuild_pending_group`: entries `stale`, or whose keys got an item or count. A landed key in
+      `top` rebuilds at once; one only in the cold tail waits until the chart's `read_at` is
+      `GROUP_PENDING_MIN_S` (300 s) old, since a 25-member since-release build is the costliest build
+      and the cold tail moves on nearly every mb poke.
+    - **It never saves its own copy of the index** (`build_group` reads and saves its own; saving the
+      pass's older copy would undo each build's stamps and loop). It only unmarks a group with
+      nothing waiting.
+    - Counting keys in a member's top count toward the group's `pending_top`, so group pages say
+      "still checking…" while top counts land (as user pages since AOTY-124).
+    - Rename doesn't copy `pending_gsi`. No migration: existing groups are marked at their next build.
+    - EMF: the plain field `groups_pending_built`.
   - `tests/test_track_counts_e2e.py` runs sync → mb → chart through one in-memory AWS, with a
     control that passes on the pre-AOTY-124 code.
 - **Track counts from the dump (AOTY-125, 2026-12-18).** `jobs/index/tracks.py`, a daily Fargate

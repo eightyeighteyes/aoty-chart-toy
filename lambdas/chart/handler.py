@@ -778,7 +778,11 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   pending = len(undated) + len(counting)
   _put_json(deps, deps.env["STORE_BUCKET"], group_pending_key(group_id, year, all_),
             {"keys": undated, "tracks": counting, "top": top})  # fmt: skip
-  index[chart_id] = {"built_at": int(meta.get("chart_requested_at") or 0), "read_at": read_at, "pending": pending}
+  index[chart_id] = {
+    "built_at": int(meta.get("chart_requested_at") or 0),
+    "read_at": read_at,
+    "pending": pending,
+  }
   _save_group_index(deps, group_id, index)
   _bump(totals, "groups_built")
   seconds = round(deps.mono() - started, 2)
@@ -1239,8 +1243,13 @@ def _emit(deps, totals, elapsed, lastfm_calls=0):
   print(json.dumps(line, separators=(",", ":")))
 
 
-GROUP_FIELDS = ("groups_built", "groups_coalesced", "group_seconds_max", "group_members_max",
-                "groups_pending_built")  # the last: the group pass's builds (AOTY-132)
+GROUP_FIELDS = (
+  "groups_built",
+  "groups_coalesced",
+  "group_seconds_max",
+  "group_members_max",
+  "groups_pending_built",
+)  # the last: the group pass's builds (AOTY-132)
 
 
 def _tag(username):
