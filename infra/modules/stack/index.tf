@@ -129,6 +129,11 @@ data "aws_iam_policy_document" "index_task" {
     }
   }
   statement {
+    sid       = "TracksState"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.store.arn}/tracks/*"]
+  }
+  statement {
     sid       = "ScanAlbums"
     actions   = ["dynamodb:Scan"]
     resources = [aws_dynamodb_table.albums.arn]
@@ -206,6 +211,54 @@ resource "aws_ecs_task_definition" "index" {
   depends_on = [aws_iam_role_policy.index_exec, aws_iam_role_policy.index_task]
 }
 
+# Track counts from the release dump (AOTY-125): jobs/index/tracks.py, from the same code zip, with
+# the same roles. It streams release.tar.xz (~23 GB) over HTTP without saving it and keeps only the
+# releases of groups still needing a count, so the default disk and 4 GB are plenty; a full stream
+# is a few hours of xz on one vCPU. Its own family, not a schedule input override, so the command
+# it runs is in the task definition Terraform made.
+resource "aws_ecs_task_definition" "tracks" {
+  family                   = "${local.index_name}-tracks"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 1024
+  memory                   = 4096
+  execution_role_arn       = aws_iam_role.index_exec.arn
+  task_role_arn            = aws_iam_role.index_task.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "X86_64"
+  }
+
+  container_definitions = jsonencode([{
+    name       = "tracks"
+    image      = local.index_image
+    essential  = true
+    entryPoint = ["/bin/sh", "-c"]
+    command    = ["/var/lang/bin/python3 -c \"${local.index_bootstrap}\" && exec /var/lang/bin/python3 /tmp/code/tracks.py"]
+    environment = [
+      for k, v in {
+        AOTY_ENV     = var.environment
+        STORE_BUCKET = aws_s3_bucket.store.bucket
+        CODE_KEY     = local.index_code_key
+        ALBUMS_TABLE = aws_dynamodb_table.albums.name
+        MB_COLD_URL  = aws_sqs_queue.main["mb-cold"].url
+        SSM_PREFIX   = local.ssm_prefix
+      } : { name = k, value = v }
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.index.name
+        awslogs-region        = local.region
+        awslogs-stream-prefix = "tracks"
+      }
+    }
+  }])
+
+  depends_on = [aws_iam_role_policy.index_exec, aws_iam_role_policy.index_task]
+}
+
 # --- schedule ---------------------------------------------------------------------------------
 
 resource "aws_iam_role" "index_schedule" {
@@ -218,7 +271,7 @@ resource "aws_iam_role" "index_schedule" {
 data "aws_iam_policy_document" "index_schedule" {
   statement {
     actions   = ["ecs:RunTask"]
-    resources = [aws_ecs_task_definition.index.arn]
+    resources = [aws_ecs_task_definition.index.arn, aws_ecs_task_definition.tracks.arn]
     condition {
       test     = "ArnEquals"
       variable = "ecs:cluster"
@@ -276,6 +329,48 @@ resource "aws_scheduler_schedule" "index" {
     }
 
     # RunTask failing to start (no Spot capacity) is retried; a started task isn't.
+    retry_policy {
+      maximum_event_age_in_seconds = 3600
+      maximum_retry_attempts       = 3
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.index_schedule, aws_ecs_cluster_capacity_providers.index]
+}
+
+# The dump's track counts (AOTY-125), daily after the index build. A run whose dump is done exits in
+# seconds (tracks/state.json), so the work happens once per new dump, and a run lost to Spot is
+# redone the next day. Same switch as the index build: off in sandbox, run by hand there.
+resource "aws_scheduler_schedule" "tracks" {
+  name                = "${local.index_name}-tracks-daily"
+  group_name          = "default"
+  schedule_expression = "cron(30 7 * * ? *)"
+  state               = var.index_schedule_enabled ? "ENABLED" : "DISABLED"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = aws_ecs_cluster.index.arn
+    role_arn = aws_iam_role.index_schedule.arn
+
+    ecs_parameters {
+      task_definition_arn = aws_ecs_task_definition.tracks.arn
+      task_count          = 1
+
+      capacity_provider_strategy {
+        capacity_provider = "FARGATE_SPOT"
+        weight            = 1
+      }
+
+      network_configuration {
+        subnets          = data.aws_subnets.default.ids
+        security_groups  = [data.aws_security_group.default.id]
+        assign_public_ip = true
+      }
+    }
+
     retry_policy {
       maximum_event_age_in_seconds = 3600
       maximum_retry_attempts       = 3
