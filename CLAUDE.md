@@ -557,20 +557,43 @@ not daily totals from paging scrobbles (the story text was revised to match).
   `tracks_source` (`musicbrainz`, `lastfm` or null).
 - **Track counts for any year (AOTY-36, 2026-12-18).** Following AOTY-115: live lookups for what
   waiting users need, a release dump for the long tail (its own ticket).
-  - Counted: the default and current years (any queue), and a **hot** album dated the year its
-    message names (sync puts the store's year on every mb-hot message). A 1994 album in a 2026 top
-    150 isn't counted: it can't rank on the 2026 chart. mb-cold past-year albums wait for the dump.
+  - Counted: the default and current years (any queue), and an album dated a year one of its
+    messages names, **hot or cold** (sync puts the store's year on every message; the lane collects
+    a set of years per key). A 1994 album in a 2026 store isn't counted: it can't rank on the 2026
+    chart.
+  - **AOTY-124 (2026-12-18) overrode "mb-cold past-year albums wait for the dump"** for albums dated
+    the store's year, as its ticket recommends. Without it, a past year's album dated X past rank
+    150 never got a count, read as a single, and silently fell off X's chart (staging 2025: 129
+    dated, 24 charted). The cost is bounded by the albums dated that year (~100–130 per user-year).
+    A heavy since-release history is AOTY-123's; the dump (AOTY-125) is still the long-term route.
   - **"Needs tracks"** (`mbmatch.needs_tracks`) = a year and **no `tracks` attribute**. A lookup that
     found nothing stores `tracks: null`, which counts as done, so nothing loops.
-  - **Track-only path:** a hot message whose item is dated that year and needs tracks keeps the
-    stored year, `rg_mbid`, type, `year_source` and `looked_up_at`, and only adds the count (no
-    index, no year search; release searches are by name). A failure writes nothing.
+  - **Track-only path:** a message (either queue) whose item is dated one of its years and needs
+    tracks keeps the stored year, `rg_mbid`, type, `year_source` and `looked_up_at`, and only adds
+    the count (no index, no year search; release searches are by name). A failure writes nothing.
   - **A stored count is never dropped:** a re-check (the index build's, on mb-cold) always wants
     tracks for an item that has them, reusing the count when `rg_mbid` is unchanged.
-  - **Every sync, settled or not, checks its year's top 150** (`sync_core.tracks_candidates`, one
-    BatchGetItem projecting `#y, tracks`) and re-sends those dated that year that need tracks as
-    `{"tracks_only": true, "year"}`, at most once per `REQUEUE_AFTER` (`tracks_queued_at`). It
-    ignores `resolved` marks, so stores synced before AOTY-36 need no migration.
+  - **Every sync, settled or not, checks for albums that need a count** (`sync_core.tracks_candidates`,
+    BatchGetItems projecting `#y, tracks`) and re-sends those dated the years it looks for (the
+    store's, plus a since-release request's X) as `{"tracks_only": true, "year"}`: the top 150 to
+    mb-hot, the rest to mb-cold, at most once per `REQUEUE_AFTER` (`tracks_queued_at`). It ignores
+    `resolved` marks, so stores synced before AOTY-36 need no migration.
+    - When every year looked for is the default or current year, only the top 150 is read: the lane
+      counts those years' albums from any queue anyway.
+    - Otherwise **the whole store** is read (AOTY-124). Each key remembers its last check
+      (`mark_tracks_checked`: `tracks_seen`, `tracks_checked_at`, a permanent `counted`), so a store
+      isn't re-read in full every sync, yet a since-release request still reads keys seen dated its
+      year. Keys with no item aren't marked.
+  - **Charts wait on counts** (AOTY-124): `chart_core.counting_keys` (dated the chart's year, needs
+    tracks) add to a user chart's `pending`, `pending_top` and `chart_pending`, so the page says
+    "still checking…" instead of showing a short chart as final. The pending file is
+    `{"keys": undated, "tracks": counting}`, and the pending pass rebuilds only once an undated key
+    has an item or a counting key a `tracks` attribute (an item alone would rebuild on every poke).
+    Group charts add them to `pending` only (the quiet "deep cuts" line): groups have no pending
+    index to rebuild them. Before this, a chart with nothing undated had `pending` 0 and the pass
+    never rebuilt it, so even a top-150 count waited for the next sync.
+  - `tests/test_track_counts_e2e.py` runs sync → mb → chart through one in-memory AWS, with a
+    control that passes on the pre-AOTY-124 code.
 - **An album is written whole or not at all.** If the year is found but the track lookup fails,
   nothing is written and the year is looked up again next time (`YearWasted` in EMF). Unlike M0,
   a failed Last.fm fallback is a failure, not a cached `None`.

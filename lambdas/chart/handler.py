@@ -387,7 +387,9 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
   else:
     _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals)
   # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124).
-  _put_json(deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_), {"keys": undated, "tracks": counting})
+  _put_json(
+    deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_), {"keys": undated, "tracks": counting}
+  )
   pending = len(undated) + len(counting)
   if all_:
     # The window's status reads this (api_core.window_status): building until it's newer.
