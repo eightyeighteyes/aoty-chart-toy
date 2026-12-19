@@ -36,8 +36,10 @@ A build:
      and users/<u>/<year>/chart_pending.json (the keys still pending) in the store bucket.
   5. Sets chart_built_at and chart_pending on the users row.
 
-The pending pass Scans the users table for chart_pending > 0. That's fine at M1's scale (a
-few hundred users); past that, a sparse GSI on chart_pending replaces the Scan.
+The pending pass Queries the users table's sparse `pending` GSI (AOTY-127): rows carry
+pending_gsi = "1" while pending_charts > 0 (_save_index sets and removes it), so a pass reads only
+the users waiting, not the whole table. Rows pending from before the GSI are marked once per env
+by _migrate_pending (one Scan, then the meta/pending_gsi.json marker).
 
 Logs name users by a hash (_tag), never by username. One EMF line per run.
 """
@@ -72,6 +74,10 @@ RETRIES = 4
 COVER_LOOKUPS = 120
 COVER_BUDGET_S = 90
 CARD_PAYLOAD_MAX = 5_000_000  # under Lambda's 6 MB synchronous request limit (AOTY-91)
+# The users table's sparse GSI of rows with a chart to look at again (AOTY-127). infra's tables.tf
+# declares the same names (tests/test_chart_handler.py reads it); the key is always the string "1".
+PENDING_INDEX, PENDING_KEY, PENDING_VALUE = "pending", "pending_gsi", "1"
+PENDING_MIGRATED_KEY = "meta/pending_gsi.json"
 
 
 class Deps:
@@ -890,9 +896,13 @@ def _load_index(deps, username, row):
 def _save_index(deps, username, index):
   charts = [{"year": y, "all": a, **e} for (y, a), e in sorted(index.items())]
   _put_json(deps, deps.env["STORE_BUCKET"], index_key(username), {"version": 1, "charts": charts})
-  # The pending pass finds the user by this (account-level, AOTY-119).
+  # The pending pass finds the user by this (account-level, AOTY-119), through the sparse GSI
+  # (AOTY-127): the key is there exactly while something waits.
   waiting = sum(1 for e in index.values() if e.get("pending") or e.get("stale") or e.get("card_stale"))
-  _update_user(deps, username, {"pending_charts": waiting})
+  if waiting:
+    _update_user(deps, username, {"pending_charts": waiting, PENDING_KEY: PENDING_VALUE})
+  else:
+    _update_user(deps, username, {"pending_charts": 0}, remove=(PENDING_KEY,))
 
 
 def _get_object(deps, bucket, key):
@@ -1053,21 +1063,64 @@ def _lower_earliest(deps, username, year):
 
 
 def _pending_users(deps):
-  """Users rows with a chart to look at again: pending_charts > 0 (AOTY-119's index count), or the
-  legacy chart_pending > 0 of a row built before it. [{"username"}], each user once."""
+  """Users rows with a chart to look at again, from the sparse GSI (AOTY-127). [{"username"}], each
+  user once. The index is eventually consistent: a row missed now is found by the next poke."""
+  _migrate_pending(deps)
   kwargs = {
     "TableName": deps.env["USERS_TABLE"],
-    "FilterExpression": "pending_charts > :zero OR chart_pending > :zero",
-    "ProjectionExpression": "username",
-    "ExpressionAttributeValues": {":zero": {"N": "0"}},
+    "IndexName": PENDING_INDEX,
+    "KeyConditionExpression": "#k = :p",
+    "ExpressionAttributeNames": {"#k": PENDING_KEY},
+    "ExpressionAttributeValues": {":p": {"S": PENDING_VALUE}},
   }
   rows = []
   while True:
-    out = deps.ddb.scan(**kwargs)
+    out = deps.ddb.query(**kwargs)
     rows += [dynamo.from_item(it) for it in out.get("Items", [])]
     if not out.get("LastEvaluatedKey"):
       return list({r["username"]: r for r in rows}.values())
     kwargs["ExclusiveStartKey"] = out["LastEvaluatedKey"]
+
+
+def _migrate_pending(deps):
+  """Once per environment (AOTY-127): mark the rows that were pending before the GSI existed, by the
+  old Scan's filter (pending_charts > 0, AOTY-119's count, or a pre-AOTY-119 row's chart_pending >
+  0), then write the marker. Each mark is conditional on the row still being pending, so a row the
+  builder cleared since isn't marked. Concurrency 1 makes this run once; a failure before the
+  marker just runs it again on the next poke. A marked row with nothing waiting loses the mark at
+  its next index save, which the same pass makes."""
+  bucket = deps.env["STORE_BUCKET"]
+  if _get_object(deps, bucket, PENDING_MIGRATED_KEY) is not None:
+    return
+  zero = {":zero": {"N": "0"}}
+  kwargs = {
+    "TableName": deps.env["USERS_TABLE"],
+    "FilterExpression": "pending_charts > :zero OR chart_pending > :zero",
+    "ProjectionExpression": "username",
+    "ExpressionAttributeValues": zero,
+  }
+  marked = 0
+  while True:
+    out = deps.ddb.scan(**kwargs)
+    for it in out.get("Items", []):
+      try:
+        deps.ddb.update_item(
+          TableName=deps.env["USERS_TABLE"],
+          Key={"username": it["username"]},
+          UpdateExpression="SET #k = :p",
+          ConditionExpression="pending_charts > :zero OR chart_pending > :zero",
+          ExpressionAttributeNames={"#k": PENDING_KEY},
+          ExpressionAttributeValues={":p": {"S": PENDING_VALUE}, **zero},
+        )
+        marked += 1
+      except Exception as e:
+        if _error_code(e) != "ConditionalCheckFailedException":
+          raise
+    if not out.get("LastEvaluatedKey"):
+      break
+    kwargs["ExclusiveStartKey"] = out["LastEvaluatedKey"]
+  _put_json(deps, bucket, PENDING_MIGRATED_KEY, {"version": 1, "marked": marked, "at": int(deps.clock())})
+  log.info("pending GSI migration: %d rows marked", marked)
 
 
 # ---- metrics ----------------------------------------------------------------------------

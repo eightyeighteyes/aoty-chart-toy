@@ -1610,8 +1610,22 @@ Notes:
 - **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups; dependents use
   cached covers and build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
   and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass
-  Scans `pending_charts > 0 OR chart_pending > 0` and rebuilds stale charts and ones whose pending keys
-  now have items. A 22-year, 5,000-albums-a-year since-release build is ~1.6 s of CPU (fakes).
+  finds users through the sparse GSI (AOTY-127, below) and rebuilds stale charts and ones whose pending
+  keys now have items. A 22-year, 5,000-albums-a-year since-release build is ~1.6 s of CPU (fakes).
+- **The pending GSI (AOTY-127, 2026-12-18).** The pass used to Scan the whole users table on every mb
+  poke. Now `_save_index`, the only writer of `pending_charts`, also sets `pending_gsi = "1"` while
+  it's > 0 and REMOVEs it at 0. The pass Queries the KEYS_ONLY GSI `pending`.
+  - **The key must always be the string `"1"`:** a GSI key of another type fails the whole write.
+  - `tests/test_chart_handler.py` reads `tables.tf` so the names can't drift from the handler's
+    `PENDING_INDEX` / `PENDING_KEY`.
+  - **The transition migrates itself** (`_migrate_pending`): the first pass in an env with no
+    `meta/pending_gsi.json` Scans once with the old filter, marks each row with a conditional SET
+    (still pending only), then writes the marker. Prod had only legacy `chart_pending` rows, because
+    AOTY-119 wasn't released yet, so a manual backfill would have been a release step to forget.
+  - A row the migration marks that has nothing waiting heals at once: the same pass's `_save_index`
+    removes the mark.
+  - The chart role keeps `dynamodb:Scan` for the migration and for rollbacks; removing it is a
+    follow-up.
 - **Covers are cached per user** (`users/<u>/chart_covers.json`), seeded once from the per-year file.
 - **Track counts for since-release charts:** sync's track check also counts albums dated the request's
   release year (`tracks_only`, year = the album's), so later stores' hot albums get counted.

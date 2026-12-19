@@ -110,7 +110,9 @@ class FakeDDB:
     if TableName == "users":
       # The sparse pending GSI (AOTY-127): only rows carrying the key, as the string "1".
       assert IndexName == "pending" and KeyConditionExpression == "#k = :p"
-      assert kw["ExpressionAttributeNames"] == {"#k": "pending_gsi"} and ExpressionAttributeValues == {":p": {"S": "1"}}
+      assert kw["ExpressionAttributeNames"] == {"#k": "pending_gsi"} and ExpressionAttributeValues == {
+        ":p": {"S": "1"}
+      }
       self.pending_queries = getattr(self, "pending_queries", 0) + 1
       rows = [{"username": r["username"]} for r in self.users.values() if r.get("pending_gsi") == "1"]
       return {"Items": [dynamo.to_item(r) for r in rows]}
