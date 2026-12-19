@@ -239,7 +239,7 @@ REBUILD_S = 4  # the chart builder's rebuilds while albums are dated
 
 
 def first_visit_kind(name):
-  return next((k for k in ("newbie", "nothing", "caller", "crowded") if name.startswith(k)), None)
+  return next((k for k in ("newbie", "nothing", "caller", "crowded", "late") if name.startswith(k)), None)
 
 
 # caller*   (AOTY-26) a new user who arrives with syncs backed up: CALLER_S seconds in line, the
@@ -247,6 +247,9 @@ def first_visit_kind(name):
 # crowded*  the newbie flow, but the first CROWDED_429S status polls are throttled (API Gateway's
 #           429), so the page's back-off can be seen not to give up.
 CALLER_S, CALLER_FROM, CROWDED_429S = 60, 37, 2
+# late*     (AOTY-143) the sync finished minutes ago but its chart is stuck behind others: idle with no
+#           chart for LATE_S seconds ("making your chart", never "couldn't build"), then the chart lands.
+LATE_S = 30
 
 
 def _as_newbie(kind, started):
@@ -331,6 +334,14 @@ def _first_built(e):
 
 def fake_first_status(kind, started, now, name):
   """The status API's answer for a pretend first visit (AOTY-24)."""
+  if kind == "late":
+    s = int(started)
+    row = {"username": name, "sync_requested_at": s - 420, "state": "done", "sync_started_at": s - 410,
+           "last_synced_at": s - 410, "sync_finished_at": s - 400}  # past BUILDING_MAX already: idle  # fmt: skip
+    if now - started >= LATE_S:
+      row.update(chart_built_at=s + LATE_S, chart_albums=FIRST_ALBUMS, chart_hits=12, chart_pending=0,
+                 chart_plays=FIRST_PLAYS)  # fmt: skip
+    return api_core.status(row, now, COOLDOWN)
   if kind == "caller" and now - started < CALLER_S:
     return fake_caller_status(started, now, name)
   kind, started = _as_newbie(kind, started)
@@ -365,6 +376,12 @@ def fake_first_status(kind, started, now, name):
 def fake_first_chart(kind, started, now, name):
   """chart.json for a pretend first visit: None (404) before the first build, then a chart
   stamped with its build time that ranks this year's albums found so far."""
+  if kind == "late":
+    if now - started < LATE_S:
+      return None
+    chart = sample_chart(name, n=12)
+    chart["generated_at"] = _stamp(int(started) + LATE_S)
+    return chart
   kind, started = _as_newbie(kind, started)
   built = _first_built(now - started)
   if built is None:

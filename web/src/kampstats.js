@@ -44,7 +44,7 @@
     // at: which username form (AOTY-110): the intro's, the one under a chart, or a chart page's
     // error state.
     intro_submit: {outcome: OUTCOMES, at: ["intro", "chart", "state"]},
-    first_visit_end: {result: ["painted", "none", "stalled", "private", "error"]},
+    first_visit_end: {result: ["painted", "none", "stalled", "late", "private", "error"]},
     // A first visit left while still waiting (AOTY-28): the stage only.
     wait_abandoned: {stage: ["queued", "reading", "building", "dating"]},
     group_loaded: {group_size: "count"},

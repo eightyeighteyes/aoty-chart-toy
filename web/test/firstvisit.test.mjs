@@ -303,3 +303,23 @@ test("with no finished year, the groups prompt if it's on show, else nothing", (
   assert.equal(fv.nudgeOffer({complete: [], year: 2020, all: false}), null);
   assert.equal(fv.nudgeOffer({complete: undefined, year: 2020, all: false}), null);
 });
+
+// ---- a chart that's only late (AOTY-143) ----
+
+test("a finished sync with no chart yet is a late chart, not a failed one", () => {
+  const now = 1_800_000_000_000;
+  const done = {stage: "idle", albums: {checked: null, total: null}, finished_at: now / 1000 - 600};
+  assert.equal(fv.firstVisitEnd(done, false, now), "late");
+  assert.deepEqual(fv.endMessage("late", 2012, done), ["making your chart",
+    "it's taking longer than usual. it's still going, and this page will catch up on its own."]);
+  // Past the chart request's lifetime it's no longer coming: no end, so the page's gaveUp says so.
+  assert.equal(fv.firstVisitEnd({...done, finished_at: now / 1000 - 6 * 3600 - 1}, false, now), null);
+  // No finished sync at all: not late either.
+  assert.equal(fv.firstVisitEnd({...done, finished_at: null}, false, now), null);
+});
+
+test("a watch that times out while the chart is still being built is late, not stalled", () => {
+  const building = {stage: "building", albums: {total: null}, finished_at: 1};
+  assert.equal(fv.firstVisitEnd(building, true), "late");
+  assert.equal(fv.firstVisitEnd({stage: "dating", albums: {total: 10, checked: 4}}, true), "stalled");
+});
