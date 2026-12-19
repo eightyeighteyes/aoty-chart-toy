@@ -451,20 +451,17 @@ resource "aws_lambda_event_source_mapping" "sync" {
 }
 
 # The chart queue drives the chart builder (AOTY-144). One request per invocation; the handler reports a
-# failure per item. maximum_concurrency 2 is the mapping's floor, but every request is in one message
-# group, so FIFO delivers one at a time: builds stay serial. Reserved concurrency stays 1 (functions
-# above), so an async invoke still in flight from before the switch is throttled, never run alongside a
-# queued build. Rollback (infra/README.md, "Chart queue"): disable this mapping, then apply with the old
+# failure per item. No scaling_config: AWS refuses a maximum_concurrency above the function's reserved
+# concurrency, and its floor is 2 (the first deploy failed on exactly that). Every request is in one
+# message group, so FIFO delivers one at a time anyway: builds stay serial. Reserved concurrency stays 1
+# (functions above), so an async invoke still in flight from before the switch is throttled, never run
+# alongside a queued build. Rollback (infra/README.md, "Chart queue"): disable this mapping, then apply with the old
 # code. Like sync's, Terraform ignores `enabled`.
 resource "aws_lambda_event_source_mapping" "chart" {
   event_source_arn        = aws_sqs_queue.chart.arn
   function_name           = aws_lambda_function.fn["chart"].arn
   batch_size              = 1
   function_response_types = ["ReportBatchItemFailures"]
-
-  scaling_config {
-    maximum_concurrency = 2
-  }
 
   lifecycle {
     ignore_changes = [enabled]

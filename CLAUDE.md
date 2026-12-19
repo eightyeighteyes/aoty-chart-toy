@@ -2256,7 +2256,9 @@ Notes:
   - **Every send has its own `MessageDeduplicationId`:** identical bodies are real requests (two restyles,
     a delete after a recreate, a pending poke after a processed one). The queue's content dedup exists for
     the Scheduler alone, which can't set an id.
-  - Mapping: batch 1, `maximum_concurrency` 2 (the floor), `ReportBatchItemFailures`; visibility = the
+  - Mapping: batch 1, no `scaling_config` (AWS refuses a `maximum_concurrency` above the function's
+    reserved concurrency, and its floor is 2: the first staging deploy failed on it), `ReportBatchItemFailures`;
+    visibility = the
     300 s timeout + 30; `maxReceiveCount` 2, then `chart-fifo-dlq.fifo` (`dlq-chart`). The handler takes
     `{"Records"}` (each body a request, returning exactly `{"batchItemFailures"}`) or a direct event.
   - Alarms: `chart-backlog` is the queue's `ApproximateAgeOfOldestMessage` > 30 min (replacing

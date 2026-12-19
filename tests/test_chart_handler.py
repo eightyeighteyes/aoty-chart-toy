@@ -1823,7 +1823,7 @@ def test_terraform_runs_the_chart_builder_from_its_fifo_queue(h):
   assert "event_source_arn = aws_sqs_queue.chart.arn" in mapping and "batch_size = 1" in mapping
   assert (
     'function_response_types = ["ReportBatchItemFailures"]' in mapping
-    and "maximum_concurrency = 2" in mapping
+    and "scaling_config" not in mapping  # AWS refuses a maximum_concurrency above reserved concurrency 1
   )
   assert re.search(
     r"chart\s*=\s*\{\s*timeout\s*=\s*300,\s*memory\s*=\s*512,\s*reserved\s*=\s*1\s*\}", fn
