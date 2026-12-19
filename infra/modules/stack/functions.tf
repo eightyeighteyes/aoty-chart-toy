@@ -46,9 +46,11 @@ locals {
     MB_FUNCTION    = "${local.prefix}-mb"
     CHART_FUNCTION = "${local.prefix}-chart"
     CARD_FUNCTION  = "${local.prefix}-card" # AOTY-91: the chart builder's preview cards
-    SHORT_HOST     = local.short_host       # the card's printed link, as the page's
-    SITE_PREFIX    = local.s3_key_prefix
-    ENFORCE_ORIGIN = tostring(var.enforce_origin)
+    # AOTY-140: chart requests Lambda couldn't run, which the chart builder drains.
+    CHART_FAILED_URL = aws_sqs_queue.chart_failed.url
+    SHORT_HOST       = local.short_host # the card's printed link, as the page's
+    SITE_PREFIX      = local.s3_key_prefix
+    ENFORCE_ORIGIN   = tostring(var.enforce_origin)
     # For the status API's estimated wait (AOTY-26): syncs that run side by side.
     SYNC_CONCURRENCY = tostring(var.sync_concurrency)
     # Sign-in's callback host (AOTY-47): kamp.fm, or sandbox's own execute-api URL, since sandbox
@@ -164,6 +166,11 @@ locals {
       },
     ]
     chart = [
+      {
+        # Its failure destination (AOTY-140): Lambda sends with this role; the builder drains it.
+        actions   = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        resources = [aws_sqs_queue.chart_failed.arn]
+      },
       {
         # The sync worker's stores and the builder's own files beside them. groups/* holds each group
         # chart's pending file (AOTY-132), and the beta's S3 group files (AOTY-50), which the code no
@@ -384,10 +391,31 @@ resource "aws_lambda_function_event_invoke_config" "mb" {
 
 # The chart builder works the same way (AOTY-21): sync and mb start it with async invokes,
 # throttled starts wait behind the running build, and repeats are skipped by requested_at.
+# AOTY-140: an event that still couldn't run after 6 hours (the maximum age), or whose run failed, goes
+# to chart_failed instead of vanishing. The builder drains it at the end of its runs: aged-out requests
+# are replayed, failed ones (a timeout or crash) only logged. Lambda checks the role's SendMessage when
+# this is written, hence the depends_on (if IAM propagation still races a first apply, re-run it).
 resource "aws_lambda_function_event_invoke_config" "chart" {
   function_name                = aws_lambda_function.fn["chart"].function_name
-  maximum_event_age_in_seconds = 3600
+  maximum_event_age_in_seconds = 21600
   maximum_retry_attempts       = 0
+
+  destination_config {
+    on_failure {
+      destination = aws_sqs_queue.chart_failed.arn
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.fn]
+}
+
+# Chart requests Lambda couldn't run (AOTY-140): Lambda's destination records. Not in local.queues: it
+# has no source queue and no redrive; the chart builder drains it. Visibility above the chart timeout.
+resource "aws_sqs_queue" "chart_failed" {
+  name                       = "${local.prefix}-chart-dlq"
+  message_retention_seconds  = 1209600 # 14 days
+  visibility_timeout_seconds = local.functions.chart.timeout + 30
+  sqs_managed_sse_enabled    = true
 }
 
 # The sync queue drives the sync worker (AOTY-18). One message per invocation; the handler

@@ -100,10 +100,11 @@ class Deps:
   """
 
   def __init__(self, *, s3, ddb, env, lastfm_client=None, clock=time.time, mono=time.monotonic,
-               sleep=time.sleep, lambda_=None):  # fmt: skip
+               sleep=time.sleep, lambda_=None, sqs=None):  # fmt: skip
     self.s3, self.ddb, self.env, self.lastfm = s3, ddb, env, lastfm_client
     self.clock, self.mono, self.sleep = clock, mono, sleep
     self.lambda_ = lambda_  # the card Lambda's client (AOTY-91); None draws no card
+    self.sqs = sqs  # chart requests Lambda couldn't run (AOTY-140); None drains nothing
 
   @classmethod
   def from_env(cls):
@@ -112,7 +113,8 @@ class Deps:
 
     env = os.environ
     key = lastfm.api_key_from_ssm(boto3.client("ssm"), f"{env['SSM_PREFIX']}lastfm_api_key")
-    deps = cls(s3=boto3.client("s3"), ddb=boto3.client("dynamodb"), env=env, lastfm_client=lastfm.Client(key))
+    deps = cls(s3=boto3.client("s3"), ddb=boto3.client("dynamodb"), env=env, lastfm_client=lastfm.Client(key),
+               sqs=boto3.client("sqs"))  # fmt: skip
     # The card Lambda (AOTY-91), called synchronously: its 20 s timeout plus a cold start, never
     # retried by the SDK (a retry would only repeat a slow render; the build falls back instead).
     deps.lambda_ = boto3.client("lambda", config=Config(read_timeout=40, retries={"max_attempts": 1}))
@@ -132,6 +134,19 @@ def handler(event, context, deps=None):
   # The client lives as long as the warm container: count this run's calls as a difference.
   calls_before = _lastfm_calls(deps)
   totals = {"built": 0, "skipped": 0, "failed": 0, "checked": 0}
+  _dispatch(deps, event, totals, context)
+  # Then, while time allows, requests Lambda couldn't run (AOTY-140): after this run's own work, so the
+  # drain never pushes back the queue that made them expire. Not on a restyle or delete run (quick ones
+  # the api starts: they shouldn't carry a build).
+  if not event.get("restyle") and not event.get("deleted"):
+    _drain_failed(deps, totals, context)
+  _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
+  return totals
+
+
+def _dispatch(deps, event, totals, context):
+  """One chart event's work: the handler's, and each replayed one's (AOTY-140). Never drains, never
+  emits: those are once per run."""
   # An event's year, or the default year (AOTY-116). Until charts have per-year paths (AOTY-119)
   # there's one chart per user or group, and it's the default year's.
   year = int(event.get("year") or default_year(int(deps.clock())))
@@ -199,8 +214,65 @@ def handler(event, context, deps=None):
       _guarded(deps, username, totals, lambda: rebuild_all(deps, username, totals, context))
     else:
       _guarded(deps, username, totals, lambda: _build_requested(deps, username, year, event, totals, context))
-  _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
-  return totals
+
+
+# ---- chart requests Lambda couldn't run (AOTY-140) -----------------------------------------------
+#
+# The chart invoke config's on_failure destination: Lambda's records, {requestContext: {condition:
+# "EventAgeExceeded" | "RetriesExhausted", ...}, requestPayload: <the event>}. An event that aged out
+# behind a backlog is replayed: builds are idempotent (requested_at, read_at, the create index check), so
+# a superseded one costs a skip. A failed one (a timeout or an out-of-memory: _guarded catches Python
+# errors) is logged and dropped, never replayed: the build that killed one run would kill the next.
+# Each record is deleted just before its replay, so a replay that kills the run isn't replayed again.
+
+FAILED_PER_RUN = 5
+
+
+def _drain_failed(deps, totals, context=None):
+  url = deps.env.get("CHART_FAILED_URL")
+  sqs = getattr(deps, "sqs", None)
+  if not url or sqs is None:
+    return
+  out = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=FAILED_PER_RUN, WaitTimeSeconds=0)
+  seen = set()
+  for m in out.get("Messages", []):
+    try:
+      record = json.loads(m.get("Body") or "")
+    except ValueError:
+      record = {}
+    condition = (record.get("requestContext") or {}).get("condition") if isinstance(record, dict) else None
+    payload = record.get("requestPayload") if isinstance(record, dict) else None
+    target = _failed_target(payload)
+    if condition != "EventAgeExceeded" or target is None or target in seen:
+      if condition == "RetriesExhausted":
+        log.error("a chart request failed in its run and was dropped: %s", _failed_label(payload))
+        _bump(totals, "failed_crashed")
+      else:
+        _bump(totals, "failed_skipped")  # a duplicate of one replayed here, a pending pass, or junk
+      sqs.delete_message(QueueUrl=url, ReceiptHandle=m["ReceiptHandle"])
+      continue
+    if not _time_left(context):
+      return  # left on the queue: its visibility runs out and a later run takes it
+    seen.add(target)
+    sqs.delete_message(QueueUrl=url, ReceiptHandle=m["ReceiptHandle"])  # before the replay: at most once
+    _bump(totals, "failed_replayed")
+    _dispatch(deps, payload, totals, context)
+
+
+def _failed_target(payload):
+  """What an aged-out event asked for, to replay each once per drain; None for one not to replay (a
+  pending pass: the schedule runs one every 10 minutes, AOTY-139)."""
+  if not isinstance(payload, dict) or payload.get("pending"):
+    return None
+  return json.dumps({k: v for k, v in payload.items() if k != "requested_at"}, sort_keys=True)
+
+
+def _failed_label(payload):
+  """A log label for a dropped request, never a username."""
+  if not isinstance(payload, dict):
+    return "?"
+  who = f"group {payload['group']}" if payload.get("group") else f"user {_tag(payload.get('username'))}"
+  return f"{who} {json.dumps(payload.get('chart') or {})}"
 
 
 def _lastfm_calls(deps):
@@ -1309,6 +1381,9 @@ GROUP_FIELDS = (
   "group_members_max",
   "groups_pending_built",  # the group pass's builds (AOTY-132)
   "pending_deferred",  # user and group charts whose cold-tail rebuild waits (AOTY-139)
+  "failed_replayed",  # chart requests Lambda couldn't run, replayed (AOTY-140)
+  "failed_crashed",  # and failed ones, dropped
+  "failed_skipped",  # duplicates, pending passes, junk
 )
 
 
