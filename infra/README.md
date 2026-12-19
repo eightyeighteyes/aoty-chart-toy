@@ -891,6 +891,28 @@ A Spot interruption kills the run with nothing published: the old index stays li
 next day's run starts over. Scheduler retries only a RunTask that failed to start (no capacity),
 up to three times within an hour.
 
+## Track counts from the release dump (AOTY-125)
+
+`jobs/index/tracks.py` runs as its own task definition (`kamp-aoty-<env>-index-tracks`, same cluster,
+code zip, roles and log group, stream prefix `tracks`) at 07:30 UTC daily, off in sandbox with the
+index build. It exits within seconds once `tracks/state.json` names the latest dump. Otherwise:
+
+1. It Scans `albums` for dated items with no count.
+2. It streams `release.tar.xz` (~23 GB) over HTTP without saving it, which takes a few hours of xz on
+   one vCPU.
+3. It queues each answer to `mb-cold` as a `dump_tracks` message, which the mb lane writes with no
+   MusicBrainz request.
+
+Its log line (`"job": "tracks-dump"`, plain fields) carries `wanted_items`, `releases`, `resumes`,
+`sent` and the parity check (`parity_compared`, `parity_agree_rate`, `parity_failed`). Under 90%
+agreement over 200 or more compared, nothing is sent. The examples logged just before it show which
+counts differed.
+
+To run it by hand, as the index build above, with
+`--task-definition "$(jq -r .index_task.tracks_task_definition <<<"$stack")"`, then
+`aws logs tail /ecs/kamp-aoty-<env>-index --follow --log-stream-name-prefix tracks`. To redo a dump,
+delete `tracks/state.json`.
+
 ## Follow-ups outside Terraform
 
 - **Lambda concurrency quota:** raised from 10 to 1,000 (requested 2026-11-21, approved by

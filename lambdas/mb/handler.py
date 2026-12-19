@@ -16,7 +16,10 @@ A message is one album, as the sync worker sends it (AOTY-18):
 
 plus "recheck": true when the index build (jobs/index/build.py, AOTY-20) asks for an album
 to be looked up again, and from sync "year" (the store it was reading) and "tracks_only" (AOTY-36,
-AOTY-124: a dated album that still needs a count), on either queue. Messages can repeat (several users, or a crash in sync), so a run is
+AOTY-124: a dated album that still needs a count), on either queue, and from the release-dump job
+(jobs/index/tracks.py, AOTY-125) "dump_tracks": {"rg_mbid", "tracks", "type"} on mb-cold: a count
+written with no MusicBrainz request, only onto an item that still has none, for the same release
+group (_write_dump_counts). Messages can repeat (several users, or a crash in sync), so a run is
 idempotent: an album with an albums-table item is resolved and its messages are just deleted,
 unless any of its messages is a re-check, which overwrites the item.
 
@@ -177,7 +180,8 @@ def run(deps, context):
   totals = {"messages": 0, "already_resolved": 0, "resolved": 0, "missed": 0, "failed": 0,
             "year_wasted": 0, "invalid": 0, "batches": 0, "rechecks": 0, "index_hits": 0,
             "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "index_fallbacks": 0,
-            "tracks_reused": 0, "tracks_only": 0, "written": 0, "chart_pokes": 0}  # fmt: skip
+            "tracks_reused": 0, "tracks_only": 0, "written": 0, "chart_pokes": 0,
+            "dump_tracks": 0, "dump_skipped": 0, "dump_s": 0.0}  # fmt: skip
   queues = [("hot", deps.env["MB_HOT_URL"]), ("cold", deps.env["MB_COLD_URL"])]
   out_of_time = False
   year_from_index, index_age = _open_index(deps, totals)
@@ -302,6 +306,20 @@ def _parse(body):
   year = msg.get("year")
   msg["year"] = year if isinstance(year, int) and not isinstance(year, bool) else None
   msg["tracks_only"] = msg.get("tracks_only") is True
+  # AOTY-125: a count from the release dump (jobs/index/tracks.py), for an item still without one.
+  dt = msg.get("dump_tracks")
+  ok = (
+    isinstance(dt, dict)
+    and isinstance(dt.get("rg_mbid"), str)
+    and dt["rg_mbid"]
+    and isinstance(dt.get("tracks"), int)
+    and not isinstance(dt.get("tracks"), bool)
+    and dt["tracks"] > 0
+    and (dt.get("type") is None or isinstance(dt.get("type"), str))
+  )
+  msg["dump_tracks"] = (
+    {"rg_mbid": dt["rg_mbid"], "tracks": dt["tracks"], "type": dt.get("type")} if ok else None
+  )
   return msg
 
 
@@ -344,6 +362,7 @@ def _depths(deps, queues):
 
 def _process(deps, msgs, deadline, totals, year_from_index=None):
   handles, albums, recheck, msg_years = {}, [], set(), {}
+  dump, plain = {}, set()
   for body, url, receipt in msgs:
     album = _parse(body)
     if album is None:
@@ -352,6 +371,10 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
       _delete(deps, [(url, receipt)])
       continue
     key = core.key_of(album)
+    if album["dump_tracks"] is not None and not album["recheck"]:
+      dump.setdefault(key, album["dump_tracks"])
+    else:
+      plain.add(key)
     if key not in handles:
       albums.append(album)
     handles.setdefault(key, []).append((url, receipt))
@@ -363,6 +386,15 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
       msg_years.setdefault(key, set()).add(album["year"])
   totals["messages"] += len(msgs)
   totals["rechecks"] += len(recheck)
+
+  # Keys with only dump messages take the free path (AOTY-125); a key that also has a sync or
+  # re-check message in this batch goes the usual way, which settles it anyway.
+  fast = {k: d for k, d in dump.items() if k not in plain}
+  if fast:
+    _write_dump_counts(deps, fast, handles, totals)
+    albums = [a for a in albums if core.key_of(a) not in fast]
+    if not albums:
+      return
 
   # An album that already has an item is resolved, unless a message names the year it's dated and
   # it has never had a track lookup (AOTY-36/124): then only its count is looked up. That covers an
@@ -401,6 +433,30 @@ def _process(deps, msgs, deadline, totals, year_from_index=None):
   for name in ("resolved", "missed", "failed", "year_wasted", "index_hits", "index_untrusted", "index_misses",
                "index_errors", "index_fallbacks", "tracks_reused", "tracks_only"):  # fmt: skip
     totals[name] += result.stats.get(name, 0)
+
+
+def _write_dump_counts(deps, fast, handles, totals):
+  """Write the release dump's track counts (AOTY-125): key -> {"rg_mbid", "tracks", "type"}.
+
+  Only onto an item that still needs tracks (mbmatch.needs_tracks: a count is never replaced) and
+  whose release group is the one the dump answered for; anything else (counted since, re-dated,
+  another release group, no item) just drops its messages. No MusicBrainz request either way. Read
+  then Put is safe: the lane is the albums table's only writer and never runs twice at once.
+  Its time is kept out of RunSeconds, which the mb-slow alarm divides live answers by.
+  """
+  t0 = deps.mono()
+  items = _get_items(deps, list(fast))
+  writes = []
+  for k, item in items.items():
+    d = fast[k]
+    if needs_tracks(item) and item.get("rg_mbid") == d["rg_mbid"]:
+      writes.append({**item, "tracks": d["tracks"], "tracks_type": d["type"], "tracks_source": "dump"})
+  _write(deps, writes)
+  totals["written"] += len(writes)
+  totals["dump_tracks"] += len(writes)
+  totals["dump_skipped"] += len(fast) - len(writes)
+  _delete(deps, [h for k in fast for h in handles[k]])
+  totals["dump_s"] += deps.mono() - t0
 
 
 # ---- albums table -----------------------------------------------------------------------
@@ -455,6 +511,7 @@ to_dynamo = dynamo.to_item
 def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None):
   """One CloudWatch Embedded Metric Format line: the run's metrics, by Environment."""
   mb = deps.mb.summary()
+  elapsed = max(0.0, elapsed - totals.get("dump_s", 0.0))  # live lane time only (AOTY-125)
   values = {
     "MbRequests": (mb["requests"], "Count"),
     "MbThrottled": (mb["throttled"], "Count"),
@@ -506,6 +563,9 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     # Untrusted index answers stored after a live miss (AOTY-108): a plain field, not a metric.
     "index_fallbacks": totals["index_fallbacks"],
     "tracks_only": totals["tracks_only"],  # a plain field, not a metric (AOTY-36)
+    # Counts written from the release dump, and dump messages dropped (AOTY-125): plain fields.
+    "dump_tracks": totals["dump_tracks"],
+    "dump_skipped": totals["dump_skipped"],
     "slept_s": round(mb["slept_s"], 1),
     "server_s": round(mb["server_s"], 1),
   }

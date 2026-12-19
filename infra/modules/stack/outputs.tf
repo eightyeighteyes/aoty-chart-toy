@@ -73,10 +73,12 @@ output "index_task" {
   value = {
     cluster         = aws_ecs_cluster.index.name
     task_definition = aws_ecs_task_definition.index.arn
-    subnets         = data.aws_subnets.default.ids
-    security_group  = data.aws_security_group.default.id
-    code_key        = local.index_code_key
-    log_group       = aws_cloudwatch_log_group.index.name
+    # The release-dump track counts (AOTY-125): same cluster, code and log group (stream "tracks").
+    tracks_task_definition = aws_ecs_task_definition.tracks.arn
+    subnets                = data.aws_subnets.default.ids
+    security_group         = data.aws_security_group.default.id
+    code_key               = local.index_code_key
+    log_group              = aws_cloudwatch_log_group.index.name
   }
 }
 
