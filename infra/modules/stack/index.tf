@@ -118,15 +118,14 @@ data "aws_iam_policy_document" "index_task" {
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.store.arn}/index/*"]
   }
+  # ListBucket makes a missing key a 404 (NoSuchKey) instead of a 403, which both jobs read as "not
+  # there yet" (index/current.json, tracks/state.json). Unconditional (AOTY-135): limited to index/*,
+  # the tracks task's first read of the missing tracks/state.json was a 403 and crashed it. It can
+  # list usernames as key names (users/<name>/...), as the chart and sync roles already can.
   statement {
-    sid       = "ListIndex"
+    sid       = "ListStore"
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.store.arn]
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["index/*"]
-    }
   }
   statement {
     sid       = "TracksState"

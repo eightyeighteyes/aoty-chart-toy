@@ -636,6 +636,10 @@ not daily totals from paging scrobbles (the story text was revised to match).
     its id is wanted, because every line has one and a full `json.loads` per line was the AOTY-13
     probe's whole CPU cost (~330 s per GB compressed). With nothing uncounted, nothing is streamed.
   - Not run against a real dump in the PR (23 GB). The first staging run's parity line is the check.
+  - **Its first staging runs died on the first S3 read** (AOTY-135, 2026-12-19): the task role's
+    `s3:ListBucket` was limited to `index/*`, so the missing `tracks/state.json` answered 403, not 404.
+    Until fixed, every track count went live (1,315 of the lane's 3,025 messages in one window). The
+    grant is unconditional now. `read_state` still re-raises AccessDenied: a refusal is never "missing".
 - **An album is written whole or not at all.** If the year is found but the track lookup fails,
   nothing is written and the year is looked up again next time (`YearWasted` in EMF). Unlike M0,
   a failed Last.fm fallback is a failure, not a cached `None`.
