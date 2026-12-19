@@ -1661,7 +1661,20 @@ Notes:
   comma-separated string of the last hour's times) and `last_claim_at`; a claim is one write conditioned
   on `last_claim_at` as read, so a racing visit reads as a cooldown. A release (every send failed) restores
   all three. AOTY-123 may turn the constants into SSM knobs.
-- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window. Rename copies `charts` with only
+- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window.
+- **A visit creates a window the group hasn't got** (AOTY-136, 2026-12-19). Members' syncs only rebuild
+  windows already in the meta's `charts`, so before this a new window was never built (staging: a group's
+  2025 page said "making" for good).
+  - `group_sync` reads `charts` (`common/groups.chart_windows`, shared with the builder). For an unindexed
+    window it sends `{"group", "chart": {year, all}, "create": true}`, whatever the claim says: the
+    claim's 20-minute spacing refuses the second window a visitor picks.
+  - Never for the default listened window (every member's sync builds it). The current year's `all` is
+    normalised to listened before the claim and the create. At most one create a minute per group
+    (`window_create_at`, `groups_store.CLAIM_CREATE`). Nothing under `pause_syncs`.
+  - The builder skips a create for an indexed window, and the event has no `requested_at`: a create's
+    `built_at` is the meta's `chart_requested_at`, as for any build.
+  - The visit answers `creating`; the page re-reads while there's no chart (`group.createWatch`: 5 s
+    backing off to 60 s, 15 minutes). Rename copies `charts` with only
   `(year, all)` kept, then rebuilds every year on the new slug.
 - **Page:** group routes keep `<year>[/all]`; the chart is fetched per window, the default listened chart
   falling back to the legacy path; the year button, picker ("ranked by the group's plays") and window

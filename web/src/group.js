@@ -81,6 +81,19 @@
     return now - lastBusy < SYNC_GRACE_MS ? {since: cur.since, lastBusy} : null;
   }
 
+  // After a visit asked the chart builder to create this window's chart (AOTY-136: the api answered
+  // creating), the page keeps re-reading quietly while there's still no chart: CREATE_FIRST_MS, backing
+  // off to CREATE_MAX_MS, for at most CREATE_WATCH_MAX_MS (the builder runs one build at a time, so a
+  // create can wait behind others). w: {since, ms}, null to start one at now. Returns the next w, or
+  // null to stop (a chart arrived, or the time is up).
+  const CREATE_FIRST_MS = 5000, CREATE_MAX_MS = 60000, CREATE_WATCH_MAX_MS = 15 * 60000;
+  function createWatch(w, hasChart, now) {
+    if (hasChart) return null;
+    if (!w) return {since: now, ms: CREATE_FIRST_MS};
+    if (now - w.since >= CREATE_WATCH_MAX_MS) return null;
+    return {since: w.since, ms: Math.min(Math.round(w.ms * 1.5), CREATE_MAX_MS)};
+  }
+
   // A chart.json this page can show.
   function valid(chart, id) {
     return !!chart && chart.version === GROUP_VERSION && chart.kind === "group" && chart.id === id
@@ -88,7 +101,7 @@
   }
 
   const api = {MODES, ID_RE, memberIndex, rows, top, tops, loadingLine, checkingLine, valid, syncWatch,
-               SYNC_GRACE_MS, SYNC_WATCH_MAX_MS};
+               SYNC_GRACE_MS, SYNC_WATCH_MAX_MS, createWatch, CREATE_FIRST_MS, CREATE_MAX_MS, CREATE_WATCH_MAX_MS};
   root.aotyGroup = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

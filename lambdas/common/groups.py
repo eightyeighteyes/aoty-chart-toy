@@ -23,6 +23,7 @@ member_count is kept in the same transaction as each member write, and its condi
 the cap of MAX_MEMBERS, so concurrent adds can't pass it.
 """
 
+import json
 import re
 import unicodedata
 
@@ -142,6 +143,27 @@ def recent_claims(meta, now):
     if now - CLAIM_HOUR_S < t <= now:
       out.append(t)
   return sorted(out)
+
+
+# ---- a group's chart windows (AOTY-122, AOTY-136) -------------------------------------------------
+# The meta's `charts`: a JSON string the chart builder keeps, [{year, all, built_at, read_at, pending?,
+# stale?}], one per window it has built. A visit to a window that isn't there asks the builder to create
+# it (AOTY-136): member syncs only rebuild windows already indexed. At most one create a minute per
+# group (the meta's window_create_at), and each window is created once, since it's indexed afterwards.
+
+CREATE_SPACING_S = 60
+
+
+def chart_windows(meta):
+  """{(year, all): entry} from the meta's charts; {} when there are none or they don't parse."""
+  try:
+    charts = json.loads((meta or {}).get("charts") or "[]")
+  except (TypeError, ValueError):
+    charts = []
+  if not isinstance(charts, list):
+    return {}
+  return {(int(c["year"]), bool(c.get("all"))): {k: v for k, v in c.items() if k not in ("year", "all")}
+          for c in charts if isinstance(c, dict) and "year" in c}  # fmt: skip
 
 
 def claim_refusal(meta, field, now, cooldown):

@@ -100,11 +100,14 @@ class AWS:
   def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeValues=None,
                   ExpressionAttributeNames=None, ConditionExpression=None, **kw):  # fmt: skip
     names, values = ExpressionAttributeNames or {}, ExpressionAttributeValues or {}
-    if TableName == "groups":  # the chart builder's meta writes: stamps, its chart index, the mark
-      assert ConditionExpression == "attribute_exists(pk)"
+    if TableName == "groups":  # the chart builder's meta writes, and the api's create claim (AOTY-136)
       row = self.groups.get((Key["pk"]["S"], Key["sk"]["S"]))
       if row is None:
         raise ConditionFailed()
+      if ConditionExpression != "attribute_exists(pk)":
+        assert "window_create_at" in ConditionExpression  # groups_store.CLAIM_CREATE
+        if row.get("window_create_at", py(values[":cut"])) > py(values[":cut"]):
+          raise ConditionFailed()
     elif TableName != "users":
       return {}  # the guard table's counters
     else:
@@ -422,7 +425,9 @@ def test_a_group_chart_of_the_year_fills_in_when_its_counts_land(handlers):
   for poke in aws.take("chart"):
     chart_h.handler(poke, None, chart_deps)
   assert ("site", f"toys/aoty-test/data/users/alice/{YEAR}/chart.json") not in aws.objects  # no user chart
-  chart_h.handler({"group": "crew", "chart": {"year": YEAR}}, None, chart_deps)  # the visit's group chart
+  chart_h.handler(
+    {"group": "crew", "chart": {"year": YEAR}}, None, chart_deps
+  )  # a window build, sent by hand
   path = ("site", f"toys/aoty-test/data/groups/crew/{YEAR}/chart.json")
   before = json.loads(aws.objects[path])
   assert [before["albums"][i]["album"] for i, _ in before["rankings"]["album"]] == ["Album 001"]
@@ -442,3 +447,49 @@ def test_a_group_chart_of_the_year_fills_in_when_its_counts_land(handlers):
                                                                                     "Album 180"]  # fmt: skip
   assert after["pending_top"] == 0 and after["pending"] == 0
   assert "pending_gsi" not in aws.groups[("group#crew", "meta")]
+
+
+def test_a_group_visit_to_a_new_window_gets_its_chart(handlers):
+  """AOTY-136: a visit to the group's 2019 page queues members' syncs (origin: group), which only rebuild
+  windows already indexed. Before this nothing created the window, so the page said "making this
+  group's chart" for good. The api's own create (_create_window, the real code, through its create
+  claim) asks the chart builder, which builds it; the members' syncs then keep it fresh."""
+  sync_h, mb_h, chart_h = handlers
+  api_h = load("e2e_api_handler", ROOT / "api" / "handler.py")
+  aws = world(200, {1: True, 3: False})
+  aws.groups[("group#crew", "meta")] = {"pk": "group#crew", "sk": "meta", "name": "crew", "owner": "alice",
+                                         "member_count": 1}  # fmt: skip
+  aws.groups[("group#crew", "member#alice")] = {"pk": "group#crew", "sk": "member#alice", "username": "alice"}
+  sync_deps = sync_h.Deps(s3=aws, ddb=aws, sqs=aws, lambda_=aws, lastfm_client=NoLastfm(), env=ENV,
+                          clock=lambda: NOW, sleep=lambda s: None)  # fmt: skip
+  chart_deps = chart_h.Deps(
+    s3=aws, ddb=aws, env=ENV, clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None
+  )
+  api_deps = api_h.Deps(ddb=aws, sqs=aws, env=ENV, lam=aws, clock=lambda: NOW)
+  path = ("site", f"toys/aoty-test/data/groups/crew/{YEAR}/chart.json")
+
+  # The visit: the members' syncs (as request_sync queues them), then the window's create.
+  visit = {"year": YEAR, "all": False, "origin": "group"}
+  assert sync_h.sync_user({"username": "alice", "year": YEAR, "chart": visit}, None, sync_deps) == "done"
+  for poke in aws.take("chart"):
+    chart_h.handler(poke, None, chart_deps)
+  assert path not in aws.objects  # the members' syncs alone never make the window
+  meta, _ = api_h.groups_store.load(api_deps, "crew")
+  assert api_h._create_window(api_deps, "crew", meta, YEAR, False, NOW) is True
+  for poke in aws.take("chart"):
+    chart_h.handler(poke, None, chart_deps)
+  chart = json.loads(aws.objects[path])
+  assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Album 001"]
+
+  # Indexed now: a second visit asks for nothing, and the lane's counts reach it through the pass.
+  meta, _ = api_h.groups_store.load(api_deps, "crew")
+  assert api_h._create_window(api_deps, "crew", meta, YEAR, False, NOW + 120) is False
+  clock = Clock()
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+                      clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
+  aws.take("mb")
+  mb_h.handler({}, Context(clock), mb_deps)
+  for poke in aws.take("chart"):
+    chart_h.handler(poke, None, chart_deps)
+  chart = json.loads(aws.objects[path])
+  assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Album 001", "Album 003"]

@@ -1518,3 +1518,31 @@ def test_terraform_declares_the_groups_pending_index(h):
   )
   fn = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf").read_text()
   assert '"${aws_s3_bucket.store.arn}/groups/*/chart_pending.json"' in fn
+
+
+# ---- a visit's create (AOTY-136) ---------------------------------------------------------------
+
+
+def test_a_create_builds_a_window_the_group_hasnt_got_and_skips_one_it_has(h):
+  s3, ddb = group_history_world()
+  out = h.handler({"group": GROUP, "chart": {"year": 2020, "all": True}, "create": True}, None, Deps(s3, ddb))
+  assert out["built"] == 1 and gpath(2020, True) in s3.objects
+  assert (2020, True) in h._group_index(gmeta(ddb))
+  before = s3.objects[gpath(2020, True)]
+  out = h.handler({"group": GROUP, "chart": {"year": 2020, "all": True}, "create": True}, None,
+                  Deps(s3, ddb, clock=NOW + 60))  # fmt: skip
+  assert out == {**out, "built": 0, "skipped": 1} and s3.objects[gpath(2020, True)] == before
+  # A create for a group deleted since the visit does nothing.
+  assert (
+    h.handler({"group": "gone-group", "chart": {"year": 2020}, "create": True}, None, Deps(s3, ddb))["built"]
+    == 0
+  )
+
+
+def test_a_created_window_is_then_kept_fresh_by_its_members_syncs(h):
+  s3, ddb = group_history_world()
+  h.handler({"group": GROUP, "chart": {"year": 2020}, "create": True}, None, Deps(s3, ddb))
+  read = json.loads(gmeta(ddb)["charts"])[0]["read_at"]
+  ddb.users["bob"]["sync_finished_at_2020"] = NOW + 10  # bob's 2020 synced again
+  h.handler({"username": "bob", "year": 2020, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 20))
+  assert json.loads(gmeta(ddb)["charts"])[0]["read_at"] > read

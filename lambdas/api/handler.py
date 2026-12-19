@@ -69,7 +69,7 @@ import groups_store
 from common import backgrounds, dynamo, emf, guardrails, lastfm, session, themes
 from common import groups as grp
 from common import yearfields as yf
-from common.config import default_year
+from common.config import current_year, default_year
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -888,12 +888,19 @@ def group_sync(deps, slug, info, year=None, all_=False):
   started = time.monotonic()
   now, settings = int(deps.clock()), deps.settings()
   year = year or default_year(now)
+  # The current year has one window: its since-release chart is the listened one (the chart builder's
+  # _chart_of), so it never takes a claim or a create of its own (AOTY-136).
+  all_ = bool(all_) and year < current_year(now)
   if settings.pause_syncs:
     info["group"] = "paused"
     return _response(200, {"queued": 0, "reason": "paused"})
   meta, members = groups_store.load(deps, slug)
   if meta is None:
     return _refused("missing", info)
+  # A window the group has no chart for yet is created whatever the claim says (AOTY-136): its members'
+  # syncs only rebuild windows already indexed, and the claim's spacing would refuse the second window a
+  # visitor picks. The page keeps looking while `creating`.
+  creating = _create_window(deps, slug, meta, year, all_, now)
   claimed, previous = groups_store.claim_sync(
     deps, slug, meta, now, settings.group_sync_cooldown_seconds, year, all_
   )
@@ -901,7 +908,7 @@ def group_sync(deps, slug, info, year=None, all_=False):
     if previous == "missing":  # deleted since the read
       return _refused("missing", info)
     info["group"] = "cooldown"
-    return _response(200, {"queued": 0, "reason": "cooldown"})
+    return _response(200, {"queued": 0, "reason": "cooldown", "creating": creating})
   rows = _get_users(deps, members, full=True)
   words = []
   for name in members:
@@ -934,7 +941,25 @@ def group_sync(deps, slug, info, year=None, all_=False):
   info["group"] = "synced"
   info["queued"] = queued
   log.info("group %s visit: %s", slug, counts)
-  return _response(200, {"queued": queued, "members": counts})
+  return _response(200, {"queued": queued, "members": counts, "creating": creating})
+
+
+def _create_window(deps, slug, meta, year, all_, now):
+  """Ask the chart builder to create the group's (year, all) chart when it has none (AOTY-136): not the
+  default listened window (every member's sync builds that one), not a window already indexed, and at
+  most once a minute per group (groups_store.claim_create). True when the ask was sent."""
+  if (year, all_) == (default_year(now), False) or (year, all_) in grp.chart_windows(meta):
+    return False
+  if not groups_store.claim_create(deps, slug, now):
+    return False
+  payload = {"group": slug, "chart": {"year": year, "all": all_}, "create": True}
+  try:
+    deps.lam.invoke(FunctionName=deps.env["CHART_FUNCTION"], InvocationType="Event",
+                    Payload=json.dumps(payload).encode())  # fmt: skip
+  except Exception:
+    log.exception("could not ask the chart builder to create group %s's chart", slug)
+    return False
+  return True
 
 
 def _name_and_slug(body, info):
