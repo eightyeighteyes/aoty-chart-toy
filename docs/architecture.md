@@ -12,6 +12,9 @@ Five actors drive everything:
   the release index first.
 - **Index build**: a daily Fargate Spot task that turns the MusicBrainz JSON dump into the
   release index, and queues re-checks for albums whose answer has changed.
+- **Track counts job** (AOTY-125): a daily Fargate Spot task that streams the release dump once per
+  new dump and queues each still-uncounted album's track count to mb-cold, for the mb lane to write
+  without a MusicBrainz request.
 - **Chart builder**: turns one user's store and the `albums` table into `chart.json` on the
   site bucket, after each sync and while that user's pending albums resolve (AOTY-21).
 
@@ -49,6 +52,8 @@ flowchart LR
     index[("store bucket<br/>index/current.json,<br/>index/DUMP/*.json.gz")]
     code[("store bucket<br/>code/index.zip")]
     indexer["index build<br/>Fargate Spot task"]
+    tsched["Scheduler: daily 07:30 UTC"]
+    tracksjob["track counts job<br/>Fargate Spot task"]
   end
 
   lastfm(["Last.fm API"])
@@ -95,6 +100,11 @@ flowchart LR
   indexer -- "Scan: what changed?" --> albums
   indexer -- "re-checks" --> cold
   mb -- "index first" --> index
+  tsched -- "ecs:RunTask" --> tracksjob
+  tracksjob -- "fetch code" --> code
+  tracksjob -- "stream release.tar.xz,<br/>once per dump" --> mbdump
+  tracksjob -- "Scan: uncounted?" --> albums
+  tracksjob -- "dump_tracks" --> cold
   ssm --- api
   ssm --- sync
   ssm --- mb
@@ -428,8 +438,9 @@ and the next day's run starts over.
 | store bucket `users/*/YEAR/weeks.json.gz` | sync | chart builder |
 | store bucket `users/*/YEAR/chart_pending.json` | chart builder | chart builder (pending pass) |
 | store bucket `index/current.json`, `index/DUMP/*.json.gz` | index build | mb lane |
-| store bucket `code/index.zip` | CD | index build (at start) |
-| `albums` table | **mb lane only** | sync (what to queue), index build (re-check scan), chart builder |
+| store bucket `code/index.zip` | CD | index build, track counts job (at start) |
+| store bucket `tracks/state.json` (AOTY-125) | track counts job (last) | track counts job (skip a done dump) |
+| `albums` table | **mb lane only** | sync (what to queue), index build (re-check scan), track counts job (uncounted scan), chart builder |
 | `guard` table | api (`ip#` new-name sets, `adds#` per-owner member-add sets (AOTY-53), the `queue` item's `joined` and burnt `started`), sync (`started`, `first_syncs`, `first_sync_seconds`) | api (limit, queue position, wait) |
 | `users` table | api (`queued`, `sync_requested_at`, `queue_ticket`, `not_found` rows with `expires_at`, the owner's `theme` and `theme_set_at` (AOTY-65), `background` (a new user's random start, then the owner's) and `background_set_at` (AOTY-96)), sync (state, progress, `preview`, `sync_finished_at`, `display_name`; removes `queue_ticket`), chart builder (`chart_built_at`, `chart_pending`, `chart_plays`, `chart_albums`, `chart_hits`; removes `preview` once a chart ranks anything); api's `block_group_adds` (AOTY-49, `PUT me/settings`, which may create the row) | api (status, cooldown, a group's ready count, blocked adds), chart builder |
 | `groups` table (AOTY-48) | api (meta and member items, in transactions; a visit's `sync_requested_at`; the owner's `theme` and `theme_set_at` on meta, AOTY-76; `background` and `background_set_at`, random at create, AOTY-96), chart builder (`chart_built_at`, `chart_read_at` only), `tools/beta_group.py` | api (reads, `by_owner`, `by_member` for AOTY-49's memberships), chart builder (members, `by_member`) |
@@ -438,7 +449,7 @@ and the next day's run starts over.
 | site bucket `data/users/*/og.html`, `data/groups/*/og.html` (AOTY-85) | chart builder (every build; a group's delete) | link-preview bots, through CloudFront: kamp-site's shell function sends them there |
 | site bucket `data/users/*/og.png`, `data/groups/*/og.png` (AOTY-91) | card Lambda (when the chart builder asks); chart builder (a group's delete) | link-preview bots, through og.html's `og:image` |
 | site bucket `index.html`, `assets/*` | CD (`scripts/build_shell.py`) | browsers, through CloudFront |
-| mb-hot / mb-cold | sync; index build (re-checks, mb-cold only) | mb lane |
+| mb-hot / mb-cold | sync; index build (re-checks, mb-cold only); track counts job (`dump_tracks`, mb-cold only) | mb lane |
 | SSM `session_key`, `session_key_previous`, `lastfm_api_secret` (AOTY-47) | the admin, by hand | api only |
 | `__Secure-kamp_aoty_session` / `_state` cookies | api | api (the browser holds them; nothing server-side) |
 | GA4 hits, kamp.fm's property (AOTY-38) | the prod shell's `kampstats.js`, only after consent (AOTY-28: `consent.js`, asked of every visitor, the choice in the `kamp_consent` cookie): templated paths, group slugs, allowlisted events, never a username | the admin, in GA |

@@ -33,10 +33,17 @@ def release(rg, title, *, status="Official", date="2019-03-01", media=(10,), typ
     # The release group comes after other nested objects, as in the real dump, and has its own
     # nested artist credit with ids of their own.
     "label-info": [{"label": {"id": "label-1", "name": "L"}}],
-    "release-group": {"aliases": [], "artist-credit": [{"artist": {"id": "a-1"}}], "id": rg,
-                      "primary-type": type_, "title": title},  # fmt: skip
-    "media": [{"position": i + 1, "track-count": n, "tracks": [{"id": f"t{j}"} for j in range(n or 0)]}
-              for i, n in enumerate(media)],  # fmt: skip
+    "release-group": {
+      "aliases": [],
+      "artist-credit": [{"artist": {"id": "a-1"}}],
+      "id": rg,
+      "primary-type": type_,
+      "title": title,
+    },  # fmt: skip
+    "media": [
+      {"position": i + 1, "track-count": n, "tracks": [{"id": f"t{j}"} for j in range(n or 0)]}
+      for i, n in enumerate(media)
+    ],  # fmt: skip
     "annotation": random.Random(f"{rg}{title}").randbytes(pad).hex(),  # incompressible bulk
   }
 

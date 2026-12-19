@@ -317,7 +317,9 @@ def _parse(body):
     and dt["tracks"] > 0
     and (dt.get("type") is None or isinstance(dt.get("type"), str))
   )
-  msg["dump_tracks"] = {"rg_mbid": dt["rg_mbid"], "tracks": dt["tracks"], "type": dt.get("type")} if ok else None
+  msg["dump_tracks"] = (
+    {"rg_mbid": dt["rg_mbid"], "tracks": dt["tracks"], "type": dt.get("type")} if ok else None
+  )
   return msg
 
 

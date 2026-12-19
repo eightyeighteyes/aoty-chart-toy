@@ -37,7 +37,7 @@ Remote: GitHub `eightyeighteyes/aoty-chart-toy`. Commits use Conventional Commit
 | `tools/mb_index_dump.py` | AOTY-13: downloads the MusicBrainz JSON dump's `release-group.tar.xz` (resumable, SHA256-checked) into `data/mb_index/dump-<name>/`. Writes `index_2026.json` and the all-years `keymap.json`. `release-probe` times the first 1 GB of `release.tar.xz`. Doesn't use the rate-limited API. |
 | `tools/mb_index_crawl.py` | AOTY-13: crawls every 2026 release group through search, split into id ranges of one page each (`crawl`, about 85 min), into `data/mb_index/crawl-<ts>/`. `offset-probe` records the 500-result cap. Run it on its own. |
 | `tools/mb_index_eval.py` | AOTY-13: `report` scores the indexes against every album M0 looked up, explains misses, compares crawl and dump, and writes `report.md`. `track-probe` prices live track-count lookups. AOTY-20: `shards` builds the real shards locally (~10 min) and fails on any trusted answer that disagrees with M0. |
-| `jobs/index/` | AOTY-20 release index build: `build.py` (Fargate Spot task: download, spill, shard, publish, re-check) and `dump.py` (dump download/streaming, shared with `tools/mb_index_dump.py`). Packaged into `dist/index.zip`. |
+| `jobs/index/` | AOTY-20 release index build: `build.py` (Fargate Spot task: download, spill, shard, publish, re-check) and `dump.py` (dump download/streaming, shared with `tools/mb_index_dump.py`). AOTY-125's `tracks.py`: track counts from `release.tar.xz` (its own task, see "Track counts from the dump"). Packaged into `dist/index.zip`. |
 | `lambdas/common/releaseindex.py` | The index format: `shard_of`, `record`, the manifest and its `norm` fingerprint, `lookup` with the trust rule. Pure. `common/dynamo.py` holds DynamoDB value conversion. |
 | `tools/mb_analyze.py` | Per-arm markdown tables for one or more `run-*` folders: 503 rate, server p50/p95, sleep vs server, retry cost, albums/s, rate-limit headers, years diff vs the real cache. |
 | `data/mb_requests.csv` | Per-attempt MusicBrainz stats appended by `mb_report` after normal runs (git-ignored). |
@@ -556,7 +556,7 @@ not daily totals from paging scrobbles (the story text was revised to match).
   `tracks`, `tracks_type` (the matched release's group type, which `is_single` reads) and
   `tracks_source` (`musicbrainz`, `lastfm` or null).
 - **Track counts for any year (AOTY-36, 2026-12-18).** Following AOTY-115: live lookups for what
-  waiting users need, a release dump for the long tail (its own ticket).
+  waiting users need, a release dump for the long tail (AOTY-125, below).
   - Counted: the default and current years (any queue), and an album dated a year one of its
     messages names, **hot or cold** (sync puts the store's year on every message; the lane collects
     a set of years per key). A 1994 album in a 2026 store isn't counted: it can't rank on the 2026
@@ -594,6 +594,28 @@ not daily totals from paging scrobbles (the story text was revised to match).
     never rebuilt it, so even a top-150 count waited for the next sync.
   - `tests/test_track_counts_e2e.py` runs sync → mb → chart through one in-memory AWS, with a
     control that passes on the pre-AOTY-124 code.
+- **Track counts from the dump (AOTY-125, 2026-12-18).** `jobs/index/tracks.py`, a daily Fargate
+  Spot task (`kamp-aoty-<env>-index-tracks`, 07:30 UTC), runs once per new dump (`tracks/state.json`,
+  written last). Runbook: `infra/README.md`, "Track counts from the release dump".
+  - **The lane stays the only writer.** The job sends mb-cold messages with
+    `"dump_tracks": {"rg_mbid", "tracks", "type"}` and **no `year`**. The lane writes them
+    (`_write_dump_counts`, `tracks_source: "dump"`, no MusicBrainz request) only onto an item that
+    still `needs_tracks` with the same `rg_mbid`; anything else drops the message. A key that also
+    has a sync or re-check message in the batch takes the usual path. The free path's time is kept out
+    of `RunSeconds`, which `mb-slow` divides live answers by.
+  - **The pick is `mbmatch.pick_release` itself** over the group's dump releases, shaped like search
+    results (the media's `track-count`s summed), so the title and artist tiers, Official, date and
+    count tiebreak match the live lane. A release with no counted medium is never picked: a stored 0
+    would read as no count yet count as done, dropping the album from every chart for good.
+  - **Parity fails closed:** live-counted items in groups the dump has are compared, leaving out pairs
+    whose type differs (the live search, by name, chose another group). Under 90% over ≥200
+    compared, nothing is sent. Wrong dump counts would never be replaced: a count is never dropped.
+  - **Streaming:** `release.tar.xz` is never saved. `ResumingReader` sits under tarfile's one xz
+    decompressor and resumes a dropped connection with a Range request, requiring a 206 from exactly
+    the offset (5 resumes). Only each line's `release-group` object is decoded (`raw_decode`) until
+    its id is wanted, because every line has one and a full `json.loads` per line was the AOTY-13
+    probe's whole CPU cost (~330 s per GB compressed). With nothing uncounted, nothing is streamed.
+  - Not run against a real dump in the PR (23 GB). The first staging run's parity line is the check.
 - **An album is written whole or not at all.** If the year is found but the track lookup fails,
   nothing is written and the year is looked up again next time (`YearWasted` in EMF). Unlike M0,
   a failed Last.fm fallback is a failure, not a cached `None`.

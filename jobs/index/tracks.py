@@ -228,7 +228,8 @@ def slim(rel):
     "track-count": total or None,
     "release-group": {"primary-type": (rel.get("release-group") or {}).get("primary-type")},
     "artist-credit": [
-      {"name": c.get("name", ""), "joinphrase": c.get("joinphrase", "")} for c in rel.get("artist-credit") or []
+      {"name": c.get("name", ""), "joinphrase": c.get("joinphrase", "")}
+      for c in rel.get("artist-credit") or []
     ],
   }
 
