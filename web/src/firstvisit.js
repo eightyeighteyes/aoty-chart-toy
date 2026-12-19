@@ -256,19 +256,38 @@
   // window's chart was rebuilt (the pending pass included). No banner. Failures meanwhile (a fetch
   // throw, a bad answer, the retries used up, an error stage from another tab's sync) stay quiet too,
   // but only once checking has started: before that they still say "Couldn't update right now."
-  // At the cap it stops without a word (user-visible copy left as is: "still checking…" stays, and a
-  // reload shows the latest).
-  const CHECKING_POLL_MS = 30 * 1000, CHECKING_FOR_MS = 30 * 60 * 1000;
+  // Past CHECKING_FOR_MS it doesn't stop (AOTY-142): it slows to CHECKING_SLOW_MS for as long as the tab
+  // is open (paused while hidden), and the page offers a finished year instead of going quiet
+  // (nudgeOffer). A count that keeps failing can keep pending_top up indefinitely: 12 status reads an
+  // hour per visible tab, accepted.
+  const CHECKING_POLL_MS = 30 * 1000, CHECKING_FOR_MS = 30 * 60 * 1000, CHECKING_SLOW_MS = 5 * 60 * 1000;
   const CHECKING_REASONS = ["idle", "dating_cap", "timeout", "failure"];
 
-  // {ms, since} to keep polling quietly, or null to stop. since: when checking started (null before).
-  function checkingNext({reason, chart, since = null, now}) {
+  // {ms, since, slow} to keep polling quietly, or null to stop. since: when checking started (null
+  // before). slow: past CHECKING_FOR_MS, when the page offers a finished year (AOTY-142). forMs: a
+  // preview's shorter wait (serve_shell's meta tag; never set in a build).
+  function checkingNext({reason, chart, since = null, now, forMs = CHECKING_FOR_MS}) {
     if (!CHECKING_REASONS.includes(reason)) return null;
     if (!chart || !(chart.pending_top > 0)) return null;
     if (reason === "failure" && since === null) return null;
     const started = since === null ? now : since;
-    if (now - started >= CHECKING_FOR_MS) return null;
-    return {ms: CHECKING_POLL_MS, since: started};
+    if (now - started >= forMs) return {ms: CHECKING_SLOW_MS, since: started, slow: true};
+    return {ms: CHECKING_POLL_MS, since: started, slow: false};
+  }
+
+  // What a page still being checked after CHECKING_FOR_MS offers instead (AOTY-142, copy by the Brand
+  // Guardian): {kind: "year", year, all} for the finished chart nearest the page's year (same window
+  // first, newer on a tie, never either window of the page's own year), else {kind: "groups"} where the
+  // groups prompt is on show, else null. complete: the status's (or group's) [{year, all}].
+  function nudgeOffer({complete, year, all, groupsPrompt = false}) {
+    const others = (Array.isArray(complete) ? complete : [])
+      .filter(w => Number.isInteger(w && w.year) && w.year !== year);
+    if (others.length) {
+      const rank = w => [w.all === !!all ? 0 : 1, Math.abs(w.year - year), -w.year];
+      others.sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+      return {kind: "year", year: others[0].year, all: !!others[0].all};
+    }
+    return groupsPrompt ? {kind: "groups"} : null;
   }
 
   // The checking clock for a new status: a sync moving again (any stage but idle or dating) starts over.
@@ -278,7 +297,7 @@
 
   const api = {isFirstVisit, describe, makeProgress, soFar, firstVisitEnd, endMessage, makeQueue, waitText,
                queueLines, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
-               CHECKING_POLL_MS, CHECKING_FOR_MS, checkingNext, checkingReset};
+               CHECKING_POLL_MS, CHECKING_FOR_MS, CHECKING_SLOW_MS, checkingNext, checkingReset, nudgeOffer};
   root.aotyFirstVisit = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

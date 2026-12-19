@@ -37,6 +37,7 @@ import re
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from common import backgrounds, themes
+from common import yearfields as yf
 from common.config import current_year, default_year, valid_year
 from common.lastfm import TOKEN_CODES
 from common.username import USERNAME_RE  # noqa: F401 (re-exported: api/handler.py, tools/preview_groups.py)
@@ -373,6 +374,19 @@ def queue_place(ticket, queue_depth, counters, concurrency):
     mean = (counters.get("first_sync_seconds") or 0) / n
     out["wait_s"] = math.ceil(math.ceil(position / max(1, concurrency)) * mean)
   return out
+
+
+def complete_windows(row):
+  """The user's finished charts (AOTY-142), [{year, all}] sorted: each listened year whose
+  chart_ready (a yearfields field) is true, and each since-release window whose all_ready_<X> is. From
+  the full row, never a year's view. A still-checking page offers one of these."""
+  out = [
+    {"year": y, "all": False} for y in yf.synced_years(row) if yf.view(row, y).get("chart_ready") is True
+  ]
+  for k, v in row.items():
+    if k.startswith("all_ready_") and k[len("all_ready_") :].isdigit() and v is True:
+      out.append({"year": int(k[len("all_ready_") :]), "all": True})
+  return sorted(out, key=lambda w: (w["year"], w["all"]))
 
 
 def status(row, now, cooldown, queue_depth=None, queue=None, concurrency=2, charted=True):

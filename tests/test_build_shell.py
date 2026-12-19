@@ -539,3 +539,25 @@ def test_a_group_page_keeps_looking_while_its_window_is_created(tmp_path):
   assert "r.body.creating && !current" in _fn(js, "visitSync")
   assert "createW = grp.createWatch(createW, !!chart, Date.now());" in _fn(js, "refreshGroup")
   assert "createW = null;" in _fn(js, "showWindow")
+
+
+def test_a_long_check_offers_a_finished_year_instead_of_going_quiet(tmp_path):
+  # AOTY-142: the wiring app.js can't runtime-test. The copy is the Brand Guardian's, exactly.
+  js = (bs.SRC / "app.js").read_text()
+  span = _fn(js, "pendingSpan")
+  assert '"still checking older albums…"' in span
+  link = _fn(js, "nudgeLink")
+  assert (
+    "is ready`" in link and '"compare with friends while you wait"' in link and "${location.search}" in link
+  )
+  assert "switchWindow(JSON.parse(a.dataset.route))" in js  # in place, never a page load
+  assert "if (next.slow) offerNudge(lastComplete);" in _fn(js, "watchSync")
+  assert "resetNudge();" in _fn(js, "showWindow")
+  assert 'track("event", "checking_nudge", {offer: offer.kind});' in _fn(js, "offerNudge")
+  for render in ("renderChart", "renderGroup"):
+    assert "nudgeFocused()" in _fn(js, render)  # the offer keeps a keyboard user's focus across repaints
+  assert 'meta[name="aoty-checking-ms"]' in js
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  assert "aoty-checking-ms" not in html  # a preview knob: never in a real build
+  assert 'id="groups-cta" aria-labelledby="groups-cta-title" tabindex="-1"' in html

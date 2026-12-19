@@ -56,6 +56,10 @@
                              "top1", "top3", "top10", "square", "story", "1", "0"]},
     // A year picked in the heading's picker (AOTY-120): the year and its window, never whose page.
     year_pick: {year: "year", all: ["1", "0"]},
+    // A page still being checked after 30 minutes offered something instead (AOTY-142): a finished year
+    // or the groups prompt, and whether it was followed. Never which year or whose page.
+    checking_nudge: {offer: ["year", "groups"]},
+    checking_nudge_click: {offer: ["year", "groups"]},
     share_copy: {},
     // The system share sheet shared a page's link (AOTY-84): which page is never sent.
     share_native: {},

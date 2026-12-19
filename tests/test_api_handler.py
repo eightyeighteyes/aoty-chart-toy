@@ -543,7 +543,7 @@ def test_status_matches_the_core(h):
          "chart_built_at": NOW - 10, "chart_plays": 100, "chart_albums": 50, "chart_pending": 0,
          "chart_hits": 9, "progress": {"weeks_done": 4, "weeks_total": 4, "plays": 100}}  # fmt: skip
   ddb.rows["alice"] = row
-  assert status(h, deps(h, ddb))[1] == core.status(row, NOW, 600)
+  assert status(h, deps(h, ddb))[1] == {**core.status(row, NOW, 600), "complete": core.complete_windows(row)}
 
 
 # ---- metrics (AOTY-41) ------------------------------------------------------------------
@@ -991,3 +991,13 @@ def test_a_windows_status_is_building_until_its_chart_is_newer_than_the_last_syn
   assert status(h, d, year=2025, all=1)[1]["stage"] == "building"
   d.ddb.rows["alice"] = {**row, "all_built_at_2025": NOW - 10}
   assert status(h, d, year=2025, all=1)[1]["stage"] == "idle"
+
+
+def test_complete_windows_reads_every_years_ready_flag():
+  from common import yearfields as yf
+
+  assert yf.fields({"chart_ready": True}, 2020) == {"chart_ready_2020": True}
+  row = {"last_synced_at": 1, "chart_ready": True, "last_synced_at_2020": 1, "chart_ready_2020": True,
+         "last_synced_at_2019": 1, "chart_ready_2019": False, "all_ready_2015": True, "all_ready_2016": False}  # fmt: skip
+  assert core.complete_windows(row) == [{"year": 2015, "all": True}, {"year": 2020, "all": False},
+                                        {"year": 2026, "all": False}]  # fmt: skip

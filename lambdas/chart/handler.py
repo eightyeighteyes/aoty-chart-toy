@@ -548,16 +548,19 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     {"keys": undated, "tracks": counting, "top": top},
   )  # fmt: skip
   pending = len(undated) + len(counting)
+  # Finished for the page (AOTY-142): nothing in the top still being checked, no listening year still
+  # waiting, something ranked. A finished year is what a still-checking page offers instead.
+  ready = not chart.get("pending_top") and not chart.get("waiting_years") and bool(chart["rankings"]["album"])
   if all_:
     # The window's status reads this (api_core.window_status): building until it's newer.
-    _update_user(deps, username, {f"all_built_at_{year}": now})
+    _update_user(deps, username, {f"all_built_at_{year}": now, f"all_ready_{year}": ready})
   else:
     # The status API (AOTY-22) reads these: new plays = sync's total - chart_plays (the same sum),
     # albums checked = chart_albums - chart_pending, hits = this year's albums found so far.
     # Once the default chart ranks anything, the first-visit cover wall (sync's `preview`,
     # AOTY-24) is done with, so status polls stop carrying it. No other chart removes it.
     _update_user(deps, username, yf.fields({
-      "chart_built_at": now, "chart_pending": pending, "chart_plays": sum(plays.values()),
+      "chart_built_at": now, "chart_pending": pending, "chart_plays": sum(plays.values()), "chart_ready": ready,
       "chart_albums": len(plays), "chart_hits": core.year_hits(plays, items, year),
     }, year), remove=("preview",) if is_default and chart["rankings"]["album"] else ())  # fmt: skip
   index[chart_id] = {"built_at": now, "read_at": read_at, "pending": pending}
@@ -908,10 +911,14 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   pending = len(undated) + len(counting)
   _put_json(deps, deps.env["STORE_BUCKET"], group_pending_key(group_id, year, all_),
             {"keys": undated, "tracks": counting, "top": top})  # fmt: skip
+  # Finished for the page (AOTY-142): nothing in the top still being checked, no member still waiting,
+  # something ranked.
+  ready = not chart.get("pending_top") and not waiting and bool(chart["rankings"]["listener"])
   index[chart_id] = {
     "built_at": int(meta.get("chart_requested_at") or 0),
     "read_at": read_at,
     "pending": pending,
+    "ready": ready,
   }
   _save_group_index(deps, group_id, index)
   _bump(totals, "groups_built")

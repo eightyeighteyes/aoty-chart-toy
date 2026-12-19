@@ -531,7 +531,8 @@ def handler_for(base, out, data, proxy=None):
         kind = first_visit_kind(name)
         if kind:
           return fake_first_status(kind, syncs[name], now, name)
-        return with_registration(name, fake_status(syncs[name], now, data / "users" / name / "chart.json"))
+        status = with_registration(name, fake_status(syncs[name], now, data / "users" / name / "chart.json"))
+        return {**status, "complete": fake_complete(data / "users" / name)}
 
       if action == "sync" and method == "POST":
         fresh = name not in syncs or now - syncs[name] > COOLDOWN
@@ -661,6 +662,25 @@ def fake_now(day):
   return calendar.timegm(time.strptime(day.replace("Z", ""), "%Y-%m-%dT%H:%M:%S"))
 
 
+def fake_complete(user_dir):
+  """The status's finished charts (AOTY-142), from the preview's per-year chart files: ranked, nothing
+  in the top still being checked, no year still waiting."""
+  out = []
+  for f in sorted(user_dir.glob("[0-9][0-9][0-9][0-9]/**/chart.json")):
+    chart = json.loads(f.read_text(encoding="utf-8"))
+    if chart.get("pending_top") or chart.get("waiting_years") or not chart.get("rankings", {}).get("album"):
+      continue
+    out.append({"year": int(f.relative_to(user_dir).parts[0]), "all": f.parent.name == "all"})
+  return out
+
+
+def set_checking_ms(index_html, ms):
+  """Put <meta name="aoty-checking-ms"> in the served shell: the still-checking offer (AOTY-142) shows
+  after `ms` instead of 30 minutes. Never in a real build."""
+  html = index_html.read_text(encoding="utf-8")
+  index_html.write_text(html.replace("<meta charset=\"utf-8\">", f'<meta charset="utf-8">\n<meta name="aoty-checking-ms" content="{int(ms)}">', 1), encoding="utf-8")
+
+
 def set_page_clock(index_html, day):
   """Put <meta name="aoty-now"> in the served shell, which year.js reads as the page's clock."""
   ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fake_now(day)))
@@ -686,6 +706,9 @@ def main():
   p.add_argument("--now", metavar="YYYY-MM-DD",
                  help="preview another day (AOTY-116): the page's clock (an aoty-now meta in the served shell, "
                       "never in a real build) and the sample charts' year follow it")  # fmt: skip
+  p.add_argument("--checking-ms", type=int, metavar="MS",
+                 help="show the still-checking offer (AOTY-142) after MS instead of 30 minutes. With --sample, "
+                      "user/<sample>/2019 stays still checking, and 2020 is finished")  # fmt: skip
   p.add_argument("--short-host", default="",
                  help="share links on this short host (AOTY-84; only aoty.kamp.fm, with the prod base). "
                       "Off by default: its links lead to prod, where the preview's users don't exist")  # fmt: skip
@@ -693,6 +716,8 @@ def main():
   if args.sign_in_as and args.proxy != "sandbox":
     p.error("--sign-in-as works only with --proxy sandbox")
   build_shell.build(args.base, out=OUT, ga_id=args.ga_id, short_host=args.short_host)
+  if args.checking_ms:
+    set_checking_ms(OUT / "index.html", args.checking_ms)
   year = 2026
   if args.now:
     now = fake_now(args.now)
@@ -711,6 +736,10 @@ def main():
       chart = sample_chart(args.sample, year=y)
       chart["all"] = all_
       g.write_text(json.dumps(chart), encoding="utf-8")
+    # A past year still being checked (AOTY-142's preview): its top waits on two albums for good.
+    g = args.data / "users" / args.sample.lower() / "2019" / "chart.json"
+    g.parent.mkdir(parents=True, exist_ok=True)
+    g.write_text(json.dumps({**sample_chart(args.sample, year=2019), "pending": 2, "pending_top": 2}), encoding="utf-8")
     print(f"sample chart: {f}")
   proxy = make_proxy(args.proxy)
   if args.sign_in_as:

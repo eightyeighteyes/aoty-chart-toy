@@ -34,6 +34,12 @@
   // Set by the first year or window change in place, for the page's life: from then on a window with
   // no chart shows its panel in the chart's place only, and the page's theme, tools and background stay.
   let inPlaceMode = false;
+  // A still-checking page's offer (AOTY-142): fv.nudgeOffer's answer once the check has slowed, shown in
+  // the sub line until the page changes window or its top is all checked. lastComplete: the newest
+  // status's (or group's) finished charts; a POST sync's status has none, so it's kept, not cleared.
+  let nudge = null, nudgeShown = false, lastComplete = null;
+  // serve_shell's preview can shorten the 30 minutes (its meta tag; build_shell never writes one).
+  const CHECKING_FOR_MS = Number((document.querySelector('meta[name="aoty-checking-ms"]') || {}).content) || undefined;
   const intro = globalThis.aotyIntro;  // web/src/intro.js, loaded first
   const lf = globalThis.aotyLastfm;  // web/src/lastfm.js, loaded first (AOTY-43)
   const share = globalThis.aotyShare;  // web/src/share.js, loaded first (AOTY-84)
@@ -247,14 +253,95 @@
     $("rank-switch").hidden = true;
     const rows = (chart.rankings.album || []).map(([i, s], k) => ({...chart.albums[i], score: s, rank: k + 1}));
     const who = chart.display_name;
+    const refocus = nudgeFocused();
     $("sub").textContent = `Top ${rows.length} albums released in ${chart.year} that ${who} played, ${BY_PLAY}.`;
-    const checking = grp.checkingLine(chart);
-    if (checking) {
-      const p = $("sub").appendChild(document.createElement("span"));
-      p.className = "pending";
-      p.textContent = ` ${checking}`;
-    }
+    const span = pendingSpan(chart);
+    if (span) $("sub").appendChild(span);
+    if (refocus) focusNudge();
     $("ranking").innerHTML = renderRanking(chart, rows, mode);
+  }
+
+  // ---- the still-checking offer (AOTY-142) ------------------------------------------------------
+  //
+  // The sub line's pending span: what's still loading or being checked, or, once a check has run 30
+  // minutes, the offer (copy by the Brand Guardian): "still checking older albums… · your 2024 is
+  // ready" (a link that switches the page's year in place), or "· compare with friends while you wait"
+  // (to the groups prompt below the chart). The sub line isn't a live region: the banner stays the
+  // page's one (AOTY-24), so the offer appears quietly.
+  function pendingSpan(chart) {
+    const loading = chart.kind === "group" ? [grp.loadingLine(chart)].filter(Boolean) : [];
+    const span = document.createElement("span");
+    span.className = "pending";
+    if (nudge && chart.pending_top > 0) {
+      span.append(` ${[...loading, "still checking older albums…"].join(" · ")} · `, nudgeLink(chart, nudge));
+      return span;
+    }
+    const text = [...loading, grp.checkingLine(chart)].filter(Boolean).join(" · ");
+    if (!text) return null;
+    span.textContent = ` ${text}`;
+    return span;
+  }
+
+  function nudgeLink(chart, offer) {
+    const a = document.createElement("a");
+    a.id = "nudge-link";
+    a.className = "nudge";
+    if (offer.kind === "groups") {
+      a.href = "#groups-cta";
+      a.textContent = "compare with friends while you wait";
+    } else {
+      const group = chart.kind === "group";
+      const whose = group ? "the group's" : "your";
+      const route = group ? {kind: "group", slug: groupId} : {kind: "user", name: routeName()};
+      a.href = `${BASE}${years.routePath({...route, year: offer.year, all: offer.all})}${location.search}`;
+      a.textContent = `${whose} ${offer.year} is ready`;
+      a.setAttribute("aria-label", `${whose} ${offer.year} is ready, switch to ${whose} ${offer.year} chart`);
+      a.dataset.route = JSON.stringify({...route, year: offer.year, all: offer.all});
+    }
+    return a;
+  }
+
+  // The sub line is rebuilt on every repaint: keep a keyboard user's focus on the offer.
+  const nudgeFocused = () => !!document.activeElement && document.activeElement.id === "nudge-link";
+  const focusNudge = () => { const a = $("nudge-link"); if (a) a.focus(); };
+
+  $("sub").addEventListener("click", e => {
+    const a = e.target.closest("#nudge-link");
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;  // new tabs as usual
+    e.preventDefault();
+    if (a.dataset.route) {
+      track("event", "checking_nudge_click", {offer: "year"});
+      switchWindow(JSON.parse(a.dataset.route));  // in place (AOTY-130); its setPage, no year_pick
+      return;
+    }
+    const cta = $("groups-cta");
+    if (cta.hidden) return;  // the prompt went (signed out, writes off) since the offer
+    track("event", "checking_nudge_click", {offer: "groups"});
+    cta.scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    cta.focus({preventScroll: true});
+  });
+
+  // The offer, once per window: complete is the user's (status) or group's (GET api/groups) finished
+  // charts. Past pages only: the default year's page keeps "still checking your top albums…".
+  function offerNudge(complete) {
+    if (nudgeShown || !current || !isPastPage()) return;
+    const w = routeWindow();
+    const groupsPrompt = routeGroup() === null && !$("groups-cta").hidden;
+    const offer = fv.nudgeOffer({complete, year: w.year, all: w.all, groupsPrompt});
+    if (!offer) return;
+    nudge = offer;
+    nudgeShown = true;
+    track("event", "checking_nudge", {offer: offer.kind});
+    const old = $("sub").querySelector(".pending"), fresh = pendingSpan(current);
+    if (old && fresh) old.replaceWith(fresh); else if (fresh) $("sub").appendChild(fresh);
+  }
+
+  function resetNudge() {
+    nudge = null;
+    nudgeShown = false;
+    lastComplete = null;
+    groupCheckingSince = null;
+    nudgeInfoAt = 0;
   }
 
   // Two pill switches, view (data-view) and ranking (data-rank), each remembered per browser.
@@ -1140,11 +1227,13 @@
     // (firstvisit.checkingNext, AOTY-133). Reads `current`: showWindow (AOTY-130) stops this watcher
     // before it resets that, so it's always this window's chart.
     const keepChecking = reason => {
-      const next = fv.checkingNext({reason, chart: current, since: checkingSince, now: Date.now()});
+      const next = fv.checkingNext({reason, chart: current, since: checkingSince, now: Date.now(),
+                                    forMs: CHECKING_FOR_MS});  // fmt: skip
       if (!next) return false;
       checkingSince = next.since;
       delay = next.ms;
       say("");
+      if (next.slow) offerNudge(lastComplete);  // past 30 minutes: offer something instead (AOTY-142)
       schedule(next.ms);
       return true;
     };
@@ -1248,6 +1337,7 @@
       await maybeRefresh(s);
       if (stopped) return;
       checkingSince = fv.checkingReset(s.stage, checkingSince);  // a sync moving again starts it over
+      if (Array.isArray(s.complete)) lastComplete = s.complete;  // the user's finished charts (AOTY-142)
       if (s.stage === "error") { gaveUp(s.reason); return current ? quiet() : stop(""); }
       if (handleFirstVisit(s)) return;
       if (s.stage === "idle") return keepChecking("idle") || stop("");
@@ -1354,13 +1444,11 @@
     // A member's view names them with their links, as a user page's heading does (AOTY-43).
     const whose = who < 0 ? [`${chart.name}'s members`] : userLinks(chart.members[who], chart.members[who], "sub-lastfm");
     const how = who < 0 ? GROUP_MODES[mode] : BY_PLAY;
+    const refocus = nudgeFocused();
     $("sub").replaceChildren(`Top ${rows.length} albums released in ${chart.year} that `, ...whose, ` played, ${how}.`);
-    const extra = [grp.loadingLine(chart), grp.checkingLine(chart)].filter(Boolean).join(" · ");
-    if (extra) {
-      const p = $("sub").appendChild(document.createElement("span"));
-      p.className = "pending";
-      p.textContent = ` ${extra}`;
-    }
+    const span = pendingSpan(chart);
+    if (span) $("sub").appendChild(span);
+    if (refocus) focusNudge();
     $("ranking").innerHTML = renderRanking(chart, rows, mode);
   }
 
@@ -1393,6 +1481,10 @@
   let groupId = null, groupInfo, groupGen = 0, groupTimer = null, groupWake = false, watch = null;
   let syncW = null;  // grp.syncWatch's state after this visit queued its members' syncs (AOTY-55)
   let createW = null;  // grp.createWatch's state after this visit asked for the window's chart (AOTY-136)
+  // A group page's own clock for the still-checking offer (AOTY-142): it polls while pending anyway, so it
+  // only needs when the top started being checked, and reads the group's finished windows at most every
+  // CHECKING_SLOW_MS (a 25-member read; never folded into the 60 s loop).
+  let groupCheckingSince = null, nudgeInfoAt = 0;
 
   function groupHeading(name, year) {
     heading(name, year);
@@ -1501,6 +1593,14 @@
     if (syncW) {  // members re-syncing after this visit: no banner, the chart just repaints
       syncW = grp.syncWatch(syncW, info === undefined ? undefined : groupInfo, Date.now());
       if (syncW && next === null) next = GROUP_REFRESH_MS;
+    }
+    if (chart && chart.pending_top > 0 && isPastPage() && !nudgeShown) {
+      const now = Date.now();
+      groupCheckingSince = groupCheckingSince === null ? now : groupCheckingSince;
+      if (now - groupCheckingSince >= (CHECKING_FOR_MS || fv.CHECKING_FOR_MS) && now - nudgeInfoAt >= fv.CHECKING_SLOW_MS) {
+        nudgeInfoAt = now;
+        loadGroupInfo(id).then(i => { if (gen === groupGen && i) offerNudge(i.complete); });
+      }
     }
     if (createW) {  // a window being created (AOTY-136): until its chart arrives, or the time is up
       createW = grp.createWatch(createW, !!chart, Date.now());
@@ -1873,6 +1973,7 @@
     inPlaceMode = true;
     if (userWatch) { userWatch.stop(); userWatch = null; }  // before current changes: stop() reads it
     if (previewOpen()) $("preview").close();  // its image is the old window's
+    resetNudge();  // the offer and its clock are per window (AOTY-142)
     say("");
     $("year-note").hidden = true;
     clearTimeout(wallFeed);
@@ -2757,6 +2858,7 @@
         try { history.replaceState(null, "", url); } catch (_) {}
         track("setPage");  // later hits carry the new slug
         shownRoute = routeHere();  // Back to an entry under the old slug is a full load (AOTY-130)
+        resetNudge();  // its link named the old slug (AOTY-142)
       }
       groupInfo = {...groupInfo, id: groupId, name: clean.name};
       groupHeading(clean.name, current ? current.year : YEAR);
