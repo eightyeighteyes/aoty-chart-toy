@@ -913,6 +913,11 @@ To run it by hand, as the index build above, with
 `aws logs tail /ecs/kamp-aoty-<env>-index --follow --log-stream-name-prefix tracks`. To redo a dump,
 delete `tracks/state.json`.
 
+A missing `tracks/state.json` is how a first run (or a redo) starts, so the task role needs
+`s3:ListBucket` on the store bucket: without it, S3 answers the missing key with 403 AccessDenied, not
+404, and the task dies before the scan (AOTY-135: the first staging runs did, while the grant was
+limited to `index/*`). A healthy run logs the albums scan within a minute or so of starting.
+
 ## Follow-ups outside Terraform
 
 - **Lambda concurrency quota:** raised from 10 to 1,000 (requested 2026-11-21, approved by
