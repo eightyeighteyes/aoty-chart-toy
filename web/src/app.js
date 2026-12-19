@@ -30,6 +30,10 @@
   // Not the default year's listened chart: a past year, or a since-release window. Such a page has no
   // first-visit cover wall: range charts carry no covers, and the wall is a new user's recent plays.
   const isPastPage = () => { const w = routeWindow(); return w.all || w.year !== YEAR; };
+  const yearSwitch = globalThis.aotyYearSwitch;  // web/src/yearswitch.js, loaded first (AOTY-130)
+  // Set by the first year or window change in place, for the page's life: from then on a window with
+  // no chart shows its panel in the chart's place only, and the page's theme, tools and background stay.
+  let inPlaceMode = false;
   const intro = globalThis.aotyIntro;  // web/src/intro.js, loaded first
   const lf = globalThis.aotyLastfm;  // web/src/lastfm.js, loaded first (AOTY-43)
   const share = globalThis.aotyShare;  // web/src/share.js, loaded first (AOTY-84)
@@ -234,6 +238,9 @@
   }
 
   function renderChart(chart) {
+    // No chart while a new window loads (AOTY-130): the switches stay on screen, so a click lands here.
+    if (!chart) return;
+    $("ranking").classList.remove("switching");  // the new window's chart replaces the dimmed one
     if (chart.kind === "group") return renderGroup(chart);
     // One ranking, By Play: no switch (charts built before AOTY-63 also carry "track", unused).
     const mode = "album";
@@ -272,9 +279,23 @@
 
   // user: a chart's username. Its name then links to their page here, and a small "[last.fm]"
   // to their Last.fm profile, as Last.fm's API terms (2.7) ask (AOTY-43). Built node by node.
+  // The same page's heading again (another year, a repaint) is updated in place (AOTY-130): #year-pick
+  // is never recreated, so focus stays on it through a year change and every paint after.
   function heading(name, year, user) {
     $("home-link").textContent = NAME;  // the eyebrow's link to the intro stays (AOTY-109)
     const h1 = $("title");
+    const same = h1.dataset.name === name && h1.dataset.user === (user || "");
+    const button = $("year-pick");
+    if (same && year && button && h1.contains(button)) {
+      button.firstChild.nodeValue = String(year);
+      button.setAttribute("aria-label", `pick a year, showing ${year}`);
+      const page = h1.querySelector(".user-link");  // its href carries the window (userLinks)
+      if (page) page.href = `${BASE}user/${encodeURIComponent(name)}${windowPath(routeWindow())}`;
+      document.title = `${name}'s ${NAME} ${year} · a kamp toy`;
+      return;
+    }
+    h1.dataset.name = name;
+    h1.dataset.user = user || "";
     if (user) h1.replaceChildren(...userLinks(name, user, "title-lastfm"));
     else h1.textContent = name;
     if (year) {
@@ -296,13 +317,6 @@
         svg.setAttribute("viewBox", "0 0 10 6");
         const path = svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path"));
         path.setAttribute("d", "M1 1l4 4 4-4");
-        // A pick is a page load (below); the button takes focus back on the page it led to.
-        try {
-          if (sessionStorage.getItem("aoty-focus-year") === "1") {
-            sessionStorage.removeItem("aoty-focus-year");
-            y.focus();
-          }
-        } catch (_) {}
       }
     }
     document.title = year ? `${name}'s ${NAME} ${year} · a kamp toy` : TITLE;
@@ -334,10 +348,17 @@
   function state(title, text, withLookup) {
     // The page's background stays (AOTY-96): a group's "making" panel is redrawn on every poll,
     // and a stalled first visit is still the page. Pages that don't exist clear it themselves.
-    clearTheme();
-    $("controls").hidden = true;
+    if (inPlaceMode) {
+      // After a year change in place (AOTY-130) the panel takes the chart's place only: the theme, the
+      // tools and the footer stay. The page has no chart now, so no ranking switch or member filter.
+      noChartTheme();
+      chartlessControls();
+    } else {
+      clearTheme();
+      $("controls").hidden = true;
+      $("footer-user").hidden = true;
+    }
     $("sub").textContent = "";
-    $("footer-user").hidden = true;
     // A user page with no chart has nothing to share. Group pages decide in showGroupTools, which
     // runs after their states, so a passing error there never loses the share button.
     if (routeName() !== null) pageTools(null);
@@ -346,7 +367,15 @@
     box.appendChild(document.createElement("h2")).textContent = title;
     box.appendChild(document.createElement("p")).textContent = text;
     if (withLookup) box.appendChild(lookupForm());
+    $("ranking").classList.remove("switching");
     $("ranking").replaceChildren(box);
+  }
+
+  // A page whose window has no chart to show, after a change in place (AOTY-130): the controls stay
+  // where they are, but the ranking switch and the member filter have nothing to act on.
+  function chartlessControls() {
+    $("rank-switch").hidden = true;
+    $("who-wrap").hidden = true;
   }
 
   // The username form on chart pages' error states: the intro's form, built in script.
@@ -548,9 +577,13 @@
       renderChart(chart);
       window.scrollTo(0, y);
     } else {
+      // A new window's first paint after a change in place (AOTY-130) comes in with the entrance
+      // animation, where the visitor already is.
+      const y = window.scrollY;
       renderChart(chart);
+      if (inPlaceMode) window.scrollTo(0, y);
     }
-    themeForChart(chart, lower, repaint);
+    themeForChart(chart, lower, repaint || inPlaceMode);  // a new window settles into its colours
   }
 
   // The footer's line about this page's user (AOTY-29): a link to their Last.fm profile, as
@@ -579,23 +612,34 @@
     profileLine(raw, "");  // the URL's casing until a chart brings Last.fm's
     paintRememberedTheme({kind: "user", id: lower});  // no dark flash before a light page's chart arrives (AOTY-75)
     startRememberedBackground({kind: "user", id: lower});  // its engine starts loading now (AOTY-96)
+    await loadUserWindow(raw);
+  }
+
+  // The route's window of a user's page: its chart (or its "making" panel), then the watcher. On a
+  // load, and again for each year or window changed in place (AOTY-130).
+  let userWatch = null;  // watchSync's handle for the window on screen
+  async function loadUserWindow(raw) {
+    const lower = raw.toLowerCase();
     let chart;
+    const gen = userLoader.generation + 1;  // the load below's
     try {
       const got = await userLoader.load(routeWindow());
       if (got.stale) return;  // a later load owns the page now
       chart = got.chart;
     } catch (_) {
+      if (!userLoader.isCurrent(gen)) return;
       state("couldn't load this chart", "check your connection, or try again in a minute.", false);
       return;
     }
     loadedAt = chart ? chart.generated_at : null;
     if (fv.isFirstVisit(chart)) {
+      current = null;
       showFirstVisit(raw);
       themeForPage({kind: "user", id: lower}, chart);  // the owner can pick while the chart is pressed (AOTY-65)
     } else {
       paint(chart, raw, lower);
     }
-    watchSync(lower, async () => {
+    userWatch = watchSync(lower, async () => {
       const got = await userLoader.load(routeWindow());
       const fresh = got.stale ? null : got.chart;
       if (!fresh || fresh.generated_at === loadedAt) return;
@@ -614,8 +658,13 @@
   let firstView = null;
 
   function showFirstVisit(name) {
-    clearTheme();
-    $("controls").hidden = true;
+    if (inPlaceMode) {
+      chartlessControls();  // a window changed in place keeps the page's tools (AOTY-130)
+      pageTools(null);  // nothing to share yet
+    } else {
+      clearTheme();
+      $("controls").hidden = true;
+    }
     const w = routeWindow();
     $("sub").textContent = isPastPage()
       ? `making ${name}'s ${w.year} chart${w.all ? ", every play since" : ""}. it takes a few minutes: we read `
@@ -635,6 +684,7 @@
     wall.className = "wall";
     wall.setAttribute("aria-hidden", "true");  // decoration: the numbers above carry the meaning
     wall.hidden = true;  // until its first cover has loaded (fillWall)
+    $("ranking").classList.remove("switching");
     $("ranking").replaceChildren(box);
     firstView = {box, queue, sofar, note, wall, walled: false};
     wallPixels = [];  // the background takes the wall's colours (AOTY-67), from this wall on
@@ -994,7 +1044,9 @@
   function backgroundForPage(target, chart) {
     if (bgPick.setTarget(target)) bgPick.setSaved(null);  // a new page: its stored value is unknown again
     const built = !!chart && !(target.kind === "user" && fv.isFirstVisit(chart));
-    setBackdropStrength(built);
+    // After a year change in place (AOTY-130) the background only ever calms for a built chart: a
+    // window with none yet keeps what's on screen, so nothing outside the chart moves.
+    if (built || !inPlaceMode) setBackdropStrength(built);
     if (chart) {
       bgPick.setSaved(validBg(chart.background));
       bgPick.remember(target, bgPick.saved);
@@ -1057,6 +1109,9 @@
     track("event", "wait_abandoned", {stage: waitingStage});
   });
 
+  // Returns {stop}: a year or window changed in place (AOTY-130) stops the old window's watcher. Every
+  // step after an await checks `stopped`, since routeWindow() reads the address, which names the new
+  // window by then.
   function watchSync(lower, onNewChart) {
     // A first visit keeps watching through the release-year checks, even once its chart shows,
     // because that's when most of it fills in.
@@ -1066,11 +1121,15 @@
     const baseTitle = document.title;
     let delay = POLL_FIRST_MS, timer = null, stopped = false, datingSince = null, watchFrom = null, retries = 0;
     let stalledSince = null;
+    const onVisible = () => {
+      if (!document.hidden && !stopped && timer === null) schedule(0);
+    };
     const stop = msg => {
       stopped = true;
       waitingStage = null;
       clearTimeout(timer);
       timer = null;
+      document.removeEventListener("visibilitychange", onVisible);
       say(msg || "");
       if (!current) document.title = baseTitle;  // a painted chart set its own title
     };
@@ -1150,6 +1209,7 @@
     }
 
     async function handle(s) {
+      if (stopped) return;
       noteFloor(s.earliest_year);
       if (typeof s.registered_year === "number") pageRegistered = s.registered_year;
       renderWindow();
@@ -1157,8 +1217,12 @@
       if (typeof s.registered_year === "number" && w.year < s.registered_year) {
         // Before the user's first scrobble (AOTY-118): listened that year can only be empty, so the
         // page opens on since release, and says why in one quiet line (a reload keeps it: it follows
-        // from the route).
-        if (!w.all) { stop(""); location.replace(`${BASE}user/${lower}/${w.year}/all${location.search}`); return; }
+        // from the route). In place (AOTY-130), replacing this history entry.
+        if (!w.all) {
+          stop("");
+          switchWindow({kind: "user", name: routeName(), year: w.year, all: true}, {push: false, force: true});
+          return;
+        }
         const note = $("year-note");
         note.textContent = `you weren't scrobbling yet in ${w.year}, so this counts every play since`;
         note.hidden = false;
@@ -1167,6 +1231,7 @@
       backgroundFromStatus(s);  // AOTY-96
       if (watchFrom === null && s.stage !== "queued") watchFrom = Date.now();
       await maybeRefresh(s);
+      if (stopped) return;
       if (s.stage === "error") { gaveUp(s.reason); return current ? quiet() : stop(""); }
       if (handleFirstVisit(s)) return;
       if (s.stage === "idle") return stop("");
@@ -1194,7 +1259,8 @@
       try {
         const w = routeWindow();
         res = await fetch(`${BASE}api/users/${lower}/status?year=${w.year}${w.all ? "&all=1" : ""}`, {cache: "no-store"});
-      } catch (_) { return quiet(); }
+      } catch (_) { return stopped ? undefined : quiet(); }
+      if (stopped) return;
       if (res.status === 404) return stop("");
       if (res.status === 429 || res.status === 503) {
         // Throttled or briefly unavailable: wait longer and ask again, without a word.
@@ -1204,14 +1270,12 @@
       }
       if (!res.ok) return quiet();
       let s;
-      try { s = await res.json(); } catch (_) { return quiet(); }
+      try { s = await res.json(); } catch (_) { return stopped ? undefined : quiet(); }
       retries = 0;
       await handle(s);
     }
 
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && !stopped && timer === null) schedule(0);
-    });
+    document.addEventListener("visibilitychange", onVisible);
 
     say(current ? "Checking for new scrobbles…" : progress({stage: "queued"}).live);
     (async () => {
@@ -1221,8 +1285,9 @@
           method: "POST", headers: {"content-type": "application/json"}, cache: "no-store",
           body: JSON.stringify({year: routeWindow().year, all: routeWindow().all}),
         });
-      } catch (_) { return quiet(); }
+      } catch (_) { return stopped ? undefined : quiet(); }
       try { body = await res.json(); } catch (_) { body = null; }
+      if (stopped) return;
       if (res.status === 404) {
         if (!current) { clearBackground(); state("we couldn't find that last.fm user", "check the spelling and try again.", true); }
         return stop("");
@@ -1237,6 +1302,7 @@
       if (!res.ok || !body || !body.status) return quiet();
       await handle(body.status);
     })();
+    return {stop: () => { if (!stopped) stop(""); }};
   }
 
   // ---- group pages (AOTY-51) ---------------------------------------------------------------
@@ -1420,11 +1486,14 @@
     if (soon) scheduleGroup(GROUP_WATCH_MS);
   }
 
+  // Once per page, however many windows it shows (AOTY-130): the member filter's listener and the
+  // group_loaded event. first, below, is per window: a window changed in place paints like a load.
+  let groupWired = false;
   function paintGroup(chart) {
     const first = current === null;
     current = chart;
     // The group's theme, on every view of it: a member's (?user=) only re-ranks the page.
-    themeForPage({kind: "group", id: groupId}, chart, !first);
+    themeForPage({kind: "group", id: groupId}, chart, !first || inPlaceMode);
     noteFloor(chart.earliest_year);  // the members' earliest release year: the picker's floor (AOTY-116)
     groupHeading(groupInfo && groupInfo.id === chart.id ? groupInfo.name : chart.name, chart.year);
     renderWindow();
@@ -1441,7 +1510,8 @@
     });
     line.replaceChildren(...parts, " on last.fm");
     line.hidden = false;
-    if (first) {
+    if (!groupWired) {
+      groupWired = true;
       track("event", "group_loaded",
             {group_size: chart.members.length + (chart.waiting || 0) + (chart.unavailable || 0)});
       setupSwitchesOnce();
@@ -1453,7 +1523,11 @@
         track("event", "control_change", {control: "filter", value: $("who").value ? "member" : "everyone"});
         renderChart(current);
       });
+    }
+    if (first) {
+      const y = window.scrollY;
       renderChart(chart);
+      if (inPlaceMode) window.scrollTo(0, y);  // a window changed in place: where the visitor is
     } else {
       const y = window.scrollY;  // in place: no entrance animations, same scroll position
       $("ranking").classList.add("no-anim");
@@ -1717,22 +1791,93 @@
     return true;
   }
 
-  // ---- the year picker and the window switch (AOTY-120) ---------------------------------------
+  // ---- the year picker and the window switch (AOTY-120, AOTY-130) -----------------------------
   //
-  // A pick is a page load, not pushState: the page's watcher, its first-visit state and its loader
-  // all start clean, and Back and Forward walk the years the browser's own way. The picked year's
-  // button takes focus back on the new page (sessionStorage, a convenience only).
+  // A pick changes the page in place (AOTY-130; it was a page load until then): pushState, then only
+  // the chart changes. The old window's watcher stops and the poller's generation moves on, so nothing
+  // still running for it can paint; the old chart dims until the new window's chart (or its panel)
+  // takes its place. The heading's year button is updated, never rebuilt, so focus stays on it. Back
+  // and Forward between a page's windows do the same; any other history entry is a full load.
   let pageFloor = null, pageRegistered = null;
+
+  const routeHere = () => years.parseRoute(location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length) : "",
+                                           years.now(document));
+  let shownRoute = null;  // the route on screen, for popstate (set at boot and by every switch)
+
+  // Go to route ({kind, name | slug, year, all}): in place when it's another window of this page
+  // (yearswitch.inPlace), else a full load. push: false replaces the history entry instead (the
+  // before-signup move to since release). force: skip the check (that move is this page by construction).
+  function switchWindow(route, {push = true, force = false} = {}) {
+    const path = `${BASE}${years.routePath(route)}${location.search}`;  // ?user= stays on a group
+    const here = routeHere();
+    if (!force && !yearSwitch.inPlace(here, route)) {
+      if (!yearSwitch.samePage(here, route)) location.assign(path);  // the window on screen: nothing to do
+      return;
+    }
+    try {
+      history[push ? "pushState" : "replaceState"](null, "", path);
+    } catch (_) {
+      location.assign(path);
+      return;
+    }
+    track("setPage");  // a path change, not a page view (AOTY-38)
+    showWindow();
+  }
+
+  window.addEventListener("popstate", () => {
+    const to = routeHere();
+    if (shownRoute && yearSwitch.inPlace(shownRoute, to)) {
+      track("setPage");
+      showWindow();
+    } else if (!shownRoute || !yearSwitch.samePage(shownRoute, to) || to.year !== shownRoute.year
+               || to.all !== shownRoute.all) {
+      location.reload();  // another page's entry (or a slug a rename has since moved): load it as a link would
+    }  // else the window on screen already (an entry only ?user= tells apart): nothing to do
+  });
+
+  // The route's window, on the page already showing: everything the old window had running stops,
+  // and its chart dims until the new one's chart or panel replaces it.
+  function showWindow() {
+    const w = routeWindow();
+    shownRoute = routeHere();
+    inPlaceMode = true;
+    if (userWatch) { userWatch.stop(); userWatch = null; }  // before current changes: stop() reads it
+    if (previewOpen()) $("preview").close();  // its image is the old window's
+    say("");
+    $("year-note").hidden = true;
+    clearTimeout(wallFeed);
+    wallFeed = 0;
+    wallPixels = [];
+    firstView = null;
+    waitingStage = null;
+    loadedAt = null;
+    current = null;
+    const ranking = $("ranking");
+    ranking.classList.remove("no-anim");  // the new window's chart comes in with its entrance animation
+    ranking.classList.add("switching");
+    // "album of the year" came from the old window's #1: the default until the new #1 is read.
+    if (yearSwitch.themeWhileLoading(shownTheme, th.MATCH)) noChartTheme();
+    const h1 = $("title");
+    if (routeGroup() !== null) {
+      groupHeading(h1.dataset.name, w.year);
+      renderWindow();
+      groupGen++;  // nothing the old window's poller has in flight may paint now
+      clearTimeout(groupTimer);
+      groupWake = false;
+      syncW = null;
+      watch = null;
+      refreshGroup().then(() => { if (groupInfo !== null) visitSync(); });
+    } else {
+      heading(h1.dataset.name, w.year, h1.dataset.user || undefined);
+      renderWindow();
+      loadUserWindow(routeName());
+    }
+  }
 
   // The floor is the lowest earliest_year any of the page's charts or statuses carried, so the range
   // never jumps up between them (charts built before AOTY-116 have none).
   function noteFloor(y) {
     if (Number.isInteger(y) && (pageFloor === null || y < pageFloor)) pageFloor = y;
-  }
-
-  function goTo(path, focusYear) {
-    if (focusYear) { try { sessionStorage.setItem("aoty-focus-year", "1"); } catch (_) {} }
-    location.assign(`${BASE}${path}${location.search}`);
   }
 
   function renderWindow() {
@@ -1757,7 +1902,7 @@
     const all = b.dataset.all === "1", w = routeWindow();
     track("event", "control_change", {control: "window", value: all ? "1" : "0"});
     const route = page.kind === "group" ? {kind: "group", slug: page.id} : {kind: "user", name: page.id};
-    goTo(years.routePath({...route, year: w.year, all}), false);
+    switchWindow({...route, year: w.year, all});  // in place: the pressed button keeps focus (AOTY-130)
   });
 
   // The page the picker and switch move between: a user's name or a group's slug (AOTY-122).
@@ -1812,8 +1957,10 @@
     const y = Number(a.dataset.year);
     const all = a.pathname.endsWith("/all");
     track("event", "year_pick", {year: y, all: all ? "1" : "0"});
-    $("years").close();
-    goTo(a.pathname.slice(BASE.length), true);
+    $("years").close();  // focus goes back to #year-pick, which the change updates in place (AOTY-130)
+    const page = pickTarget();
+    const route = page.kind === "group" ? {kind: "group", slug: page.id} : {kind: "user", name: page.id};
+    switchWindow({...route, year: y, all});
   });
   $("years-close").addEventListener("click", () => $("years").close());
   $("years").addEventListener("click", e => { if (e.target === $("years")) $("years").close(); });
@@ -2578,6 +2725,7 @@
         url.pathname = `${BASE}group/${encodeURIComponent(out.id)}${windowPath(routeWindow())}`;  // the year stays
         try { history.replaceState(null, "", url); } catch (_) {}
         track("setPage");  // later hits carry the new slug
+        shownRoute = routeHere();  // Back to an entry under the old slug is a full load (AOTY-130)
       }
       groupInfo = {...groupInfo, id: groupId, name: clean.name};
       groupHeading(clean.name, current ? current.year : YEAR);
@@ -2724,6 +2872,14 @@
     shownTheme = th.DEFAULT;
     applyTheme(null);
     renderThemeTools();
+  }
+
+  // A window with no #1 to read (AOTY-130: loading after a change in place, or a panel in the chart's
+  // place): "album of the year" fades to the default until a chart brings one. Other themes stay.
+  function noChartTheme() {
+    if (!themeChart) return;
+    themeChart = null;
+    if (shownTheme === th.MATCH) showTheme(th.MATCH, true);
   }
 
   // A user chart was painted (first paint or in place).
@@ -2902,6 +3058,7 @@
   if (parsedRoute.kind !== "other" && parsedRoute.rewrite) {
     try { history.replaceState(null, "", `${BASE}${years.routePath(parsedRoute)}${location.search}`); } catch (_) {}
   }
+  shownRoute = routeHere();  // what popstate compares against (AOTY-130)
   const routedGroup = routeGroup();
   const name = routedGroup === null ? routeName() : null;
   if (routedGroup !== null) {

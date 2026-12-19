@@ -38,6 +38,13 @@ test("another page, a user vs a group of the same id, or the intro is a full loa
   assert.equal(ys.inPlace(null, route("user/alice/2020")), false);
 });
 
+test("samePage ignores the window", () => {
+  assert.equal(ys.samePage(route("user/Alice/2020/all"), route("user/alice/2026")), true);
+  assert.equal(ys.samePage(route("user/alice/2020"), route("user/alice/2020")), true);
+  assert.equal(ys.samePage(route("user/alice/2020"), route("group/alice/2020")), false);
+  assert.equal(ys.samePage(route(""), route("")), false);
+});
+
 test("a route with no name is no page", () => {
   assert.equal(ys.pageOf({kind: "user", name: "", year: 2020}), null);
   assert.deepEqual(ys.pageOf(route("user/Alice/2020")), {kind: "user", id: "alice"});

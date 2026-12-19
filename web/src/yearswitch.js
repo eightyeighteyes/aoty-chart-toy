@@ -15,12 +15,17 @@
     return {kind: route.kind, id: id.toLowerCase()};
   }
 
+  // Both routes are the same user's (or group's) page, whatever their windows.
+  function samePage(from, to) {
+    const a = pageOf(from), b = pageOf(to);
+    return !!a && !!b && a.kind === b.kind && a.id === b.id;
+  }
+
   // True when going from one route to the other is a change of window on the same page: the same user
   // (or group), another year or window. The same window is nothing to do (false); another page is a
   // full load (false). Routes are year.parseRoute's.
   function inPlace(from, to) {
-    const a = pageOf(from), b = pageOf(to);
-    if (!a || !b || a.kind !== b.kind || a.id !== b.id) return false;
+    if (!samePage(from, to)) return false;
     return from.year !== to.year || !!from.all !== !!to.all;
   }
 
@@ -31,7 +36,7 @@
     return shownTheme === match ? "default" : null;
   }
 
-  const api = {pageOf, inPlace, themeWhileLoading};
+  const api = {pageOf, samePage, inPlace, themeWhileLoading};
   root.aotyYearSwitch = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

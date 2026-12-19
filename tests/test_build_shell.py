@@ -460,7 +460,44 @@ def test_the_year_picker_and_window_switch_are_in_the_shell(tmp_path):
   assert 'id="window-switch" role="group" aria-label="count plays" hidden>' in html
   assert html.index('id="window-switch"') < html.index('id="year-note"')  # the note takes the switch's row
   js = (bs.SRC / "app.js").read_text()
-  assert 'location.assign(' in js and "year_pick" in js  # a pick is a page load, counted
+  assert "year_pick" in js  # a pick is counted
+
+
+def _fn(js, name):
+  """The body of app.js's function `name`, up to its closing brace at two spaces' indent."""
+  start = js.index(f"function {name}(")
+  return js[start : js.index("\n  }\n", start)]
+
+
+def test_a_year_or_window_changes_in_place(tmp_path):
+  # AOTY-130: a pick and the window switch change the page in place, not with a page load. app.js has
+  # no runtime tests, so these are the wiring guards; each fails on the page-load version.
+  published = bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  assert html.index(published["yearswitch.js"]) < html.index(published["app.js"])
+  js = (bs.SRC / "app.js").read_text()
+  # Both controls go through switchWindow, which pushes the new path keeping the query (?user=).
+  assert "function goTo(" not in js and "aoty-focus-year" not in js
+  assert js.count("switchWindow({...route, year: ") == 2
+  switch = _fn(js, "switchWindow")
+  assert "pushState" in switch and "${location.search}" in switch and "yearSwitch.inPlace(" in switch
+  assert 'track("setPage")' in switch  # a path change, never a new page view (AOTY-38)
+  assert 'addEventListener("popstate"' in js
+  # Nothing outside the chart is rebuilt: the heading keeps #year-pick (so focus stays on it) ...
+  head = _fn(js, "heading")
+  assert head.index('$("year-pick")') < head.index("createElement(pickable")
+  assert "button.firstChild.nodeValue = String(year)" in head
+  # ... the old window's watcher stops, and a group's first-paint wiring runs once per page.
+  assert "return {stop:" in _fn(js, "watchSync") and "userWatch.stop()" in _fn(js, "showWindow")
+  paint_group = _fn(js, "paintGroup")
+  assert "if (!groupWired)" in paint_group
+  assert paint_group.index("if (!groupWired)") < paint_group.index('addEventListener("change"')
+  # The switches stay on screen while a window has no chart, so a click must not reach a null chart.
+  assert "if (!chart) return;" in _fn(js, "renderChart")
+  # The before-signup move to since release is in place too (it was location.replace).
+  assert "location.replace(" not in js
+  css = (bs.SRC / "app.css").read_text()
+  assert "#ranking.switching { opacity: .4; }" in css
 
 
 def test_both_style_pickers_share_one_controller(tmp_path):
