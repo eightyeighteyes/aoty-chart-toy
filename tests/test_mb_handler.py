@@ -628,6 +628,64 @@ def test_two_messages_with_different_years_count_the_dated_one(h):
   assert sqs.left("q/hot") == 0 and sqs.left("q/cold") == 0
 
 
+# ---- track counts from the release dump (AOTY-125) -----------------------------------------------
+
+
+def dump_msg(title, rg, tracks=11, type_="Album"):
+  return {**msg(title), "dump_tracks": {"rg_mbid": rg, "tracks": tracks, "type": type_}}
+
+
+def test_a_dump_count_is_written_with_no_musicbrainz_request(h, capsys):
+  item = {**stored(2019, "rg-t"), "title_key": {"S": "tail"}, "looked_up_at": {"N": "111"}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "tail"): item}))
+  deps.env = {**ENV, "CHART_FUNCTION": "chart"}
+  sqs.send("q/cold", dump_msg("Tail", "rg-t", tracks=11, type_="EP"))
+  out = h.handler({}, Context(clock, 900), deps)
+  written = deps.ddb.items[("artist", "tail")]
+  assert written["tracks"] == {"N": "11"} and written["tracks_type"] == {"S": "EP"}
+  assert written["tracks_source"] == {"S": "dump"} and written["looked_up_at"] == {"N": "111"}
+  assert written["year"] == {"N": "2019"} and deps.mb.calls == [] and sqs.left("q/cold") == 0
+  assert out["dump_tracks"] == 1 and out["written"] == 1
+  assert [i for i in deps.lambda_.invokes if i["FunctionName"] == "chart"]  # the pending pass is poked
+  line = emf(capsys)
+  assert line["dump_tracks"] == 1 and "RunSeconds" in line
+
+
+def test_a_dump_count_never_replaces_a_count_or_lands_on_another_release_group(h):
+  ddb = FakeDDB({
+    ("artist", "done"): {**stored(2019, "rg-d", tracks=9), "title_key": {"S": "done"}},
+    ("artist", "moved"): {**stored(2019, "rg-new"), "title_key": {"S": "moved"}},
+    ("artist", "nul"): {**stored(2019, "rg-n"), "title_key": {"S": "nul"}, "tracks": {"NULL": True}},
+  })  # fmt: skip
+  before = {k: dict(v) for k, v in ddb.items.items()}
+  deps, sqs, clock = world(h, ddb=ddb)
+  for title, rg in (("Done", "rg-d"), ("Moved", "rg-old"), ("Nul", "rg-n"), ("Nothing", "rg-x")):
+    sqs.send("q/cold", dump_msg(title, rg))
+  out = h.handler({}, Context(clock, 900), deps)
+  assert deps.ddb.items == before and deps.mb.calls == [] and sqs.left("q/cold") == 0
+  assert out["dump_tracks"] == 0 and out["dump_skipped"] == 4
+
+
+def test_a_key_with_a_sync_message_in_the_same_batch_takes_the_usual_path(h):
+  deps, sqs, clock = world(h, years={"Both": "2019-04-01"})
+  sqs.send("q/cold", dump_msg("Both", "rg-Both"))
+  sqs.send("q/cold", {**msg("Both"), "year": 2019})
+  h.handler({}, Context(clock, 900), deps)
+  item = deps.ddb.items[("artist", "both")]
+  assert item["tracks"] == {"N": "10"} and item["tracks_source"] == {"S": "musicbrainz"}
+  assert sqs.left("q/cold") == 0
+
+
+@pytest.mark.parametrize("bad", [{"rg_mbid": "rg", "tracks": 0}, {"rg_mbid": "", "tracks": 3},
+                                 {"rg_mbid": "rg", "tracks": True}, {"tracks": 3}, "x"])  # fmt: skip
+def test_a_malformed_dump_payload_is_an_ordinary_message(h, bad):
+  item = {**stored(2019, "rg"), "title_key": {"S": "odd"}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "odd"): item}))
+  sqs.send("q/cold", {**msg("Odd"), "dump_tracks": bad})
+  out = h.handler({}, Context(clock, 900), deps)
+  assert out["already_resolved"] == 1 and "tracks" not in deps.ddb.items[("artist", "odd")]
+
+
 def test_a_failed_track_only_lookup_leaves_the_item_and_the_message(h):
   item = {**stored(2019, "rg-f"), "title_key": {"S": "gone"}}
   deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "gone"): item}))
