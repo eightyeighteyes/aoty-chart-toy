@@ -78,6 +78,13 @@ CARD_PAYLOAD_MAX = 5_000_000  # under Lambda's 6 MB synchronous request limit (A
 # declares the same names (tests/test_chart_handler.py reads it); the key is always the string "1".
 PENDING_INDEX, PENDING_KEY, PENDING_VALUE = "pending", "pending_gsi", "1"
 PENDING_MIGRATED_KEY = "meta/pending_gsi.json"
+# The groups table's (AOTY-132): the same index and key names, on meta items only, set while any of
+# the group's charts waits on albums or was left stale. tables.tf declares it too.
+GROUP_PENDING_INDEX = "pending"
+# The group pass rebuilds a chart whose top albums (any member's top 150) got their item or count at
+# once; one whose changes are only in the cold tail at most this often (a 25-member since-release
+# build is the costliest build there is, and the cold tail moves on nearly every mb poke).
+GROUP_PENDING_MIN_S = 300
 
 
 class Deps:
@@ -150,9 +157,16 @@ def handler(event, context, deps=None):
         deps, row["username"], totals, lambda r=row: _rebuild_pending(deps, r, totals, context, rebuilt)
       )
     # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
-    for group_id in _groups_with(deps, *rebuilt):
+    done = _groups_with(deps, *rebuilt)
+    for group_id in done:
       _guarded(deps, group_id, totals,
                lambda g=group_id: _group_charts(deps, g, None, 0, totals, context, all_charts=True))  # fmt: skip
+    # Then every group whose own charts wait on albums (AOTY-132), through the groups table's sparse
+    # GSI: a past year's or since-release group chart often has no member chart behind it to do it.
+    for group_id in _pending_groups(deps):
+      if group_id in done or not _time_left(context):
+        continue
+      _guarded(deps, group_id, totals, lambda g=group_id: _rebuild_pending_group(deps, g, totals, context))
   else:
     username = str(event.get("username") or "").strip().lower()
     if not USERNAME_RE.match(username):
@@ -551,13 +565,20 @@ def _group_index(meta):
 
 
 def _save_group_index(deps, group_id, index):
-  """The meta's charts, only while the group exists (as _stamp_group)."""
+  """The meta's charts, only while the group exists (as _stamp_group). The pending pass finds the
+  group by the sparse key (AOTY-132): there exactly while one of its charts is pending or stale."""
   charts = [{"year": y, "all": a, **e} for (y, a), e in sorted(index.items())]
+  values = {":c": {"S": json.dumps(charts, separators=(",", ":"))}}
+  if any(e.get("pending") or e.get("stale") for e in index.values()):
+    update = "SET charts = :c, #k = :p"
+    values[":p"] = {"S": PENDING_VALUE}  # always the string "1": a GSI key of another type fails the write
+  else:
+    update = "SET charts = :c REMOVE #k"
   try:
     deps.ddb.update_item(
       TableName=deps.env["GROUPS_TABLE"], Key={"pk": {"S": grp.pk(group_id)}, "sk": {"S": grp.META}},
-      UpdateExpression="SET charts = :c", ConditionExpression="attribute_exists(pk)",
-      ExpressionAttributeValues={":c": {"S": json.dumps(charts, separators=(",", ":"))}},
+      UpdateExpression=update, ConditionExpression="attribute_exists(pk)",
+      ExpressionAttributeNames={"#k": PENDING_KEY}, ExpressionAttributeValues=values,
     )  # fmt: skip
   except Exception as e:
     if _error_code(e) != "ConditionalCheckFailedException":
@@ -596,6 +617,48 @@ def _group_charts(deps, group_id, year, finished, totals, context=None, all_char
         **{c: e for c, e in index.items() if e.get("stale")},
       },
     )
+
+
+def _pending_groups(deps):
+  """The slugs whose meta carries the pending key (AOTY-132), from the groups table's sparse GSI."""
+  items = _query_all(deps, IndexName=GROUP_PENDING_INDEX, KeyConditionExpression="#k = :p",
+                     ExpressionAttributeNames={"#k": PENDING_KEY},
+                     ExpressionAttributeValues={":p": {"S": PENDING_VALUE}})  # fmt: skip
+  return sorted({s for s in (grp.slug_of(it.get("pk")) for it in items) if s})
+
+
+def _rebuild_pending_group(deps, group_id, totals, context=None):
+  """The pending pass for one group (AOTY-132): each indexed chart that's stale, or whose pending
+  albums got an item (undated) or a track count (counting), is rebuilt, while time allows. Changes
+  among its top albums rebuild it at once; changes only in the cold tail at most every
+  GROUP_PENDING_MIN_S. build_group saves the index itself, so this never saves its own (older) copy,
+  except to take the mark off a group with nothing left waiting."""
+  meta, _ = _load_group(deps, group_id)
+  if meta is None:
+    return
+  index = _group_index(meta)
+  waiting = {c: e for c, e in index.items() if e.get("pending") or e.get("stale")}
+  if not waiting:
+    _save_group_index(deps, group_id, index)  # marked with nothing waiting: heal
+    return
+  now_ms = int(deps.clock() * 1000)
+  for (year, all_), entry in sorted(waiting.items()):
+    if not _time_left(context):
+      return
+    if not entry.get("stale"):
+      undated, counting, top = _load_group_pending(deps, group_id, year, all_)
+      landed = set(_get_items(deps, undated, keys_only=True)) if undated else set()
+      if counting:
+        landed |= {k for k, it in _get_items(deps, counting).items() if "tracks" in it}
+      if (undated or counting) and not landed:
+        continue
+      recent = now_ms - int(entry.get("read_at") or 0) < GROUP_PENDING_MIN_S * 1000
+      if landed and recent and not landed & set(top):
+        continue  # only the cold tail moved, and this chart was read moments ago
+    built = build_group(deps, group_id, year, totals=totals, all_=all_)
+    _count(totals, built)
+    if built:
+      _bump(totals, "groups_pending_built")
 
 
 def _window_state(row, year, now):
@@ -684,7 +747,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
       )  # per user
   keys = sorted({k for s in stores.values() for k in core.year_plays(s)})
   items = _get_items(deps, keys)
-  chart, _ = group_core.build_group_chart(
+  chart, (undated, counting, top) = group_core.build_group_chart(
     stores, items, group_id=group_id, name=str(meta.get("name") or ""), year=year,
     waiting=waiting, unavailable=unavailable, now=int(deps.clock()), images=images,
     theme=meta.get("theme"), background=meta.get("background"),
@@ -711,7 +774,11 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     _put_preview(deps, group_og_key(prefix, group_id, year, all_), per_year, chart)
   # built_at is the chart_requested_at read before the build, as the meta's (AOTY-48): a member
   # change made during the build must not be skipped.
-  index[chart_id] = {"built_at": int(meta.get("chart_requested_at") or 0), "read_at": read_at}
+  # What it waits on (AOTY-132): the group pass rebuilds it when these get an item or a count.
+  pending = len(undated) + len(counting)
+  _put_json(deps, deps.env["STORE_BUCKET"], group_pending_key(group_id, year, all_),
+            {"keys": undated, "tracks": counting, "top": top})  # fmt: skip
+  index[chart_id] = {"built_at": int(meta.get("chart_requested_at") or 0), "read_at": read_at, "pending": pending}
   _save_group_index(deps, group_id, index)
   _bump(totals, "groups_built")
   seconds = round(deps.mono() - started, 2)
@@ -863,6 +930,11 @@ def pending_key(username, year, all_=False):
   return f"users/{username}/{_window(year, all_)}chart_pending.json"
 
 
+def group_pending_key(group_id, year, all_=False):
+  """A group chart's pending file (AOTY-132), in the store bucket: {"keys", "tracks", "top"}."""
+  return f"groups/{group_id}/{_window(year, all_)}chart_pending.json"
+
+
 def covers_key(username, year=None):
   """The album.getInfo cover cache: one per user since AOTY-119 (year: the old per-year file)."""
   return f"users/{username}/{_window(year, False)}chart_covers.json"
@@ -931,6 +1003,15 @@ def _load_pending(deps, username, year, all_=False):
     return [], []
   saved = json.loads(body)
   return saved.get("keys") or [], saved.get("tracks") or []
+
+
+def _load_group_pending(deps, group_id, year, all_=False):
+  """(undated keys, counting keys, top keys) from a group chart's pending file; empty when none."""
+  body = _get_object(deps, deps.env["STORE_BUCKET"], group_pending_key(group_id, year, all_))
+  if not body:
+    return [], [], []
+  saved = json.loads(body)
+  return saved.get("keys") or [], saved.get("tracks") or [], saved.get("top") or []
 
 
 def _put_json(deps, bucket, key, obj, **extra):
@@ -1158,7 +1239,8 @@ def _emit(deps, totals, elapsed, lastfm_calls=0):
   print(json.dumps(line, separators=(",", ":")))
 
 
-GROUP_FIELDS = ("groups_built", "groups_coalesced", "group_seconds_max", "group_members_max")
+GROUP_FIELDS = ("groups_built", "groups_coalesced", "group_seconds_max", "group_members_max",
+                "groups_pending_built")  # the last: the group pass's builds (AOTY-132)
 
 
 def _tag(username):

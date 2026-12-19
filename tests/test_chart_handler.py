@@ -122,6 +122,12 @@ class FakeDDB:
       assert KeyConditionExpression == "username = :u"
       rows = [{"pk": it["pk"], "sk": it["sk"], "username": it["username"]}
               for it in self.groups.values() if it.get("username") == v[":u"]]  # fmt: skip
+    elif IndexName == "pending":
+      # The groups table's sparse pending GSI (AOTY-132): KEYS_ONLY, metas carrying the key as "1".
+      assert KeyConditionExpression == "#k = :p" and kw["ExpressionAttributeNames"] == {"#k": "pending_gsi"}
+      assert v == {":p": "1"}
+      self.group_pending_queries = getattr(self, "group_pending_queries", 0) + 1
+      rows = [{"pk": it["pk"], "sk": it["sk"]} for it in self.groups.values() if it.get("pending_gsi") == "1"]
     else:
       assert IndexName is None and KeyConditionExpression == "pk = :pk" and kw.get("ConsistentRead")
       rows = [it for (p, _), it in sorted(self.groups.items()) if p == v[":pk"]]
@@ -144,14 +150,21 @@ class FakeDDB:
       assert ConditionExpression == "attribute_exists(pk)"
       assert UpdateExpression in (
         "SET chart_read_at = :r", "SET chart_read_at = :r, chart_built_at = :t",
-        "SET charts = :c",  # the group's chart index (AOTY-122)
+        # the group's chart index (AOTY-122), with the pending mark (AOTY-132)
+        "SET charts = :c, #k = :p", "SET charts = :c REMOVE #k",
       )  # fmt: skip
       key = (Key["pk"]["S"], Key["sk"]["S"])
       if key not in self.groups:
         raise ConditionFailed()
-      for part in UpdateExpression.removeprefix("SET ").split(", "):
+      names = ExpressionAttributeNames or {}
+      sets, _, removes = UpdateExpression.removeprefix("SET ").partition(" REMOVE ")
+      for part in sets.split(", "):
         field, value = part.split(" = ")
-        self.groups[key][field] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
+        if names.get(field) == "pending_gsi":
+          assert ExpressionAttributeValues[value] == {"S": "1"}  # a GSI key of another type fails the write
+        self.groups[key][names.get(field, field)] = dynamo.from_item({"v": ExpressionAttributeValues[value]})["v"]
+      for field in filter(None, removes.split(", ")):
+        self.groups[key].pop(names.get(field, field), None)
       return
     if ConditionExpression == "pending_charts > :zero OR chart_pending > :zero":  # the GSI migration
       assert UpdateExpression == "SET #k = :p" and ExpressionAttributeNames == {"#k": "pending_gsi"}

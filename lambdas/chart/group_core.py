@@ -21,7 +21,8 @@ group chart.json (version 1):
   {"version", "kind": "group", "id", "name", "year", "generated_at", "top", "featured",
    "members": [usernames, ready ones, page order], "waiting": n, "unavailable": n,
    "pending": albums not yet dated, plus those dated the year with no track count yet (AOTY-124),
-   "pending_top": undated ones in some member's top 150,
+   "pending_top": undated ones in some member's top 150, plus those dated the year still waiting on
+     a track count there (AOTY-132),
    "weighted_min_listeners",
    "albums": [{"artist", "album", "lastfm", "plays", "listeners", "by": {member index: plays},
                "tracks", "single", "art", "fallbacks": [...]}],
@@ -99,7 +100,11 @@ def member_keys(stats, items, members, n=chart_core.TOP_N):
 
 def build_group_chart(stores, items, *, group_id, name, year, waiting=0, unavailable=0, now,
                       n=chart_core.TOP_N, images=None, theme=None, background=None):  # fmt: skip
-  """(chart dict, pending keys). stores: {member: store} for the ready members only.
+  """(chart dict, (undated, counting, top)). stores: {member: store} for the ready members only.
+
+  undated: keys with no albums item yet; counting: keys dated the year with no track count yet
+  (AOTY-124); top: those of either in some member's top 150. The chart builder keeps them as the
+  group's pending file, so its pending pass rebuilds the chart when they land (AOTY-132).
 
   images: {key: cover URL} (the members' album.getInfo caches), used when no store has one.
   theme: the group meta's page theme (AOTY-76), published as "theme" unless it's the default.
@@ -145,11 +150,12 @@ def build_group_chart(stores, items, *, group_id, name, year, waiting=0, unavail
   top = set()
   for store in stores.values():
     top.update(chart_core.top_keys(chart_core.year_plays(store)))
-  pending_top = sum(1 for k in top if k not in items)
-  # Albums dated the year with no track count yet (AOTY-124) count toward "pending" only: the quiet
-  # "deep cuts" line. A group has no pending index of its own to rebuild it when they land, so a
-  # "still checking…" could otherwise sit there until the next member build.
+  # Albums dated the year with no track count yet (AOTY-124) wait too: in the top they're "still
+  # checking", like undated ones, since the group's pending pass rebuilds it when they land (AOTY-132).
   counting = chart_core.counting_keys(played, items, year)
+  counted_wait = set(counting)
+  waiting_top = sorted(k for k in top if k not in items or k in counted_wait)
+  pending_top = len(waiting_top)
   chart = {
     "version": GROUP_VERSION,
     "kind": "group",
@@ -168,4 +174,5 @@ def build_group_chart(stores, items, *, group_id, name, year, waiting=0, unavail
     "albums": albums,
     "rankings": {mode: [[index[k], round(s, 3)] for k, s in rankings[mode]] for mode in MODES},
   }
-  return chart_core.with_background(chart_core.with_theme(chart, theme), background), pending
+  chart = chart_core.with_background(chart_core.with_theme(chart, theme), background)
+  return chart, (pending, counting, waiting_top)

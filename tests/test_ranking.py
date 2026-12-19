@@ -239,9 +239,10 @@ def test_group_link_names_come_from_the_first_member_in_page_order():
     assert a["lastfm"] == "1989 (Taylor's Version) [Deluxe]"  # alice's, though bob's store came first
 
 
-def test_a_group_counts_uncounted_dated_albums_as_deep_cuts_not_top_pending():
-  # AOTY-124: a group chart has no pending index to rebuild it when a count lands, so an album dated
-  # the year with no count is "pending" (the quiet "still counting deep cuts…") but not pending_top.
+def test_a_group_waits_on_uncounted_dated_albums_in_its_top():
+  # AOTY-132 (was AOTY-124's "deep cuts only"): the group's pending pass now rebuilds it when a count
+  # lands, so an album dated the year with no count in some member's top 150 is pending_top too, and
+  # the chart hands back what it waits on for the pending file.
   import group_core
 
   import sync_core
@@ -253,6 +254,7 @@ def test_a_group_counts_uncounted_dated_albums_as_deep_cuts_not_top_pending():
   for k, name in ((counted, "Counted"), (uncounted, "Uncounted")):
     s["albums"][k] = {"artist": "x", "album": name, "mbid": "", "image": ""}
   items = {counted: {"year": YEAR, "tracks": 4, "tracks_type": "Album"}, uncounted: {"year": YEAR}}
-  chart, _ = group_core.build_group_chart({"alice": s}, items, group_id="g", name="G", year=YEAR, now=0)
-  assert chart["pending"] == 1 and chart["pending_top"] == 0
+  chart, waits = group_core.build_group_chart({"alice": s}, items, group_id="g", name="G", year=YEAR, now=0)
+  assert chart["pending"] == 1 and chart["pending_top"] == 1
+  assert waits == ([], [uncounted], [uncounted])  # (undated, counting, top)
   assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Counted"]

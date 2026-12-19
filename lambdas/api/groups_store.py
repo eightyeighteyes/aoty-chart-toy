@@ -357,8 +357,10 @@ def rename(deps, slug, new_slug, name, owner, now):
       return why, slug
     meta, members = found
     # chart_read_at (AOTY-55) goes too: the new slug has no chart yet, so nothing may skip its build.
+    # So does the pending mark (AOTY-132): the cleared charts below wait on nothing until they rebuild.
     # sync_requested_at stays: it's the same members, synced just as recently.
-    fields = {k: v for k, v in meta.items() if k not in ("pk", "sk", "chart_built_at", "chart_read_at")}
+    fields = {k: v for k, v in meta.items()
+              if k not in ("pk", "sk", "chart_built_at", "chart_read_at", "pending_gsi")}  # fmt: skip
     fields |= {"name": name, "updated_at": now, "chart_requested_at": now}
     if meta.get("charts"):  # every year's chart (AOTY-122), its stamps cleared for the same reason
       fields["charts"] = _cleared_charts(meta["charts"])
