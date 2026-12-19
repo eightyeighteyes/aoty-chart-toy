@@ -56,7 +56,10 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(REPO), str(REPO / "lambdas"), str(REPO / "lambdas" / "chart"), str(REPO / "lambdas" / "api")]
+# tools/ too (AOTY-129): preview_groups sits beside this script, and a module loaded by path (the
+# tests' spec_from_file_location) doesn't get its folder on sys.path the way `python tools/x.py` does.
+sys.path[:0] = [str(REPO), str(REPO / "tools"), str(REPO / "lambdas"), str(REPO / "lambdas" / "chart"),
+                str(REPO / "lambdas" / "api")]  # fmt: skip
 
 import api_core  # noqa: E402
 import chart_core  # noqa: E402

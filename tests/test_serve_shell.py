@@ -1,7 +1,9 @@
 """The preview server's fake first visits (tools/serve_shell.py, AOTY-24) follow the real pipeline."""
 
+import copy
 import importlib.util
 import re
+import types
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,31 @@ def ss():
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
   return module
+
+
+def module_state(module):
+  """Every module-level value that isn't code (functions, classes, modules): what a test could leave
+  behind for the next one, or for a running preview. Deep-copied where possible, else by identity."""
+  out = {}
+  for name, value in vars(module).items():
+    if name.startswith("__") or callable(value) or isinstance(value, types.ModuleType):
+      continue
+    try:
+      out[name] = ("value", copy.deepcopy(value))
+    except Exception:
+      out[name] = ("id", id(value))
+  return out
+
+
+@pytest.fixture(scope="module", autouse=True)
+def preview_state_is_left_alone(ss):
+  """AOTY-129: the tests must leave both preview modules' globals as they found them. Today all the
+  preview's mutable state is per server (handler_for); a module-level dict, or a reassigned global
+  like main()'s preview_groups.YEAR, would leak between tests and into a running preview."""
+  before = {m.__name__: module_state(m) for m in (ss, ss.preview_groups)}
+  yield
+  after = {m.__name__: module_state(m) for m in (ss, ss.preview_groups)}
+  assert after == before
 
 
 def timeline(ss, kind, until=60):
@@ -148,3 +175,32 @@ def test_slow_covers_are_capped_and_tolerate_junk(ss):
   assert ss.slow_cover("ms=999999")[0] == ss.SLOW_COVER_MAX_MS / 1000
   assert ss.slow_cover("ms=nope&hue=x")[0] == 2.0
   assert ss.slow_cover("")[1].startswith(b"<svg")
+
+
+class FakeRequest:
+  """Enough of a request for Handler.api: headers, a query string and a recording send()."""
+
+  def __init__(self, handler_cls, cookie=""):
+    self.h = handler_cls.__new__(handler_cls)
+    self.h.headers = {"Content-Type": "application/json", "Cookie": cookie}
+    self.h.query = ""
+    self.sent = []
+    self.h.send = lambda status, payload, *a, **k: self.sent.append((status, payload))
+
+  def call(self, method, rest, body):
+    import json
+
+    self.h.api(method, rest, json.dumps(body).encode())
+    return self.sent[-1]
+
+
+def test_two_preview_servers_never_share_their_groups(ss, tmp_path):
+  """AOTY-129: each server's fake groups (and syncs) are its own. Hoisting FakeGroups() out of
+  handler_for to module level makes this fail."""
+  one = ss.handler_for("/toys/aoty/", tmp_path / "out", tmp_path / "data")
+  two = ss.handler_for("/toys/aoty/", tmp_path / "out", tmp_path / "data")
+  cookie = f"{ss.preview_groups.COOKIE}=zed"
+  status, _ = FakeRequest(one, cookie).call("POST", "api/groups", {"name": "Isolation Check"})
+  assert status == 201  # created
+  assert FakeRequest(one, cookie).call("GET", "api/groups/isolation-check", {})[0] == 200
+  assert FakeRequest(two, cookie).call("GET", "api/groups/isolation-check", {})[0] == 404
