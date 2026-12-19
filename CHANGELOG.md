@@ -1,5 +1,79 @@
 # Changelog
 
+## [1.14.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.13.0...v1.14.0) (2026-12-19)
+
+
+### Features
+
+* **api:** sync and status per listening year (AOTY-117) ([dff47c3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/dff47c3e22e682343a51eefc66f578044ef921e0))
+* **chart:** a user chart for any year and window, at per-year paths (AOTY-119) ([9c97d3a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/9c97d3afe8571da65e22aec070e829affd2c5d60))
+* **chart:** group charts rebuild when their albums' counts land (AOTY-132) ([c9178d8](https://github.com/eightyeighteyes/aoty-chart-toy/commit/c9178d836f3279fa63bbe7460ae418d13762ff20))
+* **chart:** group charts rebuild when their albums' items or track counts land (AOTY-132) ([d630249](https://github.com/eightyeighteyes/aoty-chart-toy/commit/d6302499f3f8a978410ae761aa9cd33209bd2211))
+* charts for any year reach sync, the api, the card Lambda and IAM (AOTY-119) ([3055c7d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/3055c7d476d98715042c071ad822ae2f803168b2))
+* **chart:** since-release charts in chart_core (AOTY-119) ([2d079d8](https://github.com/eightyeighteyes/aoty-chart-toy/commit/2d079d8159b83c693f1a6f61cb12b8cac1489430))
+* group charts for any year and window, with the member filter (AOTY-122) ([8500aea](https://github.com/eightyeighteyes/aoty-chart-toy/commit/8500aeaeea657b79547c2858c976972edc9606f9))
+* **groups:** group charts and visit syncs for any year and window (AOTY-122) ([c87ca81](https://github.com/eightyeighteyes/aoty-chart-toy/commit/c87ca819b8d87ec80770f7e61ca81d6e7e7b459a))
+* **index:** track counts from the MusicBrainz release dump (AOTY-125) ([8b43965](https://github.com/eightyeighteyes/aoty-chart-toy/commit/8b43965fa34a4ae3dcb1fa086687c39fba2ae709))
+* **infra:** a daily task for the release dump's track counts (AOTY-125) ([bcd82cb](https://github.com/eightyeighteyes/aoty-chart-toy/commit/bcd82cbc02b639649eeefc9113b41d6e508a9c29))
+* **mb:** past listening years are dated from the release index alone (AOTY-138) ([3d327eb](https://github.com/eightyeighteyes/aoty-chart-toy/commit/3d327ebc750cf75c258383da44384477d1faefb4))
+* **mb:** past listening years are dated from the release index alone (AOTY-138) ([d242ca3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/d242ca353ff1493749022b1e134d0f0dd2bfafb8))
+* **mb:** past years' track counts are live for the top 150, the release dump's for the rest (AOTY-141) ([fcc9fe0](https://github.com/eightyeighteyes/aoty-chart-toy/commit/fcc9fe0f8d7268fdb14bfe47864a3c99d4b3a64c))
+* **mb:** past years' track counts: live for the top 150, the dump for the rest (AOTY-141) ([12601ae](https://github.com/eightyeighteyes/aoty-chart-toy/commit/12601ae937c4d7b581445eeccbbe0e9fe0ee5079))
+* **mb:** track counts for hot albums of any year (AOTY-36) ([7b7ad98](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7b7ad982d0bf7470ac131103abac987fe8d9294f))
+* **mb:** write release-dump track counts with no MusicBrainz request (AOTY-125) ([b58f333](https://github.com/eightyeighteyes/aoty-chart-toy/commit/b58f333f8dc3a51913723c3aa0979561a7b63eaf))
+* sync any listening year, with per-year status (AOTY-117) ([a39ce13](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a39ce13b28a6e02bd4fd06d1d2c52c47f5a9dd01))
+* **sync:** every sync re-sends its year's top albums that need a count (AOTY-36) ([a8eef12](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a8eef1211f2c92fd21c803945500c42793a10074))
+* **sync:** per-year row fields and past-year ranges (AOTY-117) ([80a768a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/80a768a84e97cf47bc67703d935e5dd6535351d2))
+* **sync:** sync any listening year (AOTY-117) ([0611b4b](https://github.com/eightyeighteyes/aoty-chart-toy/commit/0611b4bb87783cf8cffe72ecff7d42ac3465257f))
+* the current year comes from the clock, not TARGET_YEAR (AOTY-116) ([1731e98](https://github.com/eightyeighteyes/aoty-chart-toy/commit/1731e98bfce36c911bfee8a9d2c51715b730ee3c))
+* the year comes from the clock, not TARGET_YEAR (AOTY-116) ([a914bb4](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a914bb4f258ca023c85a9a21020e279904f2ee6b))
+* **tools:** history cost spike for albums of any year (AOTY-115) ([a1a350e](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a1a350e05aa634e1379ce0c417f9ba4c0d13fe00))
+* **tools:** history cost spike for albums of any year (AOTY-115) ([ec03946](https://github.com/eightyeighteyes/aoty-chart-toy/commit/ec03946d897ae01e2a277140b8a5dc82729ac40f))
+* **tools:** serve_shell --now previews another day (AOTY-116) ([826ecc9](https://github.com/eightyeighteyes/aoty-chart-toy/commit/826ecc935e56a8ee1092c11cca8afba444cb875d))
+* track counts for hot albums of any year (AOTY-36) ([7630210](https://github.com/eightyeighteyes/aoty-chart-toy/commit/763021060607f920e5b37b9bb47d9bb8830d25a0))
+* track counts from the MusicBrainz release dump (AOTY-125) ([46b96e5](https://github.com/eightyeighteyes/aoty-chart-toy/commit/46b96e5510f1218d5b38cd49b866c8575264fc58))
+* user charts for any year and window, at per-year paths (AOTY-119) ([9794106](https://github.com/eightyeighteyes/aoty-chart-toy/commit/979410663108724861ffdca64188066cbcb8933a))
+* **web:** a chart still being checked keeps the page watching (AOTY-133) ([376b6a3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/376b6a3ac5f8531b1e0e62e7ae5e4d71a986e9a1))
+* **web:** a chart still being checked keeps the page watching quietly (AOTY-133) ([f138f92](https://github.com/eightyeighteyes/aoty-chart-toy/commit/f138f92cc06a808f61a22c094beab43c1bdda6d9))
+* **web:** a year or window change keeps you on the page (AOTY-130) ([492116a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/492116a88bb7f0c014f58d2c2fa3694120a5eb6c))
+* **web:** a year or window change keeps you on the page, only the chart changes (AOTY-130) ([124c223](https://github.com/eightyeighteyes/aoty-chart-toy/commit/124c223fb9edb25b351cda353355ca20f30d9872))
+* **web:** group pages for any year and window, with the picker (AOTY-122) ([c011c5d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/c011c5dd1c295c1803750e364fbdddee5c37ae69))
+* **web:** share links, images and previews carry the year and window (AOTY-121) ([e35c742](https://github.com/eightyeighteyes/aoty-chart-toy/commit/e35c742ae3850b9e5815de990ef3ab46eab6232c))
+* **web:** share links, images and previews carry the year and window (AOTY-121) ([38af6b0](https://github.com/eightyeighteyes/aoty-chart-toy/commit/38af6b060503b6575a464f7e72208c4cdf046d2f))
+* **web:** the default preview image names no year (AOTY-116) ([28b62b5](https://github.com/eightyeighteyes/aoty-chart-toy/commit/28b62b571abad61b39f3eeac6a93e1a0b89cb88a))
+* **web:** the page loads any year and window (AOTY-118) ([f6fdd7e](https://github.com/eightyeighteyes/aoty-chart-toy/commit/f6fdd7ef71d2830faa4acec57d719929a3d5fcf3))
+* **web:** the page loads any year and window (AOTY-118) ([30c56a7](https://github.com/eightyeighteyes/aoty-chart-toy/commit/30c56a702857a5ebbe07ca9a5f7ddcf1f854ac59))
+* **web:** the page's year is the clock's, and the shell names none (AOTY-116) ([367ab95](https://github.com/eightyeighteyes/aoty-chart-toy/commit/367ab955f96296e72eab9534210caefb843253f8))
+* **web:** the year picker and the in/since window switch (AOTY-120) ([6fef477](https://github.com/eightyeighteyes/aoty-chart-toy/commit/6fef477efb14e91886ed1b5d8df739b38b8ace50))
+* **web:** the year picker and the in/since window switch (AOTY-120) ([4f272e2](https://github.com/eightyeighteyes/aoty-chart-toy/commit/4f272e2c53b85bbf401ba06f08e5c8be479b5ef1))
+* **web:** yearswitch.js, the rules for changing a page's year in place (AOTY-130) ([aba8fc6](https://github.com/eightyeighteyes/aoty-chart-toy/commit/aba8fc6b432be5aa6a40ac5f4cfdd134c648ebd1))
+
+
+### Bug Fixes
+
+* **api:** the group status reads each member's fields for the window's own years (AOTY-137) ([17835b5](https://github.com/eightyeighteyes/aoty-chart-toy/commit/17835b534ac78848f31fbb164ba8a0d40a8328b2))
+* **api:** the group status reads the window's own years (AOTY-137) ([714f211](https://github.com/eightyeighteyes/aoty-chart-toy/commit/714f211653b920bbbd82c9b88f164776ee871651))
+* **chart:** chart requests Lambda couldn't run go to a queue the builder drains (AOTY-140) ([f82d2ad](https://github.com/eightyeighteyes/aoty-chart-toy/commit/f82d2ad66d8b598bcf511b5ef60f9ac35504faaa))
+* **chart:** chart requests Lambda couldn't run go to a queue the builder drains (AOTY-140) ([e02aab6](https://github.com/eightyeighteyes/aoty-chart-toy/commit/e02aab6edc5d5db9c57113a34c37439a139d562f))
+* **chart:** count albums waiting on a track count as pending (AOTY-124) ([7233ab2](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7233ab25b47ebdb4138cb36d5619f8e4ace548e2))
+* **chart:** rate-limit the pending pass's cold-tail rebuilds (AOTY-139) ([58dec84](https://github.com/eightyeighteyes/aoty-chart-toy/commit/58dec8480020aeeb4ffe12c212350ba5a14a9d3c))
+* **chart:** the pending pass rebuilds a chart's cold tail at most every 10-30 minutes (AOTY-139) ([9db06d6](https://github.com/eightyeighteyes/aoty-chart-toy/commit/9db06d659c4641185be1f0572f56766e22dcee40))
+* count tracks for every album dated a past year, and wait on them (AOTY-124) ([8246f8d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/8246f8d9db2677708a3b090d782cd3e6eabadabf))
+* **groups:** a visit to a new year or window creates its group chart (AOTY-136) ([bab5041](https://github.com/eightyeighteyes/aoty-chart-toy/commit/bab5041106d41b51814d1ea2823b2ce2cc05fdc3))
+* **groups:** a visit to a new year or window creates that window's group chart (AOTY-136) ([87004e3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/87004e3d62ed1f68a38b6f628a4ff46a29cb93d3))
+* **infra:** the index task role may list the store bucket (AOTY-135) ([a45e1c9](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a45e1c992df479eb567a7bdc4be615531e2e0ef6))
+* **infra:** the index task role may list the store bucket, so a missing key is a 404 (AOTY-135) ([7e9f6a9](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7e9f6a9658e71309ce7cdc3d7f9846d6c6957c2a))
+* **mb:** count tracks for albums dated the year any message names, hot or cold (AOTY-124) ([1bef590](https://github.com/eightyeighteyes/aoty-chart-toy/commit/1bef5906326b4b6c93fccbe6b4f2bdc6db9a1e33))
+* **sync:** check a past year's whole store for albums needing a track count (AOTY-124) ([efd541e](https://github.com/eightyeighteyes/aoty-chart-toy/commit/efd541ef3a60a169556d2dcfd54870ae746b2865))
+* **tools:** the history spike compares index years as ints, and orders lookups by shard (AOTY-115) ([093c8cf](https://github.com/eightyeighteyes/aoty-chart-toy/commit/093c8cf79a68b31dc960405a746a1ab039737a2a))
+
+
+### Performance Improvements
+
+* **chart:** find pending users through a sparse GSI, not a table Scan (AOTY-127) ([fee377e](https://github.com/eightyeighteyes/aoty-chart-toy/commit/fee377efd98cbd8b4e8553178fd0710d522ab4fd))
+* **chart:** the pending pass's GSI query and one-time migration (AOTY-127) ([2404086](https://github.com/eightyeighteyes/aoty-chart-toy/commit/24040867c797952bf0cb37fa363431439aef4d34))
+* find pending users through a sparse GSI, not a users-table Scan (AOTY-127) ([17d2445](https://github.com/eightyeighteyes/aoty-chart-toy/commit/17d24453060dbbaf3ae5663eada9dc848af034ed))
+
 ## [1.13.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.12.0...v1.13.0) (2026-11-30)
 
 
