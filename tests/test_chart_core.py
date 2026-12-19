@@ -49,10 +49,26 @@ def test_year_plays_matches_the_sync_worker():
   assert core.year_plays(store) == dict(sync_core.year_plays(store))
 
 
+def test_albums_dated_the_year_without_a_count_are_pending_and_waited_on():
+  """AOTY-124: a dated album with no track lookup reads as a single; the chart says it's still checking."""
+  store = make_store({("A", "Counted"): 9, ("B", "Uncounted"): 5, ("C", "Found none"): 4, ("D", "Old"): 3})
+  uncounted = {k: v for k, v in item().items() if not k.startswith("tracks")}
+  items = {key("A", "Counted"): item(), key("B", "Uncounted"): uncounted,
+           key("C", "Found none"): item(tracks=None), key("D", "Old"): {"year": 1994}}  # fmt: skip
+  chart, (undated, counting) = build(store, items)
+  assert ranked_names(chart, "album") == ["Counted"]
+  assert undated == [] and counting == [key("B", "Uncounted")]  # a null count is done; 1994 can't rank
+  assert chart["pending"] == 1 and chart["pending_top"] == 1
+  items[key("B", "Uncounted")] = item(tracks=5)
+  chart, (undated, counting) = build(store, items)
+  assert ranked_names(chart, "album") == ["Uncounted", "Counted"] and counting == []
+  assert chart["pending"] == chart["pending_top"] == 0
+
+
 def test_only_target_year_albums_rank():
   store = make_store({("A", "New"): 5, ("B", "Old"): 50, ("C", "Missed"): 9})
   items = {key("A", "New"): item(), key("B", "Old"): item(year=1994), key("C", "Missed"): item(year=None)}
-  chart, pending = build(store, items)
+  chart, (pending, _) = build(store, items)
   assert ranked_names(chart, "album") == ["New"]
   assert pending == []
   assert chart["pending"] == 0
@@ -134,7 +150,7 @@ def test_albums_appear_once_and_only_if_shown():
 
 def test_pending_counts_played_albums_without_an_item():
   store = make_store({("A", "Known"): 5, ("B", "Waiting"): 3, ("C", "Also"): 1})
-  chart, pending = build(store, {key("A", "Known"): item()})
+  chart, (pending, _) = build(store, {key("A", "Known"): item()})
   assert pending == sorted([key("B", "Waiting"), key("C", "Also")])
   assert chart["pending"] == 2
 
@@ -142,7 +158,7 @@ def test_pending_counts_played_albums_without_an_item():
 def test_albums_with_no_plays_this_year_arent_pending():
   store = make_store({("A", "Known"): 5})
   store["albums"][key("Z", "Zero")] = {"artist": "Z", "album": "Zero", "mbid": "", "image": ""}
-  _, pending = build(store, {key("A", "Known"): item()})
+  _, (pending, _) = build(store, {key("A", "Known"): item()})
   assert pending == []
 
 
@@ -167,7 +183,7 @@ def test_empty_store_and_no_target_year_albums_still_make_a_chart():
     (sync_core.new_store(2026), {}),
     (make_store({("B", "Old"): 9}), {key("B", "Old"): item(year=2001)}),
   ):
-    chart, pending = build(store, items)
+    chart, (pending, _) = build(store, items)
     assert chart["albums"] == []
     assert chart["rankings"] == {"album": []}
     assert pending == []

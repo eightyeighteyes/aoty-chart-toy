@@ -240,7 +240,7 @@ def test_a_sync_event_writes_the_chart_with_no_cache(h, world):
   assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Known"]
   assert chart["pending"] == 1
   assert s3.meta[CHART] == {"ContentType": "application/json", "CacheControl": "no-cache"}
-  assert s3.json(PENDING) == {"keys": [key("B", "Waiting")]}
+  assert s3.json(PENDING) == {"keys": [key("B", "Waiting")], "tracks": []}
   assert ddb.users["alice"]["chart_built_at"] == NOW
   assert ddb.users["alice"]["chart_pending"] == 1
 
@@ -545,6 +545,37 @@ def test_pending_pass_rebuilds_only_users_with_newly_resolved_albums(h, world):
   # Settled: alice drops out of the pending scan.
   out = h.handler({"pending": True}, None, Deps(s3, ddb))
   assert out["checked"] == 1
+
+
+def test_a_chart_waiting_on_a_track_count_rebuilds_only_once_it_lands(h, world):
+  """AOTY-124: a dated album with no count is pending ("still checking"), and the pending pass waits
+  for its count, not for an item it already has (that would rebuild on every mb poke)."""
+  s3, ddb = world
+  ddb.add_album("B", "Waiting")
+  del ddb.albums[key("B", "Waiting")]["tracks"]  # dated, never counted
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb, clock=NOW - 3))
+  chart = s3.json(CHART)
+  assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Known"]
+  assert chart["pending"] == 1 and chart["pending_top"] == 1
+  assert s3.json(PENDING) == {"keys": [], "tracks": [key("B", "Waiting")]}
+  assert ddb.users["alice"]["chart_pending"] == 1
+
+  out = h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert out["built"] == 0 and out["checked"] == 1  # the item is there, but no count yet
+
+  ddb.albums[key("B", "Waiting")]["tracks"] = 4
+  out = h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert out["built"] == 1
+  chart = s3.json(CHART)
+  assert len(chart["rankings"]["album"]) == 2 and chart["pending"] == chart["pending_top"] == 0
+
+
+def test_a_pending_file_from_before_counting_keys_still_reads(h, world):
+  s3, ddb = world
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb, clock=NOW - 3))
+  s3.objects[PENDING] = json.dumps({"keys": [key("B", "Waiting")]}).encode()
+  ddb.add_album("B", "Waiting")
+  assert h.handler({"pending": True}, None, Deps(s3, ddb))["built"] == 1
 
 
 def test_a_failing_user_doesnt_stop_the_pending_pass(h, world):

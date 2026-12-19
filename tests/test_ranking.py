@@ -237,3 +237,22 @@ def test_group_link_names_come_from_the_first_member_in_page_order():
     chart, _ = group_core.build_group_chart(stores, items, group_id="g", name="G", year=YEAR, now=0)
     (a,) = chart["albums"]
     assert a["lastfm"] == "1989 (Taylor's Version) [Deluxe]"  # alice's, though bob's store came first
+
+
+def test_a_group_counts_uncounted_dated_albums_as_deep_cuts_not_top_pending():
+  # AOTY-124: a group chart has no pending index to rebuild it when a count lands, so an album dated
+  # the year with no count is "pending" (the quiet "still counting deep cuts…") but not pending_top.
+  import group_core
+
+  import sync_core
+  from common.albumkey import album_key, join_key
+
+  counted, uncounted = join_key(album_key("A", "Counted")), join_key(album_key("B", "Uncounted"))
+  s = sync_core.new_store(YEAR)
+  s["weeks"]["0"] = {"to": 0, "fetched_at": 0, "plays": {counted: 8, uncounted: 4}}
+  for k, name in ((counted, "Counted"), (uncounted, "Uncounted")):
+    s["albums"][k] = {"artist": "x", "album": name, "mbid": "", "image": ""}
+  items = {counted: {"year": YEAR, "tracks": 4, "tracks_type": "Album"}, uncounted: {"year": YEAR}}
+  chart, _ = group_core.build_group_chart({"alice": s}, items, group_id="g", name="G", year=YEAR, now=0)
+  assert chart["pending"] == 1 and chart["pending_top"] == 0
+  assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Counted"]

@@ -20,7 +20,8 @@ can say "3 of 8 still loading".
 group chart.json (version 1):
   {"version", "kind": "group", "id", "name", "year", "generated_at", "top", "featured",
    "members": [usernames, ready ones, page order], "waiting": n, "unavailable": n,
-   "pending": albums not yet dated, "pending_top": those in some member's top 150,
+   "pending": albums not yet dated, plus those dated the year with no track count yet (AOTY-124),
+   "pending_top": undated ones in some member's top 150,
    "weighted_min_listeners",
    "albums": [{"artist", "album", "lastfm", "plays", "listeners", "by": {member index: plays},
                "tracks", "single", "art", "fallbacks": [...]}],
@@ -145,6 +146,10 @@ def build_group_chart(stores, items, *, group_id, name, year, waiting=0, unavail
   for store in stores.values():
     top.update(chart_core.top_keys(chart_core.year_plays(store)))
   pending_top = sum(1 for k in top if k not in items)
+  # Albums dated the year with no track count yet (AOTY-124) count toward "pending" only: the quiet
+  # "deep cuts" line. A group has no pending index of its own to rebuild it when they land, so a
+  # "still checking…" could otherwise sit there until the next member build.
+  counting = chart_core.counting_keys(played, items, year)
   chart = {
     "version": GROUP_VERSION,
     "kind": "group",
@@ -157,7 +162,7 @@ def build_group_chart(stores, items, *, group_id, name, year, waiting=0, unavail
     "members": members,
     "waiting": waiting,
     "unavailable": unavailable,
-    "pending": len(pending),
+    "pending": len(pending) + len(counting),
     "pending_top": pending_top,
     "weighted_min_listeners": WEIGHTED_MIN_LISTENERS,
     "albums": albums,
