@@ -277,7 +277,7 @@ def test_a_sync_event_writes_the_chart_with_no_cache(h, world):
   assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Known"]
   assert chart["pending"] == 1
   assert s3.meta[CHART] == {"ContentType": "application/json", "CacheControl": "no-cache"}
-  assert s3.json(PENDING) == {"keys": [key("B", "Waiting")], "tracks": []}
+  assert s3.json(PENDING) == {"keys": [key("B", "Waiting")], "tracks": [], "top": [key("B", "Waiting")]}
   assert ddb.users["alice"]["chart_built_at"] == NOW
   assert ddb.users["alice"]["chart_pending"] == 1
 
@@ -594,7 +594,7 @@ def test_a_chart_waiting_on_a_track_count_rebuilds_only_once_it_lands(h, world):
   chart = s3.json(CHART)
   assert [chart["albums"][i]["album"] for i, _ in chart["rankings"]["album"]] == ["Known"]
   assert chart["pending"] == 1 and chart["pending_top"] == 1
-  assert s3.json(PENDING) == {"keys": [], "tracks": [key("B", "Waiting")]}
+  assert s3.json(PENDING) == {"keys": [], "tracks": [key("B", "Waiting")], "top": [key("B", "Waiting")]}
   assert ddb.users["alice"]["chart_pending"] == 1
 
   out = h.handler({"pending": True}, None, Deps(s3, ddb))
@@ -1546,3 +1546,99 @@ def test_a_created_window_is_then_kept_fresh_by_its_members_syncs(h):
   ddb.users["bob"]["sync_finished_at_2020"] = NOW + 10  # bob's 2020 synced again
   h.handler({"username": "bob", "year": 2020, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 20))
   assert json.loads(gmeta(ddb)["charts"])[0]["read_at"] > read
+
+
+# ---- the pending pass's rate (AOTY-139) ----------------------------------------------------------
+
+
+def _cold(s3, loc):
+  """Make every pending key cold (past the chart's top), as a since-release chart's tail is."""
+  s3.objects[loc] = json.dumps({**s3.json(loc), "top": []}).encode()
+
+
+def test_a_cold_tail_landing_waits_for_the_floor_a_top_one_doesnt(h, world):
+  s3, ddb = world
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb))  # waiting on "Waiting"
+  _cold(s3, PENDING)
+  ddb.add_album("B", "Waiting")
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))
+  assert out["built"] == 0 and out["pending_deferred"] == 1
+  assert ddb.users["alice"]["pending_gsi"] == "1"  # still marked: a later pass comes back
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + h.PENDING_COLD_S + 1))
+  assert out["built"] == 1 and "Waiting" in [a["album"] for a in s3.json(CHART)["albums"]]
+
+
+def test_a_top_landing_or_a_file_from_before_rebuilds_at_once(h, world):
+  s3, ddb = world
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb))
+  assert s3.json(PENDING)["top"] == [key("B", "Waiting")]  # in the top 150
+  ddb.add_album("B", "Waiting")
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))["built"] == 1
+  # A pending file from before AOTY-139 (no "top") counts every key as top.
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("A", "Known"): 9, ("B", "Waiting"): 4})
+  ddb.add_album("A", "Known")
+  ddb.users["alice"] = {"username": "alice"}
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb))
+  s3.objects[PENDING] = json.dumps({"keys": [key("B", "Waiting")], "tracks": []}).encode()
+  ddb.add_album("B", "Waiting")
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))["built"] == 1
+
+
+def test_a_deferred_chart_reads_only_its_top_keys(h, world):
+  s3, ddb = world
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb))
+  _cold(s3, PENDING)
+  before = ddb.batch_gets
+  h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))
+  assert ddb.batch_gets == before  # nothing in top: no lookups at all
+
+
+def _member_rebuilt_with_group(h, group_cold):
+  """alice's 2026 chart and the group's both wait on alice's "New"; then the lane dates it."""
+  s3, ddb = group_world()
+  s3.put_store({("A", "Shared"): 5, ("B", "Mine"): 50, ("N", "New"): 7}, username="alice")
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  if group_cold:
+    _cold(s3, gpending(2026))
+  ddb.add_album("N", "New")
+  return s3, ddb
+
+
+def test_a_rebuilt_members_marked_group_is_left_to_the_group_pass(h):
+  s3, ddb = _member_rebuilt_with_group(h, group_cold=True)
+  assert gmeta(ddb)["pending_gsi"] == "1"
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))
+  assert out["built"] == 1 and out.get("groups_built", 0) == 0  # alice's chart; the group's cold change waits
+  assert out["pending_deferred"] == 1
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + h.GROUP_PENDING_MIN_S + 1))
+  assert out.get("groups_built", 0) == 1
+
+
+def test_a_settled_group_isnt_rebuilt_but_a_legacy_one_is(h):
+  s3, ddb = group_world()
+  s3.put_store({("A", "Shared"): 5, ("B", "Mine"): 50, ("N", "New"): 7}, username="alice")
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))  # alice waits on "New"
+  ddb.add_album("N", "New")
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))  # the group, built after: waits on nothing
+  assert "pending_gsi" not in gmeta(ddb)
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60)).get("groups_built", 0) == 0
+  # The same with a group whose index predates AOTY-132 (empty): its charts are rebuilt as before.
+  s3, ddb = group_world()
+  s3.put_store({("A", "Shared"): 5, ("B", "Mine"): 50, ("N", "New"): 7}, username="alice")
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  ddb.add_album("N", "New")
+  assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60)).get("groups_built", 0) == 1
+
+
+def test_the_chart_builder_has_a_scheduled_pending_pass(h):
+  tf = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "schedule.tf").read_text()
+  block = " ".join(
+    tf.split('resource "aws_scheduler_schedule" "chart_pending"')[1].split("\nresource ")[0].split()
+  )
+  assert 'arn = aws_lambda_function.fn["chart"].arn' in block and "jsonencode({ pending = true })" in block
+  policy = " ".join(
+    tf.split('data "aws_iam_policy_document" "mb_schedule"')[1].split("\nresource ")[0].split()
+  )
+  assert 'aws_lambda_function.fn["chart"].arn' in policy

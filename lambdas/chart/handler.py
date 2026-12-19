@@ -85,6 +85,12 @@ GROUP_PENDING_INDEX = "pending"
 # once; one whose changes are only in the cold tail at most this often (a 25-member since-release
 # build is the costliest build there is, and the cold tail moves on nearly every mb poke).
 GROUP_PENDING_MIN_S = 300
+# The user pending pass's cold-tail floors (AOTY-139): a chart whose only new albums are past its top
+# waits this long after its last read before rebuilding. Since release longer: its page never says "still
+# checking" for cold albums (pending_top counts hot and counting keys only), and it's the costly build
+# (staging: one 1944/all chart, 15,784 undated, was rebuilt 33 times in 2 hours).
+PENDING_COLD_S = 600
+PENDING_COLD_ALL_S = 1800
 
 
 class Deps:
@@ -164,14 +170,21 @@ def handler(event, context, deps=None):
       _guarded(
         deps, row["username"], totals, lambda r=row: _rebuild_pending(deps, r, totals, context, rebuilt)
       )
-    # Albums the mb lane just dated reach the groups too, each group once per run (AOTY-50).
-    done = _groups_with(deps, *rebuilt)
-    for group_id in done:
+    # Albums the mb lane just dated reach the groups too (AOTY-50), each group once per run. A group
+    # marked as waiting (AOTY-132) is left to the group pass and its own rule below, and one whose
+    # charts all wait on nothing is skipped (AOTY-139): only groups from before AOTY-132, with no
+    # pending fields in their index, keep the old rebuild-everything.
+    marked = set(_pending_groups(deps))
+    done = []
+    for group_id in _groups_with(deps, *rebuilt):
+      if group_id in marked or not _legacy_group(deps, group_id):
+        continue
+      done.append(group_id)
       _guarded(deps, group_id, totals,
                lambda g=group_id: _group_charts(deps, g, None, 0, totals, context, all_charts=True))  # fmt: skip
     # Then every group whose own charts wait on albums (AOTY-132), through the groups table's sparse
     # GSI: a past year's or since-release group chart often has no member chart behind it to do it.
-    for group_id in _pending_groups(deps):
+    for group_id in sorted(marked):
       if group_id in done or not _time_left(context):
         continue
       _guarded(deps, group_id, totals, lambda g=group_id: _rebuild_pending_group(deps, g, totals, context))
@@ -300,17 +313,16 @@ def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
   full = _get_user(deps, username)
   index = _load_index(deps, username, full)
   did = False
+  now_ms = int(deps.clock() * 1000)
   for chart_id, entry in sorted(index.items()):
     if not _time_left(context):
       break
     if entry.get("stale") or entry.get("pending"):
-      undated, counting = _load_pending(deps, username, *chart_id)
-      if (
-        entry.get("stale")
-        or not (undated or counting)
-        or (undated and _get_items(deps, undated, keys_only=True))
-        or (counting and any("tracks" in it for it in _get_items(deps, counting).values()))
-      ):
+      floor = PENDING_COLD_ALL_S if chart_id[1] else PENDING_COLD_S
+      decision = _should_rebuild(deps, entry, _load_pending(deps, username, *chart_id), floor, now_ms)
+      if decision == "deferred":
+        _bump(totals, "pending_deferred")  # the mark stays: a later pass (or the schedule) comes back
+      elif decision:
         _count(totals, build(deps, username, full, chart_id, index, totals, lookups=False))
         did = True
         continue
@@ -321,6 +333,46 @@ def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
   _save_index(deps, username, index)
   if did and rebuilt is not None:
     rebuilt.append(username)
+
+
+def _should_rebuild(deps, entry, waits, floor_s, now_ms):
+  """The pending pass's rule for one chart (users and groups; AOTY-124, AOTY-132, AOTY-139): True to
+  rebuild, False when nothing it waits on has landed, "deferred" when only its cold tail may have.
+
+  waits: (undated, counting, top or None). Stale, or waiting on nothing (an old file), rebuilds. A
+  landed key in `top` (None: every key is) rebuilds at once; any landed key does once the chart's
+  read_at (ms) is floor_s old. Until then only the top keys are read, so a deferral costs a few
+  lookups, not one per undated album."""
+  if entry.get("stale"):
+    return True
+  undated, counting, top = waits
+  if not (undated or counting):
+    return True
+  old = now_ms - int(entry.get("read_at") or 0) >= floor_s * 1000
+  if old or top is None:
+    return bool(_landed(deps, undated, counting))
+  top = set(top)
+  if _landed(deps, [k for k in undated if k in top], [k for k in counting if k in top]):
+    return True
+  return "deferred" if (set(undated) | set(counting)) - top else False
+
+
+def _landed(deps, undated, counting):
+  """The undated keys that have an albums item now, and the counting keys whose item has a count."""
+  landed = set(_get_items(deps, undated, keys_only=True)) if undated else set()
+  if counting:
+    landed |= {k for k, it in _get_items(deps, counting).items() if "tracks" in it}
+  return landed
+
+
+def _legacy_group(deps, group_id):
+  """True for a group whose charts index predates AOTY-132 (empty, or entries with no pending field):
+  a member's rebuild still rebuilds all of its charts. A group built since tracks what it waits on."""
+  meta, _ = _load_group(deps, group_id)
+  if meta is None:
+    return False
+  index = _group_index(meta)
+  return not index or not all("pending" in e for e in index.values())
 
 
 def _count(totals, built):
@@ -414,10 +466,16 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, None, card)
   else:
     _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals)
-  # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124).
+  # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124):
+  # at once for a "top" one, later for the cold tail (AOTY-139). Top: undated keys among the chart's
+  # top keys (what sync sent to mb-hot), and every counting key (each is dated the chart's year and
+  # can rank, as pending_top counts them).
+  hot_set = hot if hot is not None else set(core.top_keys(plays))
+  top = sorted({k for k in undated if k in hot_set} | set(counting))
   _put_json(
-    deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_), {"keys": undated, "tracks": counting}
-  )
+    deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_),
+    {"keys": undated, "tracks": counting, "top": top},
+  )  # fmt: skip
   pending = len(undated) + len(counting)
   if all_:
     # The window's status reads this (api_core.window_status): building until it's newer.
@@ -649,16 +707,12 @@ def _rebuild_pending_group(deps, group_id, totals, context=None):
   for (year, all_), entry in sorted(waiting.items()):
     if not _time_left(context):
       return
-    if not entry.get("stale"):
-      undated, counting, top = _load_group_pending(deps, group_id, year, all_)
-      landed = set(_get_items(deps, undated, keys_only=True)) if undated else set()
-      if counting:
-        landed |= {k for k, it in _get_items(deps, counting).items() if "tracks" in it}
-      if (undated or counting) and not landed:
-        continue
-      recent = now_ms - int(entry.get("read_at") or 0) < GROUP_PENDING_MIN_S * 1000
-      if landed and recent and not landed & set(top):
-        continue  # only the cold tail moved, and this chart was read moments ago
+    waits = _load_group_pending(deps, group_id, year, all_)
+    decision = _should_rebuild(deps, entry, waits, GROUP_PENDING_MIN_S, now_ms)
+    if decision == "deferred":
+      _bump(totals, "pending_deferred")
+    if decision is not True:
+      continue
     built = build_group(deps, group_id, year, totals=totals, all_=all_)
     _count(totals, built)
     if built:
@@ -1005,21 +1059,22 @@ def _load_store(deps, username, year):
 
 
 def _load_pending(deps, username, year, all_=False):
-  """(undated keys, counting keys). A file written before AOTY-124 has no "tracks"."""
+  """(undated keys, counting keys, top keys or None). A file written before AOTY-124 has no "tracks";
+  one written before AOTY-139 has no "top" (None: every key counts as top, as before)."""
   body = _get_object(deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_))
   if not body:
-    return [], []
+    return [], [], None
   saved = json.loads(body)
-  return saved.get("keys") or [], saved.get("tracks") or []
+  return saved.get("keys") or [], saved.get("tracks") or [], saved.get("top")
 
 
 def _load_group_pending(deps, group_id, year, all_=False):
   """(undated keys, counting keys, top keys) from a group chart's pending file; empty when none."""
   body = _get_object(deps, deps.env["STORE_BUCKET"], group_pending_key(group_id, year, all_))
   if not body:
-    return [], [], []
+    return [], [], None
   saved = json.loads(body)
-  return saved.get("keys") or [], saved.get("tracks") or [], saved.get("top") or []
+  return saved.get("keys") or [], saved.get("tracks") or [], saved.get("top")
 
 
 def _put_json(deps, bucket, key, obj, **extra):
@@ -1252,8 +1307,9 @@ GROUP_FIELDS = (
   "groups_coalesced",
   "group_seconds_max",
   "group_members_max",
-  "groups_pending_built",
-)  # the last: the group pass's builds (AOTY-132)
+  "groups_pending_built",  # the group pass's builds (AOTY-132)
+  "pending_deferred",  # user and group charts whose cold-tail rebuild waits (AOTY-139)
+)
 
 
 def _tag(username):
