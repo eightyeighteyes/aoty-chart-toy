@@ -47,6 +47,9 @@ from common.mbmatch import pick_release, pick_release_group, release_clause, rg_
 MB_BATCH_SIZE = 20  # release groups per search (AOTY-10: fastest of 10/20/40)
 INDEX_FINAL_DAYS = 30  # a year that ended this long before the dump was made is final in it (AOTY-138)
 OLD_YEARS = 2  # an untrusted hit at least this many years old is used for a past key (AOTY-138)
+# A cold past-year album's count waits for the release dump (AOTY-141), but not forever: once its item is
+# this old, sync's next weekly re-send gets the live lookup (a null settles one nothing can count).
+COLD_LIVE_AFTER_S = 3 * 86400
 MB_TRACK_BATCH_SIZE = 10  # releases per search: each album has many editions
 RG_LIMIT, RG_RETRY_LIMIT = 100, 25
 REL_LIMIT, REL_RETRY_LIMIT = 100, 50
@@ -74,7 +77,7 @@ def is_past(years, dump_time):
 
 
 def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=None, previous=None,
-            msg_years=None, tracks_only=None, dump_time=None, recheck=None):  # fmt: skip
+            msg_years=None, tracks_only=None, dump_time=None, recheck=None, hot=None):  # fmt: skip
   """Resolve a batch of queue messages (dicts with artist_key, title_key, artist, album, mbid).
 
   previous: key -> the stored albums-table item (plain values), for re-checked albums.
@@ -86,6 +89,8 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
     year search); only the track lookup runs, and the item is written back with the count added.
   dump_time (AOTY-138): when the release index's dump was made (epoch seconds), or None to never
     treat a key as past. recheck: keys with a re-check message in the batch, which are never past.
+  hot (AOTY-141): the keys that came from mb-hot. A year a message names gets a live count only for
+    those (a year's top 150): the rest wait for the release dump. None: every key, as before.
   """
   unique = {}
   for a in albums:
@@ -154,13 +159,16 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
 
   def wants(a):
     """Track counts are for albums a chart can rank: the default and current years, an album dated
-    a year its messages name, a track-only album, and any album that already has a count (a
-    re-check must never drop one: the write replaces the whole item)."""
+    a year its messages name that came hot (AOTY-141: cold ones wait for the release dump), a
+    track-only album, and any album that already has a count (a re-check must never drop one: the
+    write replaces the whole item)."""
     k = key_of(a)
     year = (years.get(k) or {}).get("year")
     if not year:
       return False
-    if year in wanted or k in tracks_only or year in msg_years.get(k, ()):
+    if year in wanted or k in tracks_only:
+      return True
+    if year in msg_years.get(k, ()) and (hot is None or k in hot):
       return True
     return "tracks" in (previous.get(k) or {})
 

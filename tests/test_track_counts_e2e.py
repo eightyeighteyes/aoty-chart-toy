@@ -355,6 +355,27 @@ def run_line(handlers, aws):
   return before, chart_of(aws)
 
 
+def dump_answer(handlers, aws, i, tracks=10, at=NOW):
+  """The release dump task's answer for album i (AOTY-125's mb-cold message), through the lane, then
+  the chart builder's pokes, at clock `at` (AOTY-141: past years' cold counts come this way)."""
+  _, mb_h, chart_h = handlers
+  a, t = split_key(key(i))
+  artist, album = name(i)
+  aws.send_message_batch("q/cold", [{"Id": "d", "MessageBody": json.dumps({
+    "artist_key": a, "title_key": t, "artist": artist, "album": album, "mbid": "",
+    "dump_tracks": {"rg_mbid": f"rg-{i}", "tracks": tracks, "type": "Album"}})}])  # fmt: skip
+  clock = Clock()
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+                      clock=lambda: at, mono=clock, sleep=lambda s: None)  # fmt: skip
+  aws.take("mb")
+  mb_h.handler({}, Context(clock), mb_deps)
+  chart_deps = chart_h.Deps(
+    s3=aws, ddb=aws, env=ENV, clock=lambda: at, mono=lambda: 0.0, sleep=lambda s: None
+  )
+  for poke in aws.take("chart") or [{"pending": True}]:
+    chart_h.handler(poke, None, chart_deps)
+
+
 # ---- tests ------------------------------------------------------------------------------------
 
 
@@ -362,14 +383,22 @@ def test_an_album_dated_the_year_past_rank_150_gets_a_count_and_ranks(handlers):
   aws = world(200, {1: True, 3: False, 180: False})  # 3 (top 150) and 180 (the tail) never counted
   before, after = run_line(handlers, aws)
 
-  # The sync's chart: the uncounted ones read as singles, but the chart says it's still checking.
+  # The sync's chart: the uncounted ones read as singles. It's "still checking" its top (3); 180, in
+  # the tail, waits quietly (AOTY-141).
   assert ranked(before) == ["Album 001"]
-  assert before["pending_top"] == 2 and before["pending"] == 2
-  # The lane counted both, from both queues, and the pending pass rebuilt the chart.
+  assert before["pending_top"] == 1 and before["pending"] == 2
+  # The lane counted 3 live (it came hot); 180 came cold and waits for the release dump's count.
   assert all(not aws.queues[q] for q in aws.queues)
-  assert aws.albums[split_key(key(180))]["tracks"] == {"N": "10"}
-  assert ranked(after) == ["Album 001", "Album 003", "Album 180"]
-  assert after["pending_top"] == 0 and after["pending"] == 0
+  assert "tracks" not in aws.albums[split_key(key(180))]
+  assert ranked(after) == ["Album 001", "Album 003"]
+  assert after["pending_top"] == 0 and after["pending"] == 1
+  # The dump task's answer reaches the chart through the lane; the cold change waits its floor (AOTY-139).
+  chart_h = handlers[2]
+  dump_answer(handlers, aws, 180, at=NOW + chart_h.PENDING_COLD_S + 1)
+  final = chart_of(aws)
+  assert aws.albums[split_key(key(180))]["tracks_source"] == {"S": "dump"}
+  assert ranked(final) == ["Album 001", "Album 003", "Album 180"]
+  assert final["pending_top"] == 0 and final["pending"] == 0
   assert aws.users["alice"]["chart_pending_2019"] == 0  # a year's own field (common/yearfields)
 
 
@@ -443,9 +472,13 @@ def test_a_group_chart_of_the_year_fills_in_when_its_counts_land(handlers):
   for poke in pokes:
     chart_h.handler(poke, None, chart_deps)
   after = json.loads(aws.objects[path])
-  assert [after["albums"][i]["album"] for i, _ in after["rankings"]["album"]] == ["Album 001", "Album 003",
+  assert [after["albums"][i]["album"] for i, _ in after["rankings"]["album"]] == ["Album 001", "Album 003"]
+  assert after["pending_top"] == 0 and after["pending"] == 1  # 180 waits for the dump (AOTY-141)
+  dump_answer(handlers, aws, 180, at=NOW + chart_h.GROUP_PENDING_MIN_S + 1)
+  final = json.loads(aws.objects[path])
+  assert [final["albums"][i]["album"] for i, _ in final["rankings"]["album"]] == ["Album 001", "Album 003",
                                                                                     "Album 180"]  # fmt: skip
-  assert after["pending_top"] == 0 and after["pending"] == 0
+  assert final["pending_top"] == 0 and final["pending"] == 0
   assert "pending_gsi" not in aws.groups[("group#crew", "meta")]
 
 

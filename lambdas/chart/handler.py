@@ -539,11 +539,10 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
   else:
     _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals)
   # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124):
-  # at once for a "top" one, later for the cold tail (AOTY-139). Top: undated keys among the chart's
-  # top keys (what sync sent to mb-hot), and every counting key (each is dated the chart's year and
-  # can rank, as pending_top counts them).
+  # at once for a "top" one, later for the cold tail (AOTY-139). Top: undated and counting keys among
+  # the chart's top keys (what sync sent to mb-hot), as pending_top counts them (AOTY-141).
   hot_set = hot if hot is not None else set(core.top_keys(plays))
-  top = sorted({k for k in undated if k in hot_set} | set(counting))
+  top = sorted(k for k in {*undated, *counting} if k in hot_set)
   _put_json(
     deps, deps.env["STORE_BUCKET"], pending_key(username, year, all_),
     {"keys": undated, "tracks": counting, "top": top},
@@ -851,7 +850,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     return False
   started = deps.mono()
   read_at = int(deps.clock() * 1000)
-  stores, waiting, unavailable, images, floors = {}, 0, 0, {}, []
+  stores, waiting, unavailable, images, floors, hot = {}, 0, 0, {}, [], set()
   for member in members:
     if not USERNAME_RE.match(member):
       continue
@@ -864,6 +863,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     elif all_:  # since release: this member's years merged, then dropped (memory: 25 members x years)
       mine = [st for st in (_load_store(deps, member, y) for y in _listening_years(row, year, now)) if st]
       store = core.merge_stores(mine, year) if mine else None
+      hot |= core.hot_keys(mine) if mine else set()  # what sync sent hot, for pending_top (AOTY-141)
     else:
       store = _load_store(deps, member, year)
     if state == "unavailable":
@@ -880,7 +880,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   chart, (undated, counting, top) = group_core.build_group_chart(
     stores, items, group_id=group_id, name=str(meta.get("name") or ""), year=year,
     waiting=waiting, unavailable=unavailable, now=int(deps.clock()), images=images,
-    theme=meta.get("theme"), background=meta.get("background"),
+    theme=meta.get("theme"), background=meta.get("background"), hot=hot if all_ else None,
   )  # fmt: skip
   core.with_earliest(chart, core.earliest_year(items, int(deps.clock()), known=floors))
   chart["all"] = bool(all_)

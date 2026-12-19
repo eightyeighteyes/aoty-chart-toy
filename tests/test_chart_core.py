@@ -329,3 +329,12 @@ def test_pending_top_waits_only_on_albums_sent_hot():
   assert core.pending_top(plays, {}) == 5
   assert core.pending_top(plays, {}, hot={"k0", "k1"}) == 2
   assert core.hot_keys([year_store(2020, {("A", "X"): 3})]) == {key("A", "X")}
+
+
+def test_pending_top_counts_uncounted_albums_only_in_the_top():
+  """AOTY-141: an album dated the year waiting on its count is "still checking" only in the top 150;
+  past years' cold counts come from the release dump, quietly."""
+  plays = {f"k{i:03d}": 1000 - i for i in range(200)}
+  items = {k: {} for k in plays}
+  assert core.pending_top(plays, items, counting=["k010", "k180"]) == 1
+  assert core.pending_top(plays, items, counting=["k180"]) == 0

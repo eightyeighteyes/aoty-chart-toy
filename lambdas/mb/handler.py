@@ -182,7 +182,7 @@ def run(deps, context):
             "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "index_fallbacks": 0,
             "tracks_reused": 0, "tracks_only": 0, "written": 0, "chart_pokes": 0,
             "dump_tracks": 0, "dump_skipped": 0, "dump_s": 0.0,
-            "index_final_misses": 0, "index_old_trusted": 0}  # fmt: skip
+            "index_final_misses": 0, "index_old_trusted": 0, "tracks_deferred": 0}  # fmt: skip
   queues = [("hot", deps.env["MB_HOT_URL"]), ("cold", deps.env["MB_COLD_URL"])]
   out_of_time = False
   year_from_index, index_age = _open_index(deps, totals)
@@ -405,9 +405,31 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None)
   # album another message dated first, and sync's tracks_only re-sends.
   check = [k for k in handles if k not in recheck]
   stored = _get_items(deps, [k for k in check if k in msg_years])
-  tracks_only = {k: it for k, it in stored.items() if needs_tracks(it) and it.get("year") in msg_years[k]}
+  # A past year's cold album waits for the release dump's count (AOTY-141): it's live only when it came
+  # hot (a year's top 150), is the default or current year, or has waited COLD_LIVE_AFTER_S already.
+  now = deps.clock()
+  live_years = {default_year(now), current_year(now)}
+  hot = set(handles) if msgs and msgs[0][1] == deps.env["MB_HOT_URL"] else set()
+
+  def count_now(k, it):
+    return (k in hot or it.get("year") in live_years
+            or now - int(it.get("looked_up_at") or 0) >= core.COLD_LIVE_AFTER_S)  # fmt: skip
+
+  tracks_only = {k: it for k, it in stored.items()
+                 if needs_tracks(it) and it.get("year") in msg_years[k] and count_now(k, it)}  # fmt: skip
+  totals["tracks_deferred"] += sum(
+    1
+    for k, it in stored.items()
+    if needs_tracks(it) and it.get("year") in msg_years[k] and k not in tracks_only
+  )
   done = set(_get_items(deps, [k for k in check if k not in msg_years], keys_only=True))
   done |= set(stored) - set(tracks_only)
+  # A deferred cold count whose dump answer came in the same batch: write it now, free (AOTY-141).
+  waiting_dump = {k: dump[k] for k in done & set(dump) if k in stored and needs_tracks(stored[k])}
+  if waiting_dump:
+    _write_dump_counts(deps, waiting_dump, handles, totals)
+    done -= set(waiting_dump)
+    albums = [a for a in albums if core.key_of(a) not in waiting_dump]
   totals["already_resolved"] += len(done)
   _delete(deps, [h for k in done for h in handles[k]])
   albums = [a for a in albums if core.key_of(a) not in done]
@@ -427,10 +449,18 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None)
     tracks_only=tracks_only,
     dump_time=dump_time,
     recheck=recheck,  # a re-check is never a past key's final answer (AOTY-138)
+    hot=hot,  # only these get a live count for a year their messages name (AOTY-141)
   )
   if result.stats.get("index_errors"):
     log.warning("%d release index lookups failed; those albums went to the live search",
                 result.stats["index_errors"])  # fmt: skip
+  # An album dated in this batch that gets no live count (a past year's cold one, AOTY-141) takes the
+  # dump's answer from the same batch, when it's for the release group the lane just matched.
+  for k, item in result.items.items():
+    d = dump.get(k)
+    if d and "tracks" not in item and item.get("rg_mbid") == d["rg_mbid"]:
+      item.update(tracks=d["tracks"], tracks_type=d["type"], tracks_source="dump")
+      totals["dump_tracks"] += 1
   _write(deps, list(result.items.values()))
   totals["written"] += len(result.items)
   _delete(deps, [h for k in result.items for h in handles[k]])
@@ -573,6 +603,8 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     # answer is also counted in IndexUntrusted.
     "index_final_misses": totals["index_final_misses"],
     "index_old_trusted": totals["index_old_trusted"],
+    # Past years' cold counts left to the release dump (AOTY-141): a plain field.
+    "tracks_deferred": totals["tracks_deferred"],
     "tracks_only": totals["tracks_only"],  # a plain field, not a metric (AOTY-36)
     # Counts written from the release dump, and dump messages dropped (AOTY-125): plain fields.
     "dump_tracks": totals["dump_tracks"],

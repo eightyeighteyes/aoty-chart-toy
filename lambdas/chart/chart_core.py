@@ -79,15 +79,18 @@ def top_keys(plays, n=HOT_N):
   return [k for k, _ in sorted(plays.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
 
 
-def pending_top(plays, items, n=HOT_N, hot=None):
-  """Undated albums among the top n. Only these can move a chart much; the cold tail behind them
-  fills the shared albums table quietly, so pages show "still checking" only while this is > 0.
+def pending_top(plays, items, n=HOT_N, hot=None, counting=()):
+  """Undated albums among the top n, and those dated the year still waiting on a track count
+  (`counting`, AOTY-124). Only these can move a chart much; the cold tail behind them fills in quietly
+  (past years' cold counts come from the release dump, AOTY-141), so pages show "still checking" only
+  while this is > 0.
 
   hot (a since-release chart, AOTY-119): the keys sync actually sent to mb-hot, the union of each
   listening year's own top n. An album that's only in the summed top n went cold, so it isn't
   waited on.
   """
-  return sum(1 for k in top_keys(plays, n) if k not in items and (hot is None or k in hot))
+  counting = set(counting)
+  return sum(1 for k in top_keys(plays, n) if (k not in items or k in counting) and (hot is None or k in hot))
 
 
 def merge_stores(stores, year):
@@ -209,9 +212,9 @@ def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=No
   """(chart dict, (undated keys, counting keys)) for one user. display_name falls back to the username.
 
   Pending (AOTY-124): "pending" counts both the undated keys and the counting ones (dated the year,
-  no track count yet); "pending_top" is the undated top-n rule plus every counting key, since each
-  is dated the chart's year and can rank, so the page says "still checking" rather than showing a
-  short chart as final.
+  no track count yet); "pending_top" is both among the top n (AOTY-141: it counted every counting key
+  until past years' cold counts moved to the release dump), so the page says "still checking" while
+  its top can still change, rather than showing a short chart as final.
 
   all_ (AOTY-119): a since-release chart; store is merge_stores' pseudo-store of the listening years
   `years`, and waiting_years the ones not synced yet (the page waits while there are any). hot: the
@@ -251,7 +254,7 @@ def build_chart(store, items, *, username, display_name, now, n=TOP_N, images=No
     "year": year,
     "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
     "pending": len(pending) + len(counting),
-    "pending_top": pending_top(plays, items, hot=hot) + len(counting),
+    "pending_top": pending_top(plays, items, hot=hot, counting=counting),
     "all": bool(all_),
     "top": n,
     "featured": FEATURED_N,

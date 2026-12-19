@@ -597,14 +597,41 @@ def test_a_null_count_is_done_and_never_looked_up_again(h):
   assert deps.mb.calls == [] and sqs.left("q/hot") == 0
 
 
-def test_a_cold_album_dated_its_message_year_gets_tracks(h):
-  """AOTY-124: a past year's tail goes cold with the store's year, and is counted like hot."""
-  deps, sqs, clock = world(h, years={"Tail": "2019-04-01", "Cat": "1994-04-01"})
+def test_a_past_years_hot_album_is_counted_live_and_a_cold_one_waits_for_the_dump(h):
+  """AOTY-141 (was AOTY-124's "cold is counted like hot"): a year's top 150 comes hot and is counted
+  live; its cold tail is dated but left to the release dump's count."""
+  deps, sqs, clock = world(h, years={"Top": "2019-04-01", "Tail": "2019-04-01", "Cat": "1994-04-01"})
+  sqs.send("q/hot", {**msg("Top"), "year": 2019})
+  h.handler({}, Context(clock, 900), deps)
   sqs.send("q/cold", {**msg("Tail"), "year": 2019})
   sqs.send("q/cold", {**msg("Cat"), "year": 2019})
   h.handler({}, Context(clock, 900), deps)
-  assert deps.ddb.items[("artist", "tail")]["tracks"] == {"N": "10"}
-  assert "tracks" not in deps.ddb.items[("artist", "cat")]
+  assert deps.ddb.items[("artist", "top")]["tracks"] == {"N": "10"}
+  assert deps.ddb.items[("artist", "tail")]["year"] == {"N": "2019"}
+  assert (
+    "tracks" not in deps.ddb.items[("artist", "tail")] and "tracks" not in deps.ddb.items[("artist", "cat")]
+  )
+
+
+def test_the_default_years_cold_album_is_still_counted_live(h):
+  deps, sqs, clock = world(h, years={"Now": "2026-04-01"})
+  sqs.send("q/cold", {**msg("Now"), "year": 2026})
+  h.handler({}, Context(clock, 900), deps)
+  assert deps.ddb.items[("artist", "now")]["tracks"] == {"N": "10"}
+
+
+def test_a_cold_count_the_dump_never_gave_goes_live_after_three_days(h, capsys):
+  """The bound (AOTY-141): sync's weekly re-send of a cold album still uncounted, once its item is 3
+  days old, gets the live lookup; a fresher one is left to the dump and counted as deferred."""
+  fresh = {**stored(2019, "rg-f"), "title_key": {"S": "fresh"}, "looked_up_at": {"N": str(NOW - 3600)}}
+  old = {**stored(2019, "rg-o"), "title_key": {"S": "old"}, "looked_up_at": {"N": str(NOW - 4 * 86400)}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "fresh"): fresh, ("artist", "old"): old}))
+  sqs.send("q/cold", {**msg("Fresh"), "year": 2019, "tracks_only": True})
+  sqs.send("q/cold", {**msg("Old"), "year": 2019, "tracks_only": True})
+  out = h.handler({}, Context(clock, 900), deps)
+  assert "tracks" in deps.ddb.items[("artist", "old")] and "tracks" not in deps.ddb.items[("artist", "fresh")]
+  assert out["tracks_deferred"] == 1 and sqs.left("q/cold") == 0
+  assert emf(capsys)["tracks_deferred"] == 1
 
 
 def test_a_cold_track_only_message_gets_only_the_count(h):
@@ -672,7 +699,9 @@ def test_a_key_with_a_sync_message_in_the_same_batch_takes_the_usual_path(h):
   sqs.send("q/cold", {**msg("Both"), "year": 2019})
   h.handler({}, Context(clock, 900), deps)
   item = deps.ddb.items[("artist", "both")]
-  assert item["tracks"] == {"N": "10"} and item["tracks_source"] == {"S": "musicbrainz"}
+  # A past year's cold album takes no live count now (AOTY-141): the dump's answer in the same batch
+  # is used, for the release group the lane just matched.
+  assert item["tracks"] == {"N": "11"} and item["tracks_source"] == {"S": "dump"}
   assert sqs.left("q/cold") == 0
 
 
@@ -715,3 +744,14 @@ def test_a_past_years_miss_costs_no_musicbrainz_request_and_is_counted(h, capsys
   sqs.send("q/cold", msg("Gone") | {"year": 2026})
   h.handler({}, Context(clock, 900), deps)
   assert deps.mb.calls  # the default year's miss still goes live
+
+
+def test_a_deferred_cold_count_takes_the_dumps_answer_in_the_same_batch(h):
+  item = {**stored(2019, "rg-t"), "title_key": {"S": "tail"}, "looked_up_at": {"N": str(NOW - 3600)}}
+  deps, sqs, clock = world(h, ddb=FakeDDB({("artist", "tail"): item}))
+  sqs.send("q/cold", {**msg("Tail"), "year": 2019, "tracks_only": True})
+  sqs.send("q/cold", dump_msg("Tail", "rg-t", tracks=9))
+  h.handler({}, Context(clock, 900), deps)
+  written = deps.ddb.items[("artist", "tail")]
+  assert written["tracks"] == {"N": "9"} and written["tracks_source"] == {"S": "dump"}
+  assert deps.mb.calls == [] and sqs.left("q/cold") == 0
