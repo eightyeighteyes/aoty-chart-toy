@@ -356,7 +356,7 @@ def _build_requested(deps, username, year, event, totals, context=None):
       index.setdefault(chart_id, {}).update(stale=True)  # the pending pass rebuilds it
       changed = True
       continue
-    built = build(deps, username, row, chart_id, index, totals, lookups=first)
+    built = build(deps, username, row, chart_id, index, totals, lookups=first, context=context if first else None)
     _count(totals, built)
     changed, first = changed or built, False
   if changed:
@@ -451,47 +451,60 @@ def _count(totals, built):
   totals["built" if built else "skipped"] += 1
 
 
-def _cover_images(deps, username, store, items, now, totals=None, lookups=True):
-  """{key: album.getInfo cover} for shown albums whose scrobbles carried none.
-
-  Looks up at most COVER_LOOKUPS per build and for at most COVER_BUDGET_S, in chart order, so
-  the top of the chart is covered first; the next build continues. COVER_WORKERS lookups run at
-  once (AOTY-153); nothing new starts past the budget, and those in flight finish. Answers ("none" included)
-  are cached per user (AOTY-119: one cache serves every year and window); a failed request isn't,
-  so it's retried. lookups=False uses the cache only (a dependent rebuild, to keep the run short).
-  """
+def _cover_todo(deps, username, store, items, now, lookups=True):
+  """(the user's cover cache, the keys to look up): shown albums whose scrobbles carried no cover and
+  the cache has no fresh answer for, in chart order, at most COVER_LOOKUPS. None to look up when
+  lookups=False (a dependent rebuild, to keep the run short) or there's no Last.fm client. Answers
+  ("none" included) are cached per user (AOTY-119: one cache serves every year and window)."""
   cache = _load_covers(deps, username, store.get("year"))
-  todo = (
-    core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS] if lookups else []
-  )
-  if todo and deps.lastfm is not None:
-    meta, stop_at, changed = store.get("albums", {}), deps.mono() + COVER_BUDGET_S, False
-    pending, inflight = iter(todo), {}  # inflight: future -> key
-    with ThreadPoolExecutor(max_workers=COVER_WORKERS) as pool:
-      while True:
-        # Refill lazily, in chart order, so the budget stops new work (those in flight finish).
-        while len(inflight) < COVER_WORKERS and deps.mono() < stop_at:
-          k = next(pending, None)
-          if k is None:
-            break
-          m = meta.get(k, {})
-          inflight[pool.submit(deps.lastfm.album_image, m.get("artist", ""), m.get("album", ""))] = k
-        if not inflight:
+  if not lookups or deps.lastfm is None:
+    return cache, []
+  return cache, core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS]
+
+
+def _cover_deadline(deps, context):
+  """The monotonic time the cover pass stops submitting at: COVER_BUDGET_S, or less when the Lambda
+  has under that left past TIME_MARGIN_MS (AOTY-152). None when there's no time for it at all."""
+  budget = COVER_BUDGET_S
+  if context is not None:
+    budget = min(budget, (context.get_remaining_time_in_millis() - TIME_MARGIN_MS) / 1000)
+  return deps.mono() + budget if budget > 0 else None
+
+
+def _look_up_covers(deps, username, store, cache, todo, now, stop_at, totals=None):
+  """album.getInfo for each key in todo, into cache, until stop_at (deps.mono()).
+
+  COVER_WORKERS lookups run at once (AOTY-153), submitted lazily in chart order, so the top of the
+  chart is covered first and the next build continues; nothing new starts past stop_at, and those in
+  flight finish. A failed request isn't cached, so it's retried. The cache is saved if it changed."""
+  meta, changed = store.get("albums", {}), False
+  pending, inflight = iter(todo), {}  # inflight: future -> key
+  with ThreadPoolExecutor(max_workers=COVER_WORKERS) as pool:
+    while True:
+      while len(inflight) < COVER_WORKERS and deps.mono() < stop_at:
+        k = next(pending, None)
+        if k is None:
           break
-        done, _ = wait(inflight, return_when=FIRST_COMPLETED)
-        for f in done:  # only this thread writes the cache and the totals
-          k = inflight.pop(f)
-          try:
-            url = f.result()
-          except Exception as e:  # LastfmError or the network: not cached, so the next build retries
-            log.warning("cover lookup failed: %s", getattr(e, "code", type(e).__name__))
-            continue
-          cache[k] = {"url": url, "at": now}
-          changed = True
-          if totals is not None:
-            totals["covers"] = totals.get("covers", 0) + 1
-    if changed:
-      _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username), {"version": 1, "covers": cache})
+        m = meta.get(k, {})
+        inflight[pool.submit(deps.lastfm.album_image, m.get("artist", ""), m.get("album", ""))] = k
+      if not inflight:
+        break
+      done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+      for f in done:  # only this thread writes the cache and the totals
+        k = inflight.pop(f)
+        try:
+          url = f.result()
+        except Exception as e:  # LastfmError or the network: not cached, so the next build retries
+          log.warning("cover lookup failed: %s", getattr(e, "code", type(e).__name__))
+          continue
+        cache[k] = {"url": url, "at": now}
+        changed = True
+        _bump(totals, "covers")
+  if changed:
+    _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username), {"version": 1, "covers": cache})
+
+
+def _cover_urls(cache):
   return {k: v["url"] for k, v in cache.items() if v.get("url")}
 
 
@@ -501,10 +514,11 @@ def _listening_years(row, year, now):
   return list(range(first, current_year(now) + 1))
 
 
-def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
+def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, context=None):
   """One user chart, (year, all). False when there's nothing to build: no store for a listened chart
   (never synced), or none of a since-release chart's years synced yet. index (the user's charts
-  index) gets the chart's entry; the caller saves it."""
+  index) gets the chart's entry; the caller saves it. context: the Lambda's, which caps the cover pass
+  to the time left (None: COVER_BUDGET_S)."""
   year, all_ = chart_id
   index = {} if index is None else index
   now = int(deps.clock())
@@ -524,7 +538,11 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     years, waiting, hot = None, None, None
   plays = core.year_plays(store)
   items = _get_items(deps, sorted(plays), totals)
-  images = _cover_images(deps, username, store, items, now, totals, lookups)
+  cache, todo = _cover_todo(deps, username, store, items, now, lookups)
+  stop_at = _cover_deadline(deps, context) if todo else None
+  if stop_at is not None:
+    _look_up_covers(deps, username, store, cache, todo, now, stop_at, totals)
+  images = _cover_urls(cache)
   chart, (undated, counting) = core.build_chart(
     store, items, username=username, display_name=row.get("display_name"), now=now, images=images,
     theme=row.get("theme"), background=row.get("background"), all_=all_, years=years,
@@ -645,7 +663,8 @@ def rebuild_all(deps, username, totals, context=None):
     if n and not _time_left(context):
       index[chart_id]["stale"] = True
       continue
-    _count(totals, build(deps, username, row, chart_id, index, totals, lookups=n == 0))
+    _count(totals, build(deps, username, row, chart_id, index, totals, lookups=n == 0,
+                         context=context if n == 0 else None))  # fmt: skip
   _save_index(deps, username, index)
 
 
