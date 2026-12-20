@@ -1730,3 +1730,28 @@ def test_terraform_runs_the_chart_builder_from_its_fifo_queue(h):
   alarms = (root / "alarms.tf").read_text()
   assert "chart-event-age" not in alarms and "chart-events-dropped" not in alarms
   assert "QueueName = aws_sqs_queue.chart.name" in alarms and "aws_sqs_queue.chart_dlq_fifo.name" in alarms
+
+
+def test_the_async_chart_path_is_retired(h):
+  """AOTY-145: the chart builder's invoke config, AOTY-140's chart-dlq and its drain are gone; the FIFO
+  queue's DLQ and mb's invoke config stay. Scans only .tf and .py files (docs may tell the history)."""
+  repo = Path(__file__).resolve().parent.parent
+  root = repo / "infra" / "modules" / "stack"
+  fn, queues, alarms = ((root / f).read_text() for f in ("functions.tf", "queues.tf", "alarms.tf"))
+  assert 'resource "aws_lambda_function_event_invoke_config" "chart"' not in fn
+  assert 'resource "aws_sqs_queue" "chart_failed"' not in fn
+  for base in (repo / "infra", repo / "lambdas"):
+    for path in [*base.rglob("*.tf"), *base.rglob("*.py")]:
+      if "node_modules" in path.parts or ".terraform" in path.parts:
+        continue
+      text = path.read_text()
+      for gone in ("chart_failed", "CHART_FAILED_URL", '-chart-dlq"'):
+        assert gone not in text, f"{path.relative_to(repo)} still names {gone}"
+  for gone in ("_drain_failed", "_failed_target", "_failed_label", "FAILED_PER_RUN"):
+    assert not hasattr(h, gone)
+  with pytest.raises(TypeError):
+    h.Deps(s3=None, ddb=None, env={}, sqs=object())  # nothing to drain with
+  # Kept: mb's invoke config, the FIFO queue's DLQ and its alarm.
+  assert 'resource "aws_lambda_function_event_invoke_config" "mb"' in fn
+  assert 'resource "aws_sqs_queue" "chart_dlq_fifo"' in queues
+  assert "aws_sqs_queue.chart_dlq_fifo.name" in alarms
