@@ -278,6 +278,14 @@ code and checks `<api_endpoint>/toys/aoty-sandbox/api/health`. GitHub only lists
 `workflow_dispatch` once the workflow is on `main`, but `--ref` runs the branch's own copy of
 `deploy.yml` and `infra/`. So IAM is the only real guard, not the workflow.
 
+**When it's required (AOTY-148):** any infra change that AWS validates only at apply time: event
+source mappings, reserved or maximum concurrency, invoke configs and destinations, new resource
+types. CI's `terraform validate` and the PR's plan can't catch these. AOTY-144's first merge (#136)
+failed staging's CD with `MaximumConcurrency: 2 is greater than Function Reserved Concurrency: 1`,
+and staging's chart queue had no consumer for about 20 minutes until #137. The deploy needs a
+reviewer, so a factory PR lists it in its Manual Test Plan and isn't merged until it's done. An AWS
+rule a review asserts or denies isn't proof; sandbox is.
+
 **From a laptop (admin credentials):**
 
 ```sh
