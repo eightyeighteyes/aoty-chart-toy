@@ -606,8 +606,9 @@ Notes:
     `building` for up to `BUILDING_MAX` if opened then; opening it syncs it as the requested chart.
   - The current year is never settled, so its poke still rebuilds everything (follow-up).
   - EMF plain fields: sync's `unchanged`, the chart line's `unchanged_pokes` and `dependents_skipped`.
-- **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups; dependents use
-  cached covers and build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
+- **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups (published once
+  before them, AOTY-152; the pass is capped to the time left past 60 s); dependents use cached covers and
+  build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
   and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass
   finds users through the sparse GSI (AOTY-127, below) and rebuilds stale charts and ones whose pending
   keys now have items. A 22-year, 5,000-albums-a-year since-release build is ~1.6 s of CPU (fakes).
@@ -650,15 +651,40 @@ Notes:
   no art for many small Bandcamp-only releases, which Last.fm has.
 - **Cover lookups run 3 at once (AOTY-153, 2026-12-20).** Serial, at ~0.55 s a call, a first
   since-release chart spent most of its time here.
-  - `_cover_images` keeps at most `COVER_WORKERS` (3) in flight, submitting lazily in chart order
-    and checking the budget before each submit (lookups in flight finish). Only the main thread
-    writes the cache and `totals`; a raising lookup is logged and not cached, as before.
+  - `_look_up_covers` (`_cover_images` until AOTY-152) keeps at most `COVER_WORKERS` (3) in flight,
+    submitting lazily in chart order and checking the deadline before each submit (lookups in flight
+    finish). Only the main thread writes the cache and `totals`; a raising lookup is logged and not
+    cached, as before.
   - `lastfm.Client` is thread-safe: `_pace` reserves the next slot under a lock and sleeps outside
     it (one thread paces as before); `calls` is counted under the lock.
   - The chart's client uses `COVER_MIN_INTERVAL` (0.2 s), a 5/s ceiling from this Lambda, since
     the default 0.5 s lock would cap 3 workers at serial speed. Sync (2 workers at 0.5 s) and the
     mb lane keep theirs, and all share one API key: sync overlapping a build can briefly top 5/s.
   - Expect ~2.5-3x on a heavy first chart, not 3x or more; staging measures it (`ChartSeconds`).
+- **Publish before covers (AOTY-152, 2026-12-20, user decision: tiles first, then covers).** A first
+  past-year or since-release chart used to paint only after the whole cover pass (up to 90 s) and a card
+  render.
+  - With lookups due, `build` writes chart.json first with the covers it has (cached, the CAA front, the
+    artist-name tile) and `"covers_pending": true`, then the pending file and the users row (the
+    `preview` REMOVE included: once, here), all before any `album_image` call. After the lookups it
+    writes chart.json again (the legacy copy too) with no flag, then only the built-at field
+    (`chart_built_at[_Y]` or `all_built_at_X`). The second write always happens once the flag is set,
+    even when nothing was found, so the flag always clears.
+  - **The second write's stamp is `max(clock, first + 1)`**, for `generated_at` and the row alike: the
+    page refetches when the stamp passes its chart's `generated_at` (whole seconds). The index entry's
+    `built_at` follows.
+  - **The row goes before the preview**, so the first paint never waits on the card Lambda.
+  - **One card per build.** When the #1's own cover is among the lookups (`top_pending`), the card is
+    drawn after them. A new chart (not in the index) gets a bare og.html first, so a known link never
+    403s; an indexed chart keeps its og.html until the card is drawn (Discord caches embeds for days).
+  - **The pass is capped to the time left:** `min(COVER_BUDGET_S, remaining - TIME_MARGIN_MS)`
+    (`_cover_deadline`). With none left it's dropped (no flag, one write); the next build continues it.
+  - The page polls every 3 s while the chart on screen has the flag (web/CLAUDE.md, "Pages keep
+    checking"). A warm cache, dependents, groups, restyles and the pending pass are one write, as before.
+  - The charts index is saved once, at the end of `_build_requested`, as before: only the builder reads
+    it. A Lambda that dies inside the cover pass loses that entry until the next visit.
+  - EMF plain field `covers_late` (second writes); the log line gives the seconds to each write.
+  - Preview: `serve_shell.py`, `user/latecovers1`.
 - **Cover hosts vs the CSP** (found in sandbox, 2026-11-22: every cover showed as a tile):
   getRecentTracks serves covers from `lastfm-img.freetls.fastly.net`, but kamp.fm's CSP allows
   only `lastfm.freetls.fastly.net` (same paths), so `cover()` rewrites the host. CAA redirects

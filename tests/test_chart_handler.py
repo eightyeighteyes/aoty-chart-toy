@@ -2046,3 +2046,229 @@ def test_an_unchanged_group_visit_to_a_window_the_group_hasnt_got_builds_nothing
     settled_poke({"year": 2019, "all": True, "origin": "group"}), None, Deps(s3, ddb, clock=NOW + 20)
   )
   assert out.get("built", 0) == 0 and gpath(2019, True) not in s3.objects  # the visit's create makes it
+
+
+# ---- publish before covers (AOTY-152) -------------------------------------------------------------
+
+CAA = "https://coverartarchive.org/"
+
+
+def logged(s3, ddb, fm=None, card=None):
+  """One ordered log of chart.json and og.html puts, users-row updates (a snapshot of the row after
+  each, and the fields it REMOVEd), cover lookups and card invokes."""
+  events = []
+  put, update = s3.put_object, ddb.update_item
+
+  def put_object(Bucket, Key, Body, **kw):
+    put(Bucket, Key, Body, **kw)
+    if Key.endswith("chart.json"):
+      events.append(("put", Key, json.loads(Body)))
+    elif Key.endswith("og.html"):
+      events.append(("og", Key, Body.decode()))
+
+  def update_item(**kw):
+    update(**kw)
+    if kw["TableName"] == "users":
+      names = kw.get("ExpressionAttributeNames") or {}
+      removed = [v for k, v in names.items() if k.startswith("#r")]
+      events.append(("row", dict(ddb.users[kw["Key"]["username"]["S"]]), removed))
+
+  s3.put_object, ddb.update_item = put_object, update_item
+  if fm is not None:
+    image = fm.album_image
+
+    def album_image(artist, album):
+      events.append(("lookup", album))
+      return image(artist, album)
+
+    fm.album_image = album_image
+  if card is not None:
+    invoke = card.invoke
+
+    def logged_invoke(**kw):
+      events.append(("card", json.loads(kw["Payload"])["chart"]))
+      return invoke(**kw)
+
+    card.invoke = logged_invoke
+  return events
+
+
+def first(events, kind, pred=lambda e: True):
+  return next((i for i, e in enumerate(events) if e[0] == kind and pred(e)), None)
+
+
+def last(events, kind):
+  return max((i for i, e in enumerate(events) if e[0] == kind), default=None)
+
+
+def puts(events, loc):
+  return [e[2] for e in events if e[0] == "put" and e[1] == loc[1]]
+
+
+def test_a_new_chart_is_published_before_its_cover_lookups_then_again_with_covers(h, world):
+  # The ticket's test. Positive control: on the code before AOTY-152 there's one put, after the lookups.
+  s3, ddb = world
+  fm = FakeLastfm({"Known": LFM.format("k")})
+  events = logged(s3, ddb, fm)
+  out = h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=fm))
+  assert out["built"] == 1 and out["covers"] == 1
+  charts = puts(events, CHART)
+  assert len(charts) == 2
+  lookup = first(events, "lookup")
+  assert first(events, "put", lambda e: e[1] == CHART[1]) < lookup
+  assert first(events, "row", lambda e: "chart_built_at" in e[1]) < lookup
+  assert max(i for i, e in enumerate(events) if e[0] == "put" and e[1] == CHART[1]) > last(events, "lookup")
+  before, after = charts
+  assert before["covers_pending"] is True and "covers_pending" not in after
+  known = lambda c: next(a for a in c["albums"] if a["album"] == "Known")  # noqa: E731
+  assert known(before)["art"].startswith(CAA)  # the rg_mbid's CAA front until Last.fm answers
+  assert known(after)["art"] == "https://lastfm.freetls.fastly.net/i/u/300x300/k.jpg"
+  assert before["generated_at"] != after["generated_at"] and before["rankings"] == after["rankings"]
+  assert ddb.users["alice"]["chart_built_at"] == NOW + 1  # strictly newer: the page refetches
+  # The status is never ahead of the object: the second put comes before the second stamp.
+  second_put = max(i for i, e in enumerate(events) if e[0] == "put" and e[1] == CHART[1])
+  assert first(events, "row", lambda e: e[1].get("chart_built_at") == NOW + 1) > second_put
+  # The per-year copy of the default chart (R5) is rewritten too.
+  assert [c.get("covers_pending") for c in puts(events, path(2026))] == [True, None]
+  index = json.loads(s3.objects[("store", "users/alice/charts.json")])["charts"]
+  assert index[0]["built_at"] == NOW + 1
+
+
+def test_a_warm_cover_cache_publishes_once(h, world, capsys):
+  s3, ddb = world
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=FakeLastfm({"Known": LFM.format("k")})))
+  capsys.readouterr()
+  fm = FakeLastfm()
+  events = logged(s3, ddb, fm)
+  h.handler(
+    {"username": "alice", "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 10, lastfm_client=fm)
+  )
+  assert fm.calls == [] and len(puts(events, CHART)) == 1
+  assert "covers_pending" not in s3.json(CHART) and ddb.users["alice"]["chart_built_at"] == NOW + 10
+  line = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")][-1]
+  assert line["covers_late"] == 0
+
+
+def test_the_metric_line_counts_a_late_cover_write(h, world, capsys):
+  s3, ddb = world
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=FakeLastfm({"Known": LFM.format("k")})))
+  line = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")][-1]
+  assert line["covers_late"] == 1 and "covers_late" not in {
+    m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]
+  }
+
+
+def test_the_first_visit_wall_is_removed_once_before_any_lookup(h, world):
+  s3, ddb = world
+  ddb.users["alice"]["preview"] = '{"wall":[]}'
+  fm = FakeLastfm({"Known": LFM.format("k")})
+  events = logged(s3, ddb, fm)
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=fm))
+  removes = [i for i, e in enumerate(events) if e[0] == "row" and "preview" in e[2]]
+  assert len(removes) == 1 and removes[0] < first(events, "lookup")
+  assert "preview" not in ddb.users["alice"]
+
+
+def test_a_top_album_waiting_on_its_cover_gets_one_card_after_the_lookups(h, world):
+  s3, ddb = world
+  fm, card = FakeLastfm({"Known": LFM.format("k")}), FakeCardLambda(drawn())
+  events = logged(s3, ddb, fm, card)
+  h.handler({"username": "alice"}, None, with_card(Deps(s3, ddb, lastfm_client=fm), card))
+  (i,) = [n for n, e in enumerate(events) if e[0] == "card"]
+  assert i > last(events, "lookup")
+  assert events[i][1]["albums"][0]["art"].startswith("https://lastfm.freetls.fastly.net/")
+  # A new chart still gets its preview page before the lookups (R2: a known link never 403s), bare.
+  bare = first(events, "og", lambda e: e[1] == OG[1])
+  assert bare < first(events, "lookup") and "og.png" not in events[bare][2]
+  for loc in (OG, path(2026, name="og.html")):
+    assert "og.png" in s3.objects[loc].decode()  # the legacy and per-year pages share the one card
+
+
+def test_an_indexed_charts_preview_is_left_alone_until_its_card_is_drawn(h, world):
+  # R2: a working card is never replaced by a bare cover (Discord caches embeds for days).
+  s3, ddb = world
+  h.handler({"username": "alice"}, None, with_card(Deps(s3, ddb), FakeCardLambda(drawn())))  # no Last.fm
+  assert "og.png" in s3.objects[OG].decode()
+  fm, card = FakeLastfm({"Known": LFM.format("k")}), FakeCardLambda(drawn())
+  events = logged(s3, ddb, fm, card)
+  h.handler({"username": "alice", "requested_at": NOW + 5}, None,
+            with_card(Deps(s3, ddb, clock=NOW + 10, lastfm_client=fm), card))  # fmt: skip
+  lookup = first(events, "lookup")
+  assert lookup is not None and first(events, "og") > lookup and first(events, "card") > lookup
+  assert len(card.calls) == 1 and "og.png" in s3.objects[OG].decode()
+
+
+def test_a_top_album_with_its_cover_gets_its_card_at_the_first_write(h, world):
+  s3, ddb = world
+  ddb.add_album("B", "Waiting")  # ranked below Known, with no cover anywhere yet
+  store = json.loads(gzip.decompress(s3.objects[("store", "users/alice/2026/weeks.json.gz")]))
+  store["albums"][key("A", "Known")]["image"] = LFM.format("scrobbled")
+  s3.objects[("store", "users/alice/2026/weeks.json.gz")] = gzip.compress(json.dumps(store).encode())
+  fm, card = FakeLastfm({"Waiting": LFM.format("w")}), FakeCardLambda(drawn())
+  events = logged(s3, ddb, fm, card)
+  h.handler({"username": "alice"}, None, with_card(Deps(s3, ddb, lastfm_client=fm), card))
+  assert fm.calls == ["Waiting"] and len(card.calls) == 1
+  assert first(events, "card") < first(events, "lookup")
+  assert len(puts(events, CHART)) == 2
+  for loc in (OG, path(2026, name="og.html")):
+    assert "og.png" in s3.objects[loc].decode()
+
+
+def test_out_of_time_the_cover_pass_is_dropped_and_the_chart_written_once(h, world):
+  s3, ddb = world
+
+  class Short:
+    def get_remaining_time_in_millis(self):
+      return h.TIME_MARGIN_MS - 1
+
+  fm = FakeLastfm({"Known": LFM.format("k")})
+  events = logged(s3, ddb, fm)
+  h.handler({"username": "alice"}, Short(), Deps(s3, ddb, lastfm_client=fm))
+  assert fm.calls == [] and len(puts(events, CHART)) == 1 and "covers_pending" not in s3.json(CHART)
+  assert ddb.users["alice"]["chart_built_at"] == NOW
+
+
+def test_the_cover_pass_stops_at_the_lambdas_time_and_still_clears_the_flag(h, monkeypatch):
+  monkeypatch.setattr(h, "COVER_WORKERS", 1)  # exact accounting needs one lookup at a time
+  s3, ddb = _many(200)
+  ddb.users["alice"] = {"username": "alice"}
+  mono = Mono()
+
+  class Draining:
+    def get_remaining_time_in_millis(self):
+      return h.TIME_MARGIN_MS + 10_000 - int(mono.t * 1000)  # 10 s to spare, running down
+
+  fm = FakeLastfm(mono=mono, cost=1.0)
+  events = logged(s3, ddb, fm)
+  h.handler({"username": "alice"}, Draining(), Deps(s3, ddb, lastfm_client=fm, mono=mono))
+  assert len(fm.calls) == 10  # nothing submitted past the deadline
+  charts = puts(events, CHART)
+  assert len(charts) == 2 and charts[0]["covers_pending"] is True and "covers_pending" not in charts[1]
+
+
+def test_with_no_cover_found_the_second_write_still_clears_the_flag(h, world):
+  s3, ddb = world
+  fm = FakeLastfm()
+  events = logged(s3, ddb, fm)
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=fm))
+  charts = puts(events, CHART)
+  assert fm.calls == ["Known"] and len(charts) == 2 and "covers_pending" not in charts[1]
+  assert ddb.users["alice"]["chart_built_at"] == NOW + 1
+
+
+@pytest.mark.parametrize("chart, field", [
+  ({"year": 2020, "all": True}, "all_built_at_2020"),  # since release
+  ({"year": 2020}, "chart_built_at_2020"),  # a listened year that isn't the default
+])  # fmt: skip
+def test_any_year_and_window_publishes_before_its_covers(h, chart, field):
+  s3, ddb = history_world()
+  fm = FakeLastfm({"X": LFM.format("x")})
+  events = logged(s3, ddb, fm)
+  h.handler({"username": "alice", "year": 2020, "chart": chart}, None, Deps(s3, ddb, lastfm_client=fm))
+  loc = path(2020, chart.get("all", False))
+  charts = puts(events, loc)
+  assert len(charts) == 2 and charts[0]["covers_pending"] is True and "covers_pending" not in charts[1]
+  assert first(events, "put", lambda e: e[1] == loc[1]) < first(events, "lookup")
+  assert first(events, "row", lambda e: field in e[1]) < first(events, "lookup")
+  assert ddb.users["alice"][field] == NOW + 1
+  assert CHART not in s3.objects  # not the default chart: no legacy copy

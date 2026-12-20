@@ -750,6 +750,13 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
 - Deliberate stops with no checking: POST sync 404 or refusal, status 404. A first session's dating
   keeps its progress banner, as before.
 - Group pages already re-read every 60 s while `waiting || pending`, with no cap.
+- **Covers on their way (AOTY-152):** a new chart is written before its cover lookups with
+  `covers_pending`, then again with the covers. While the chart on screen has the flag, `watchSync` polls
+  every 3 s (`fv.coversPollMs`), clearing the banner, and consults it before every stop (idle, the dating
+  cap, the timeout), so a past year with nothing pending still sees the second write. It's keyed on the
+  chart's own `generated_at` + 3 minutes, so a chart left flagged by a build that died costs nothing on
+  later visits. The swap is the usual in-place repaint; "album of the year" re-reads the new #1 cover.
+  `test_build_shell` has the wiring guard. Preview: `serve_shell.py`, `user/latecovers1`.
 - `test_build_shell` has the wiring guard (`test_a_chart_still_being_checked_keeps_the_page_watching`).
 
 ## The page for any year (AOTY-118, 2026-12-18)

@@ -28,7 +28,9 @@ chart.json (CHART_VERSION 1):
    "earliest_year"?: the earliest release year among the user's dated albums so far, the year
      picker's floor; absent while none is dated (AOTY-116, see earliest_year),
    "all": since release (plays from year to now, summed) or listened that year (AOTY-119),
-   "years"?: a since-release chart's listening years, "waiting_years"?: those not synced yet}
+   "years"?: a since-release chart's listening years, "waiting_years"?: those not synced yet,
+   "covers_pending"?: true on a chart written before its cover lookups; the handler sets it, and
+     rewrites the chart without it once they're done (AOTY-152)}
 albums holds each album once, only if the ranking shows it, by plays. "album" is the root title
 shown (base_title); "lastfm" is the Last.fm album name the store kept for the key, which the page
 links to (AOTY-43): the root title can be another album's page ("1989 (Taylor's Version)" vs

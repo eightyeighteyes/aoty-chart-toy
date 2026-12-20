@@ -33,11 +33,18 @@ Requests:
 A build:
   1. Loads s3://$STORE_BUCKET/users/<u>/<year>/weeks.json.gz (no store: nothing to build).
   2. BatchGets the albums items for every key the user played this year.
-  3. Looks up album.getInfo covers for shown albums whose scrobbles carried none (cached in
-     users/<u>/<year>/chart_covers.json; at most COVER_LOOKUPS per build).
-  4. Writes s3://$SITE_BUCKET/$SITE_PREFIX/data/users/<u>/chart.json with Cache-Control no-cache,
+  3. Writes s3://$SITE_BUCKET/$SITE_PREFIX/data/users/<u>/chart.json with Cache-Control no-cache,
      and users/<u>/<year>/chart_pending.json (the keys still pending) in the store bucket.
-  5. Sets chart_built_at and chart_pending on the users row.
+  4. Sets chart_built_at and chart_pending on the users row, then writes the link preview.
+  5. Looks up album.getInfo covers for shown albums whose scrobbles carried none (cached in
+     users/<u>/chart_covers.json; at most COVER_LOOKUPS per build, the requested chart only).
+
+Publish before covers (AOTY-152): when step 5 has lookups to make, the first chart.json carries
+"covers_pending": true, and after the lookups the chart is written again with the new covers, a
+generated_at and built-at stamp at least a second newer, and no flag (even when nothing was found).
+The page polls while the chart on screen has the flag. One card per build: when the #1 itself waits
+on a lookup, the card is drawn after it (a new chart gets a bare og.html first; an indexed one keeps
+its page until then).
 
 The pending pass Queries the users table's sparse `pending` GSI (AOTY-127): rows carry
 pending_gsi = "1" while pending_charts > 0 (_save_index sets and removes it), so a pass reads only
@@ -280,6 +287,7 @@ def _guarded(deps, username, totals, fn):
 # the page (AOTY-118) and kamp-site (AOTY-121) move to the per-year paths.
 
 TIME_MARGIN_MS = 60_000  # leave this much of the Lambda's time when starting another build
+_DRAW = object()  # _put_preview's "draw a card" (rather than one already drawn, or None)
 
 
 def _chart_of(event, year, now):
@@ -356,7 +364,9 @@ def _build_requested(deps, username, year, event, totals, context=None):
       index.setdefault(chart_id, {}).update(stale=True)  # the pending pass rebuilds it
       changed = True
       continue
-    built = build(deps, username, row, chart_id, index, totals, lookups=first)
+    built = build(
+      deps, username, row, chart_id, index, totals, lookups=first, context=context if first else None
+    )
     _count(totals, built)
     changed, first = changed or built, False
   if changed:
@@ -451,47 +461,60 @@ def _count(totals, built):
   totals["built" if built else "skipped"] += 1
 
 
-def _cover_images(deps, username, store, items, now, totals=None, lookups=True):
-  """{key: album.getInfo cover} for shown albums whose scrobbles carried none.
-
-  Looks up at most COVER_LOOKUPS per build and for at most COVER_BUDGET_S, in chart order, so
-  the top of the chart is covered first; the next build continues. COVER_WORKERS lookups run at
-  once (AOTY-153); nothing new starts past the budget, and those in flight finish. Answers ("none" included)
-  are cached per user (AOTY-119: one cache serves every year and window); a failed request isn't,
-  so it's retried. lookups=False uses the cache only (a dependent rebuild, to keep the run short).
-  """
+def _cover_todo(deps, username, store, items, now, lookups=True):
+  """(the user's cover cache, the keys to look up): shown albums whose scrobbles carried no cover and
+  the cache has no fresh answer for, in chart order, at most COVER_LOOKUPS. None to look up when
+  lookups=False (a dependent rebuild, to keep the run short) or there's no Last.fm client. Answers
+  ("none" included) are cached per user (AOTY-119: one cache serves every year and window)."""
   cache = _load_covers(deps, username, store.get("year"))
-  todo = (
-    core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS] if lookups else []
-  )
-  if todo and deps.lastfm is not None:
-    meta, stop_at, changed = store.get("albums", {}), deps.mono() + COVER_BUDGET_S, False
-    pending, inflight = iter(todo), {}  # inflight: future -> key
-    with ThreadPoolExecutor(max_workers=COVER_WORKERS) as pool:
-      while True:
-        # Refill lazily, in chart order, so the budget stops new work (those in flight finish).
-        while len(inflight) < COVER_WORKERS and deps.mono() < stop_at:
-          k = next(pending, None)
-          if k is None:
-            break
-          m = meta.get(k, {})
-          inflight[pool.submit(deps.lastfm.album_image, m.get("artist", ""), m.get("album", ""))] = k
-        if not inflight:
+  if not lookups or deps.lastfm is None:
+    return cache, []
+  return cache, core.cover_lookups(core.shown_keys(store, items), store, cache, now)[:COVER_LOOKUPS]
+
+
+def _cover_deadline(deps, context):
+  """The monotonic time the cover pass stops submitting at: COVER_BUDGET_S, or less when the Lambda
+  has under that left past TIME_MARGIN_MS (AOTY-152). None when there's no time for it at all."""
+  budget = COVER_BUDGET_S
+  if context is not None:
+    budget = min(budget, (context.get_remaining_time_in_millis() - TIME_MARGIN_MS) / 1000)
+  return deps.mono() + budget if budget > 0 else None
+
+
+def _look_up_covers(deps, username, store, cache, todo, now, stop_at, totals=None):
+  """album.getInfo for each key in todo, into cache, until stop_at (deps.mono()).
+
+  COVER_WORKERS lookups run at once (AOTY-153), submitted lazily in chart order, so the top of the
+  chart is covered first and the next build continues; nothing new starts past stop_at, and those in
+  flight finish. A failed request isn't cached, so it's retried. The cache is saved if it changed."""
+  meta, changed = store.get("albums", {}), False
+  pending, inflight = iter(todo), {}  # inflight: future -> key
+  with ThreadPoolExecutor(max_workers=COVER_WORKERS) as pool:
+    while True:
+      while len(inflight) < COVER_WORKERS and deps.mono() < stop_at:
+        k = next(pending, None)
+        if k is None:
           break
-        done, _ = wait(inflight, return_when=FIRST_COMPLETED)
-        for f in done:  # only this thread writes the cache and the totals
-          k = inflight.pop(f)
-          try:
-            url = f.result()
-          except Exception as e:  # LastfmError or the network: not cached, so the next build retries
-            log.warning("cover lookup failed: %s", getattr(e, "code", type(e).__name__))
-            continue
-          cache[k] = {"url": url, "at": now}
-          changed = True
-          if totals is not None:
-            totals["covers"] = totals.get("covers", 0) + 1
-    if changed:
-      _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username), {"version": 1, "covers": cache})
+        m = meta.get(k, {})
+        inflight[pool.submit(deps.lastfm.album_image, m.get("artist", ""), m.get("album", ""))] = k
+      if not inflight:
+        break
+      done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+      for f in done:  # only this thread writes the cache and the totals
+        k = inflight.pop(f)
+        try:
+          url = f.result()
+        except Exception as e:  # LastfmError or the network: not cached, so the next build retries
+          log.warning("cover lookup failed: %s", getattr(e, "code", type(e).__name__))
+          continue
+        cache[k] = {"url": url, "at": now}
+        changed = True
+        _bump(totals, "covers")
+  if changed:
+    _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username), {"version": 1, "covers": cache})
+
+
+def _cover_urls(cache):
   return {k: v["url"] for k, v in cache.items() if v.get("url")}
 
 
@@ -501,10 +524,11 @@ def _listening_years(row, year, now):
   return list(range(first, current_year(now) + 1))
 
 
-def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
+def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, context=None):
   """One user chart, (year, all). False when there's nothing to build: no store for a listened chart
   (never synced), or none of a since-release chart's years synced yet. index (the user's charts
-  index) gets the chart's entry; the caller saves it."""
+  index) gets the chart's entry; the caller saves it. context: the Lambda's, which caps the cover pass
+  to the time left (None: COVER_BUDGET_S)."""
   year, all_ = chart_id
   index = {} if index is None else index
   now = int(deps.clock())
@@ -524,32 +548,39 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     years, waiting, hot = None, None, None
   plays = core.year_plays(store)
   items = _get_items(deps, sorted(plays), totals)
-  images = _cover_images(deps, username, store, items, now, totals, lookups)
-  chart, (undated, counting) = core.build_chart(
-    store, items, username=username, display_name=row.get("display_name"), now=now, images=images,
-    theme=row.get("theme"), background=row.get("background"), all_=all_, years=years,
-    waiting_years=waiting, hot=hot,
-  )  # fmt: skip
+  started = deps.mono()
+  # Publish before covers (AOTY-152): with a cover pass due, the chart is written first with the covers
+  # it has (cached ones, the CAA front, the artist-name tile), flagged covers_pending, and again with
+  # the new covers after the lookups. A warm cache is one write, as before.
+  cache, todo = _cover_todo(deps, username, store, items, now, lookups)
+  stop_at = _cover_deadline(deps, context) if todo else None
+  late = stop_at is not None
   # The year picker's floor (AOTY-116): this build's earliest dated album, kept on the row only
   # ever lowered, and published as the lower of the two.
   found = core.earliest_year(items, now)
   stored = row.get("earliest_year")
-  core.with_earliest(chart, core.earliest_year({}, now, known=[v for v in (found, stored) if v is not None]))
+  earliest = core.earliest_year({}, now, known=[v for v in (found, stored) if v is not None])
+
+  def assemble(at):
+    chart, waits = core.build_chart(
+      store, items, username=username, display_name=row.get("display_name"), now=at, images=_cover_urls(cache),
+      theme=row.get("theme"), background=row.get("background"), all_=all_, years=years,
+      waiting_years=waiting, hot=hot,
+    )  # fmt: skip
+    core.with_earliest(chart, earliest)
+    return chart, waits
+
+  chart, (undated, counting) = assemble(now)
   if found is not None and (not isinstance(stored, int) or found < stored):
     _lower_earliest(deps, username, found)
-  prefix = deps.env.get("SITE_PREFIX", "")
-  _put_json(
-    deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, year, all_), chart, CacheControl="no-cache"
-  )
+  ranked = chart["rankings"]["album"]
+  # The card shows the #1's cover (AOTY-91): one card per build, drawn once the #1 has its best cover.
+  top_pending = late and bool(ranked) and core.shown_keys(store, items)[ranked[0][0]] in set(todo)
+  if late:
+    chart["covers_pending"] = True
   is_default = chart_id == (default_year(now), False)
-  if is_default:
-    # The legacy path too, until the page and kamp-site use the per-year ones. One card serves both
-    # pages: it's drawn at the legacy og.png, which kamp-site's bots already read.
-    _put_json(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username), chart, CacheControl="no-cache")
-    card = _put_preview(deps, og_key(prefix, username), og.user_page, chart, totals)
-    _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, None, card)
-  else:
-    _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals)
+  new = chart_id not in index
+  _put_user_chart(deps, username, chart_id, chart, is_default)
   # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124):
   # at once for a "top" one, later for the cold tail (AOTY-139). Top: undated and counting keys among
   # the chart's top keys (what sync sent to mb-hot), as pending_top counts them (AOTY-141).
@@ -562,7 +593,8 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
   pending = len(undated) + len(counting)
   # Finished for the page (AOTY-142): nothing in the top still being checked, no listening year still
   # waiting, something ranked. A finished year is what a still-checking page offers instead.
-  ready = not chart.get("pending_top") and not chart.get("waiting_years") and bool(chart["rankings"]["album"])
+  ready = not chart.get("pending_top") and not chart.get("waiting_years") and bool(ranked)
+  # The row before the previews, so the first paint never waits on the card Lambda (AOTY-152).
   if all_:
     # The window's status reads this (api_core.window_status): building until it's newer.
     _update_user(deps, username, {f"all_built_at_{year}": now, f"all_ready_{year}": ready})
@@ -574,11 +606,58 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
     _update_user(deps, username, yf.fields({
       "chart_built_at": now, "chart_pending": pending, "chart_plays": sum(plays.values()), "chart_ready": ready,
       "chart_albums": len(plays), "chart_hits": core.year_hits(plays, items, year),
-    }, year), remove=("preview",) if is_default and chart["rankings"]["album"] else ())  # fmt: skip
+    }, year), remove=("preview",) if is_default and ranked else ())  # fmt: skip
   index[chart_id] = {"built_at": now, "read_at": read_at, "pending": pending}
-  log.info("chart %s %s%s: %d albums shown, %d undated, %d counting", _tag(username), year,
-           "/all" if all_ else "", len(chart["albums"]), len(undated), len(counting))  # fmt: skip
+  if not top_pending:
+    _put_user_previews(deps, username, chart_id, chart, is_default, totals)
+  elif new:
+    # A new chart's link must never 403 while its card waits on the #1's cover: a bare page now. An
+    # indexed chart keeps the page it has until the card is drawn (Discord caches embeds for days).
+    _put_user_previews(deps, username, chart_id, chart, is_default, totals, card=None)
+  log.info("chart %s %s%s: %d albums shown, %d undated, %d counting, written at %.1f s%s", _tag(username),
+           year, "/all" if all_ else "", len(chart["albums"]), len(undated), len(counting),
+           deps.mono() - started, f", {len(todo)} covers to look up" if late else "")  # fmt: skip
+  if late:
+    _look_up_covers(deps, username, store, cache, todo, now, stop_at, totals)
+    # Strictly newer than the first write, in generated_at and the built-at stamp alike: the page
+    # refetches when the stamp passes its chart's generated_at (whole seconds).
+    now2 = max(int(deps.clock()), now + 1)
+    chart, _ = assemble(now2)
+    _put_user_chart(deps, username, chart_id, chart, is_default)  # the object before the status
+    if all_:
+      _update_user(deps, username, {f"all_built_at_{year}": now2})
+    else:
+      _update_user(deps, username, yf.fields({"chart_built_at": now2}, year))
+    index[chart_id]["built_at"] = now2
+    if top_pending:
+      _put_user_previews(deps, username, chart_id, chart, is_default, totals)
+    _bump(totals, "covers_late")
+    log.info("chart %s %s%s: covers written at %.1f s", _tag(username), year, "/all" if all_ else "",
+             deps.mono() - started)  # fmt: skip
   return True
+
+
+def _put_user_chart(deps, username, chart_id, chart, is_default):
+  """chart.json at the chart's path, and for the default chart the legacy path too, until the page and
+  kamp-site use the per-year ones."""
+  prefix, (year, all_) = deps.env.get("SITE_PREFIX", ""), chart_id
+  _put_json(
+    deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, year, all_), chart, CacheControl="no-cache"
+  )
+  if is_default:
+    _put_json(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username), chart, CacheControl="no-cache")
+
+
+def _put_user_previews(deps, username, chart_id, chart, is_default, totals, card=_DRAW):
+  """The chart's og.html (and the default chart's legacy one). One card serves both of the default
+  chart's pages: it's drawn at the legacy og.png, which kamp-site's bots already read. card=None
+  writes the bare cover without drawing."""
+  prefix, (year, all_) = deps.env.get("SITE_PREFIX", ""), chart_id
+  if is_default:
+    card = _put_preview(deps, og_key(prefix, username), og.user_page, chart, totals, card)
+    _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, None, card)
+  else:
+    _put_preview(deps, og_key(prefix, username, year, all_), _user_page(per_year=True), chart, totals, card)
 
 
 def _user_page(per_year):
@@ -645,7 +724,8 @@ def rebuild_all(deps, username, totals, context=None):
     if n and not _time_left(context):
       index[chart_id]["stale"] = True
       continue
-    _count(totals, build(deps, username, row, chart_id, index, totals, lookups=n == 0))
+    _count(totals, build(deps, username, row, chart_id, index, totals, lookups=n == 0,
+                         context=context if n == 0 else None))  # fmt: skip
   _save_index(deps, username, index)
 
 
@@ -976,9 +1056,6 @@ def delete_group_chart(deps, group_id, year, charts=None):
     deps.s3.delete_object(Bucket=bucket, Key=og_html[: -len("og.html")] + "og.png")  # AOTY-91
   log.info("group %s: chart deleted", group_id)
   return True
-
-
-_DRAW = object()
 
 
 def _put_preview(deps, key, page, chart, totals=None, card=_DRAW):
@@ -1438,6 +1515,7 @@ GROUP_FIELDS = (
   "items_reused",  # albums keys answered from the run's cache (AOTY-150)
   "dependents_skipped",  # indexed user charts an unchanged settled poke didn't rebuild (AOTY-151)
   "unchanged_pokes",  # settled-year pokes whose sync changed nothing a chart reads (AOTY-151)
+  "covers_late",  # charts written a second time, with the covers their first write waited on (AOTY-152)
 )
 
 

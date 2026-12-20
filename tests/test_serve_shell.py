@@ -85,6 +85,23 @@ def test_nothing_ends_idle_with_every_album_checked_and_no_hits(ss):
   assert ss.fake_first_chart("nothing", T0, T0 + 50, "nothing-1")["rankings"]["album"] == []
 
 
+def test_latecovers_paints_tiles_then_the_same_chart_with_covers_while_idle(ss):
+  # AOTY-152's preview: idle with nothing pending throughout, so only the covers poll can see the swap.
+  assert ss.first_visit_kind("latecovers1") == "latecovers" and ss.first_visit_kind("late1") == "late"
+  statuses = timeline(ss, "latecovers", until=20)
+  assert stages(statuses) == ["idle"] and all(not s.get("pending_top") for _, s in statuses)
+  before = ss.fake_first_chart("latecovers", T0, T0 + 1, "latecovers-1")
+  after = ss.fake_first_chart("latecovers", T0, T0 + ss.LATE_COVERS_S, "latecovers-1")
+  assert before["covers_pending"] is True and all(a["art"] == "" for a in before["albums"])
+  assert "covers_pending" not in after and all(
+    a["art"].startswith("data:image/svg+xml,") for a in after["albums"]
+  )
+  assert before["rankings"] == after["rankings"] and after["generated_at"] > before["generated_at"]
+  # The status's stamp passes the first chart's generated_at only once the second is there.
+  stamp = lambda e: ss.fake_first_status("latecovers", T0, T0 + e, "latecovers-1")["chart_built_at"]  # noqa: E731
+  assert stamp(1) == T0 and stamp(ss.LATE_COVERS_S) == T0 + ss.LATE_COVERS_S + 1
+
+
 def test_the_returning_preview_still_walks_its_stages(ss, tmp_path):
   chart = tmp_path / "alice" / "chart.json"
   seen = [ss.fake_status(T0, T0 + e, chart)["stage"] for e in range(15)]

@@ -532,6 +532,29 @@ def test_a_chart_still_being_checked_keeps_the_page_watching(tmp_path):
   assert 'say("")' in keep and "schedule(next.ms)" in keep
 
 
+def test_a_chart_waiting_on_its_covers_keeps_the_page_polling(tmp_path):
+  # AOTY-152: a chart written before its cover lookups carries covers_pending; the page polls every 3 s
+  # (fv.coversPollMs, node-tested) until the second write lands, even where the watcher would stop: the
+  # idle stage (a past year with nothing pending), the dating cap and the timeout. This is the wiring.
+  js = (bs.SRC / "app.js").read_text()
+  watch = _fn(js, "watchSync")
+  handle = watch[watch.index("async function handle(") : watch.index("async function tick(")]
+  assert "fv.coversPollMs({chart: current, now: Date.now()})" in handle
+  stops = {
+    "idle": 'if (s.stage === "idle") return keepChecking("idle") || stop("");',
+    "dating_cap": 'if (!firstSession && Date.now() - datingSince > DATING_FOR_MS) return keepChecking("dating_cap")',
+    "timeout": 'if (current && keepChecking("timeout")) return;',
+  }
+  for name, stop in stops.items():
+    at = handle.index(stop)
+    before = handle[:at].rstrip()
+    # Each stop is preceded by the covers check, which clears the banner and schedules the poll.
+    assert before.endswith("coversWait()) return;"), name
+  wait = watch[watch.index("const coversWait") : watch.index("async function maybeRefresh")]
+  assert 'say("")' in wait and "schedule(coversMs)" in wait
+  assert "delay = Math.min(delay, coversMs)" in handle
+
+
 def test_a_group_page_keeps_looking_while_its_window_is_created(tmp_path):
   # AOTY-136: the visit answers creating when it asked the builder for the window's chart; the page keeps
   # re-reading (group.createWatch) until the chart is there, and a year change in place starts over.
