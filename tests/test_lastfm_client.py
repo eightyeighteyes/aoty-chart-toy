@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import threading
 import urllib.error
 import urllib.parse
 
@@ -208,3 +209,81 @@ def test_calls_are_paced():
   c.user_exists("a")
   c.user_exists("b")
   assert sleeps == [0.5]
+
+
+class LockedClock:
+  """A fake clock whose sleep is recorded under a lock and advances nothing: callers' reserved
+  waits show up as the sleeps, deterministically, whatever the thread order."""
+
+  def __init__(self):
+    self.lock = threading.Lock()
+    self.sleeps = []
+
+  def sleep(self, s):
+    with self.lock:
+      self.sleeps.append(s)
+
+
+def test_threads_reserve_slots_min_interval_apart():
+  clock, n = LockedClock(), 8
+  http = FakeHTTP(*[(200, {"user": {}})] * n)
+  c = lastfm.Client("KEY", min_interval=0.5, urlopen=http, sleep=clock.sleep, clock=lambda: 0.0)
+  barrier = threading.Barrier(n)
+
+  def go():
+    barrier.wait()
+    c.user_exists("a")
+
+  threads = [threading.Thread(target=go) for _ in range(n)]
+  for t in threads:
+    t.start()
+  for t in threads:
+    t.join()
+  # The clock never moves, so each caller's wait is its slot: 0 (no sleep), 0.5, 1.0, ... exactly once.
+  assert sorted(clock.sleeps) == pytest.approx([0.5 * i for i in range(1, n)])
+  assert c.calls == n
+
+
+def test_threads_without_the_lock_would_share_slots():
+  # Positive control: the old unlocked pacing (read _last, sleep, write _last) gives every
+  # thread released together the same wait, which the locked reservation above never does.
+  class Unlocked(lastfm.Client):
+    def _pace(self):
+      if self._last is not None:
+        wait = self._last + self.min_interval - self._clock()
+        if wait > 0:
+          self._sleep(wait)
+      self._last = self._clock()
+
+  clock, n = LockedClock(), 4
+  http = FakeHTTP(*[(200, {"user": {}})] * (n + 1))
+  c = Unlocked("KEY", min_interval=0.5, urlopen=http, sleep=clock.sleep, clock=lambda: 0.0)
+  c.user_exists("a")
+  barrier = threading.Barrier(n)
+
+  def go():
+    barrier.wait()
+    c.user_exists("a")
+
+  threads = [threading.Thread(target=go) for _ in range(n)]
+  for t in threads:
+    t.start()
+  for t in threads:
+    t.join()
+  assert clock.sleeps == [0.5] * n  # all four wait the same 0.5 s and fire together
+
+
+def test_a_retrys_backoff_reserves_a_fresh_slot():
+  t = [0.0]
+  sleeps = []
+
+  def sleep(s):
+    sleeps.append(s)
+    t[0] += s
+
+  http = FakeHTTP((500, {}), (200, {"user": {}}))
+  c = lastfm.Client("KEY", min_interval=0.5, urlopen=http, sleep=sleep, clock=lambda: t[0])
+  c.user_exists("a")
+  # First attempt: no wait. Back-off 2 s (past the interval), then the retry's slot is already due.
+  assert sleeps == [2]
+  assert c._last == 2.0

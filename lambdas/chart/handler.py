@@ -53,6 +53,7 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.parse import quote
 
 import chart_core as core
@@ -79,6 +80,10 @@ RETRIES = 4
 # user's first chart needed ~50; the next build continues where this one stopped.
 COVER_LOOKUPS = 120
 COVER_BUDGET_S = 90
+# Lookups in flight at once (AOTY-153). The chart's Last.fm client paces to COVER_MIN_INTERVAL (5/s at
+# most from this Lambda), so 3 workers hide the ~0.55 s a call takes without bursting past that.
+COVER_WORKERS = 3
+COVER_MIN_INTERVAL = 0.2
 CARD_PAYLOAD_MAX = 5_000_000  # under Lambda's 6 MB synchronous request limit (AOTY-91)
 # The users table's sparse GSI of rows with a chart to look at again (AOTY-127). infra's tables.tf
 # declares the same names (tests/test_chart_handler.py reads it); the key is always the string "1".
@@ -118,7 +123,8 @@ class Deps:
 
     env = os.environ
     key = lastfm.api_key_from_ssm(boto3.client("ssm"), f"{env['SSM_PREFIX']}lastfm_api_key")
-    deps = cls(s3=boto3.client("s3"), ddb=boto3.client("dynamodb"), env=env, lastfm_client=lastfm.Client(key))
+    client = lastfm.Client(key, min_interval=COVER_MIN_INTERVAL)  # album_image is this Lambda's only call
+    deps = cls(s3=boto3.client("s3"), ddb=boto3.client("dynamodb"), env=env, lastfm_client=client)
     # The card Lambda (AOTY-91), called synchronously: its 20 s timeout plus a cold start, never
     # retried by the SDK (a retry would only repeat a slow render; the build falls back instead).
     deps.lambda_ = boto3.client("lambda", config=Config(read_timeout=40, retries={"max_attempts": 1}))
@@ -449,7 +455,8 @@ def _cover_images(deps, username, store, items, now, totals=None, lookups=True):
   """{key: album.getInfo cover} for shown albums whose scrobbles carried none.
 
   Looks up at most COVER_LOOKUPS per build and for at most COVER_BUDGET_S, in chart order, so
-  the top of the chart is covered first; the next build continues. Answers ("none" included)
+  the top of the chart is covered first; the next build continues. COVER_WORKERS lookups run at
+  once (AOTY-153); nothing new starts past the budget, and those in flight finish. Answers ("none" included)
   are cached per user (AOTY-119: one cache serves every year and window); a failed request isn't,
   so it's retried. lookups=False uses the cache only (a dependent rebuild, to keep the run short).
   """
@@ -459,19 +466,30 @@ def _cover_images(deps, username, store, items, now, totals=None, lookups=True):
   )
   if todo and deps.lastfm is not None:
     meta, stop_at, changed = store.get("albums", {}), deps.mono() + COVER_BUDGET_S, False
-    for k in todo:
-      if deps.mono() >= stop_at:
-        break
-      m = meta.get(k, {})
-      try:
-        url = deps.lastfm.album_image(m.get("artist", ""), m.get("album", ""))
-      except Exception as e:  # LastfmError or the network: not cached, so the next build retries
-        log.warning("cover lookup failed: %s", getattr(e, "code", type(e).__name__))
-        continue
-      cache[k] = {"url": url, "at": now}
-      changed = True
-      if totals is not None:
-        totals["covers"] = totals.get("covers", 0) + 1
+    pending, inflight = iter(todo), {}  # inflight: future -> key
+    with ThreadPoolExecutor(max_workers=COVER_WORKERS) as pool:
+      while True:
+        # Refill lazily, in chart order, so the budget stops new work (those in flight finish).
+        while len(inflight) < COVER_WORKERS and deps.mono() < stop_at:
+          k = next(pending, None)
+          if k is None:
+            break
+          m = meta.get(k, {})
+          inflight[pool.submit(deps.lastfm.album_image, m.get("artist", ""), m.get("album", ""))] = k
+        if not inflight:
+          break
+        done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+        for f in done:  # only this thread writes the cache and the totals
+          k = inflight.pop(f)
+          try:
+            url = f.result()
+          except Exception as e:  # LastfmError or the network: not cached, so the next build retries
+            log.warning("cover lookup failed: %s", getattr(e, "code", type(e).__name__))
+            continue
+          cache[k] = {"url": url, "at": now}
+          changed = True
+          if totals is not None:
+            totals["covers"] = totals.get("covers", 0) + 1
     if changed:
       _put_json(deps, deps.env["STORE_BUCKET"], covers_key(username), {"version": 1, "covers": cache})
   return {k: v["url"] for k, v in cache.items() if v.get("url")}

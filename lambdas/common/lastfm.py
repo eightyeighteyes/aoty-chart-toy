@@ -11,6 +11,7 @@ Behaviour comes from the AOTY-11 spike (tools/lastfm_spike.py):
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -64,21 +65,26 @@ class Client:
     self.max_attempts = max_attempts
     self.timeout = timeout  # per attempt; the API uses a short one inside API Gateway's 30 s
     self._urlopen, self._sleep, self._clock = urlopen or _default_urlopen(), sleep, clock
-    self._last = None
+    self._lock = threading.Lock()  # guards _last and calls: the chart builder looks covers up in threads
+    self._last = None  # the latest slot handed out (a time on the clock)
     self.calls = 0  # HTTP attempts, for logging
 
   def _pace(self):
-    if self._last is not None:
-      wait = self._last + self.min_interval - self._clock()
-      if wait > 0:
-        self._sleep(wait)
-    self._last = self._clock()
+    """Reserve the next slot under the lock, then sleep for it outside, so threads are spread
+    min_interval apart and a lone thread paces exactly as before."""
+    with self._lock:
+      now = self._clock()
+      slot = now if self._last is None else max(now, self._last + self.min_interval)
+      self._last = slot
+    if slot > now:
+      self._sleep(slot - now)
 
   def _get(self, params):
     """One attempt: (json or None, http status)."""
     url = f"{API}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    self.calls += 1
+    with self._lock:
+      self.calls += 1
     try:
       with self._urlopen(req, timeout=self.timeout) as r:
         status, body = r.status, r.read()
