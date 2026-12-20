@@ -5,6 +5,7 @@ import gzip
 import importlib.util
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -754,7 +755,103 @@ def test_scrobble_covers_need_no_lookup(h, world):
   assert fm.calls == []
 
 
-def test_lookups_stop_at_the_time_budget_and_continue_next_build(h):
+class SlowLastfm:
+  """Thread-safe album_image that blocks until `gate` callers are in flight (or a timeout), and
+  records the peak overlap and the order lookups started in."""
+
+  def __init__(self, gate, fail=()):
+    self.lock, self.fail = threading.Lock(), set(fail)
+    self.active = self.peak = 0
+    self.started = []
+    self.barrier = threading.Barrier(gate) if gate > 1 else None
+
+  def album_image(self, artist, album):
+    with self.lock:
+      self.active += 1
+      self.peak = max(self.peak, self.active)
+      self.started.append(album)
+    try:
+      if self.barrier is not None:
+        try:
+          self.barrier.wait(timeout=2)
+        except threading.BrokenBarrierError:
+          pass  # a partial final group
+      if album in self.fail:
+        raise RuntimeError("boom")
+      return LFM.format(album.replace(" ", "_"))
+    finally:
+      with self.lock:
+        self.active -= 1
+
+
+def _many(n=9):
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("A", f"Album {i:03d}"): 300 - i for i in range(n)})
+  for i in range(n):
+    ddb.add_album("A", f"Album {i:03d}")
+  return s3, ddb
+
+
+def test_cover_lookups_overlap_up_to_the_pool_size_and_keep_chart_order(h):
+  s3, ddb = _many(9)
+  fm = SlowLastfm(gate=3)
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=fm))
+  assert fm.peak == h.COVER_WORKERS == 3  # the barrier holds each lookup until 3 are in flight
+  assert sorted(fm.started) == [f"Album {i:03d}" for i in range(9)]
+  assert fm.started[:3] == sorted(fm.started[:3]) == [f"Album {i:03d}" for i in range(3)]  # top first
+  covers = json.loads(s3.objects[COVERS])["covers"]
+  assert len(covers) == 9 and all(v["url"] for v in covers.values())
+
+
+def test_one_worker_never_overlaps_the_positive_control(h, monkeypatch):
+  monkeypatch.setattr(h, "COVER_WORKERS", 1)
+  s3, ddb = _many(9)
+  fm = SlowLastfm(gate=1)
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=fm))
+  assert fm.peak == 1
+  assert fm.started == [f"Album {i:03d}" for i in range(9)]  # strict chart order
+
+
+def test_a_raising_lookup_in_the_pool_isnt_cached_and_the_rest_are(h):
+  s3, ddb = _many(6)
+  fm = SlowLastfm(gate=1, fail=["Album 001"])
+  out = h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=fm))
+  assert out["built"] == 1 and out["failed"] == 0
+  covers = json.loads(s3.objects[COVERS])["covers"]
+  assert len(covers) == 5 and key("A", "Album 001") not in covers
+
+
+class LockedMono:
+  """A monotonic clock that only the test advances, safe to read from threads."""
+
+  def __init__(self):
+    self.lock, self.t = threading.Lock(), 0.0
+
+  def __call__(self):
+    with self.lock:
+      return self.t
+
+
+def test_threaded_budget_blocks_submits_past_stop_at(h):
+  s3, ddb = _many(40)
+  mono = LockedMono()
+  mono_calls = []
+
+  class Fm:
+    def album_image(self, artist, album):
+      with mono.lock:
+        mono.t += 40.0  # the first lookups burn the 90 s budget at once
+        mono_calls.append(album)
+      return ""
+
+  h.handler({"username": "alice"}, None, Deps(s3, ddb, lastfm_client=Fm(), mono=mono))
+  # 3 submitted at t=0; once any finishes the clock is 40+, and a third finish passes 90: nothing
+  # new is submitted at or past stop_at, so far fewer than 40 ran.
+  assert 3 <= len(mono_calls) <= 3 + 3 and len(mono_calls) < 40
+
+
+def test_lookups_stop_at_the_time_budget_and_continue_next_build(h, monkeypatch):
+  monkeypatch.setattr(h, "COVER_WORKERS", 1)  # exact accounting needs one lookup at a time
   s3, ddb = FakeS3(), FakeDDB()
   s3.put_store({("A", f"Album {i:03d}"): 300 - i for i in range(200)})
   for i in range(200):

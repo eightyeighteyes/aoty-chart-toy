@@ -648,6 +648,17 @@ Notes:
   for shown albums with none (user decision 2026-11-22), at most 120 per build within 90 s,
   cached per user in `chart_covers.json` ("none" retried monthly, failures not cached). CAA has
   no art for many small Bandcamp-only releases, which Last.fm has.
+- **Cover lookups run 3 at once (AOTY-153, 2026-12-20).** Serial, at ~0.55 s a call, a first
+  since-release chart spent most of its time here.
+  - `_cover_images` keeps at most `COVER_WORKERS` (3) in flight, submitting lazily in chart order
+    and checking the budget before each submit (lookups in flight finish). Only the main thread
+    writes the cache and `totals`; a raising lookup is logged and not cached, as before.
+  - `lastfm.Client` is thread-safe: `_pace` reserves the next slot under a lock and sleeps outside
+    it (one thread paces as before); `calls` is counted under the lock.
+  - The chart's client uses `COVER_MIN_INTERVAL` (0.2 s), a 5/s ceiling from this Lambda, since
+    the default 0.5 s lock would cap 3 workers at serial speed. Sync (2 workers at 0.5 s) and the
+    mb lane keep theirs, and all share one API key: sync overlapping a build can briefly top 5/s.
+  - Expect ~2.5-3x on a heavy first chart, not 3x or more; staging measures it (`ChartSeconds`).
 - **Cover hosts vs the CSP** (found in sandbox, 2026-11-22: every cover showed as a tile):
   getRecentTracks serves covers from `lastfm-img.freetls.fastly.net`, but kamp.fm's CSP allows
   only `lastfm.freetls.fastly.net` (same paths), so `cover()` rewrites the host. CAA redirects
