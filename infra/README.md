@@ -32,7 +32,7 @@ Every resource is named `kamp-aoty-<env>-*` and tagged `Project=kamp-aoty`, `Env
 | mb lane (AOTY-19) | The mb Lambda has **reserved concurrency 1**: the one MusicBrainz client per environment. Async invoke config: max event age 1 h, no error retries (throttled starts are retried by Lambda anyway). `kamp-aoty-<env>-mb-backstop` is an EventBridge Scheduler schedule, every 5 minutes, that invokes it through the `…-mb-schedule` role. It's how a backlog's next run starts, because the lane never invokes itself (AOTY-58: a self-invoke chain hit Lambda's recursive loop detection). With both queues empty a run makes no MusicBrainz request (about 288 such runs a day, a few seconds each). |
 | Release index build (AOTY-20) | `kamp-aoty-<env>-index` ECS cluster (FARGATE_SPOT only) and task definition: 1 vCPU / 4 GB, x86_64 (Spot runs no ARM64), AWS's public `lambda/python:3.13` image pinned by digest, fetching its code from `s3://<store>/code/index.zip`. Runs in the default VPC's public subnets with a public IP and the default security group: no NAT. `…-index-daily` schedule at 06:15 UTC (off in sandbox) runs the exact revision Terraform made, through the `…-index-schedule` role. Logs in `/ecs/kamp-aoty-<env>-index`. See "Release index" below. |
 | DLQs | One per queue, 14-day retention, `maxReceiveCount` 5, redrive allowed only from its source. |
-| Chart builder (AOTY-21) | The chart Lambda has **reserved concurrency 1**, so builds never overlap and an older read can't overwrite a newer chart. Started by async invokes from sync (`{"username", "requested_at"}`), mb (`{"pending": true}`) and the api (`{"group", ...}`, AOTY-48); same invoke config as mb. Writes `<prefix>data/users/<u>/chart.json` (`Cache-Control: no-cache`) to the site bucket and `users/<u>/<year>/chart_pending.json` to the store. See "Charts" below. |
+| Chart builder (AOTY-21) | The chart Lambda has **reserved concurrency 1**, so builds never overlap and an older read can't overwrite a newer chart. Started from the chart queue (`kamp-aoty-<env>-chart.fifo`, AOTY-144), whose requests come from sync (`{"username", "requested_at"}`), mb (`{"pending": true}`), the api (`{"group", ...}`, AOTY-48) and the 10-minute pending schedule. It has no async invoke config since AOTY-145. See "Chart queue". Writes `<prefix>data/users/<u>/chart.json` (`Cache-Control: no-cache`) to the site bucket and `users/<u>/<year>/chart_pending.json` to the store. See "Charts" below. |
 | Uptime check (AOTY-27) | The `uptime` Lambda (60 s, 128 MB), started hourly by the `kamp-aoty-<env>-uptime` schedule (off in sandbox, which isn't on kamp.fm) through the `…-uptime-schedule` role. Fetches `kamp.fm<base>`, `<base>api/health` and the chart of the user in SSM `uptime_user`; EMF `UptimeChecks` / `UptimeFailures`. |
 | Alarms (AOTY-27) | CloudWatch alarms to the global `kamp-aoty-alerts` topic; see "Alarms". In prod, a metric filter on the API access log counts `ApiServerErrors-prod`. |
 | `api`, `sync`, `mb`, `chart`, `uptime` Lambdas | python3.13 / arm64. Created from a placeholder (which raises on SQS events, so it never deletes queue messages); CD deploys the real code. Roles at `/kamp-aoty/<env>/`, each with the env's permissions boundary. |
@@ -404,11 +404,13 @@ Archive), and how many of the user's albums the mb lane hasn't answered yet. The
 answers are cached in the store's `users/<u>/<year>/chart_covers.json`. While any are pending, the mb lane's pokes rebuild the chart as they
 resolve. The page is `kamp.fm<base>user/<name>`, in any casing.
 
-To build one by hand (it skips nothing when `requested_at` is left out):
+To build one by hand (it skips nothing when `requested_at` is left out), send a request to the chart
+queue (or use `tools/rebuild_charts.py`). Each send needs its own deduplication id:
 
 ```sh
-aws lambda invoke --function-name kamp-aoty-staging-chart --invocation-type Event \
-  --cli-binary-format raw-in-base64-out --payload '{"username": "alice"}' /dev/null
+aws sqs send-message --queue-url "$(aws sqs get-queue-url --queue-name kamp-aoty-staging-chart.fifo --query QueueUrl --output text)" \
+  --message-group-id charts --message-deduplication-id "by-hand-$(date +%s)" \
+  --message-body '{"username": "alice"}'
 aws s3 cp s3://kamp-aoty-staging-site/toys/aoty-staging/data/users/alice/chart.json -
 ```
 
@@ -794,10 +796,11 @@ fix it with `put-parameter --overwrite` or delete it (back to the default). See 
 
 ### `chart-backlog`
 
-`chart-event-age` (a build waited over 30 min) or `chart-events-dropped` (one waited an hour and
-was dropped). The chart builder runs one at a time, so a crowd of syncs piles up builds. A
-dropped build is redone at the user's next sync, or by hand ("Charts"). If it keeps happening,
-slow the syncs down (`pause_new_users`) until the line clears.
+The chart queue's oldest request has waited over 30 minutes (`ApproximateAgeOfOldestMessage` on
+`kamp-aoty-<env>-chart.fifo`, AOTY-144). The chart builder runs one at a time, so a crowd of syncs piles
+up builds; nothing is dropped, they wait their turn (a request whose run fails twice goes to the DLQ,
+`dlq-chart`). The dashboard's "Chart backlog" shows age and depth. If it keeps happening, slow the syncs
+down (`pause_new_users`) until the line clears. See "Chart queue".
 
 ### `auth-failures`
 
@@ -907,12 +910,15 @@ event source mapping feeds to the chart Lambda one at a time. Senders: sync, mb,
 - **Rollback to code from before AOTY-144:** disable the mapping first
   (`aws lambda update-event-source-mapping --uuid <id> --no-enabled`), then deploy with Terraform
   (`skip_terraform=false`). Old code reads a queue event as an invalid username and drops it; with the
-  mapping off, the old async invokes run as before (the invoke config and AOTY-140's destination stay).
+  mapping off, the old async invokes run as before: that tag's Terraform re-creates the chart's invoke
+  config (and AOTY-140's `chart-dlq`, if the tag has it).
 - **During the switch:** the schedule's messages that reach old code (between the apply and the code
   upload) are dropped: harmless, the pending pass is idempotent and runs every 10 minutes. Async invokes
   already in flight are throttled behind the queue's builds (reserved concurrency 1), never run alongside.
-- AOTY-140's `chart-dlq` (async-failure destination) stays for stragglers; retiring it, the invoke config
-  and the drain is a follow-up once nothing sends async.
+- **No async path (AOTY-145):** the chart's invoke config, AOTY-140's `chart-dlq` and its drain are gone.
+  A stray `--invocation-type Event` still runs, under Lambda's defaults. `CHART_FUNCTION` and the
+  `lambda:InvokeFunction` grants on chart stay until AOTY-144 is live in prod (its apply runs before its
+  code upload).
 
 ## Track counts from the release dump (AOTY-125)
 
