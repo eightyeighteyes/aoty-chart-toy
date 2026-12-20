@@ -15,8 +15,10 @@ locals {
     # 512: the release index's shard cache (AOTY-20) holds up to 128 parsed shards.
     mb = { timeout = 900, memory = 512, reserved = 1 }
     # Chart builder (AOTY-21): reserved 1 runs builds one at a time, so a build that read older
-    # data can't overwrite a newer chart. 512: a heavy user's store is a few MB parsed.
-    chart = { timeout = 300, memory = 512, reserved = 1 }
+    # data can't overwrite a newer chart. 1769 MB is one full vCPU (Python uses one): a build is
+    # CPU-bound on parsing BatchGetItem answers (a 21-member group reads ~31k albums items), and at
+    # 512 MB's ~0.3 vCPU each group build took ~30 s on staging (2026-12-20). Memory used is ~180 MB.
+    chart = { timeout = 300, memory = 1769, reserved = 1 }
     # The hourly check of kamp.fm (AOTY-27, uptime.tf): three small fetches.
     uptime = { timeout = 60, memory = 128, reserved = null }
     # Link preview cards (AOTY-91): Node, drawing the page's share card on @napi-rs/canvas. The chart

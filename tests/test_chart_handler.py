@@ -203,11 +203,16 @@ class FakeDDB:
     if self.unprocessed_once:
       self.unprocessed_once = False
       return {"Responses": {table: []}, "UnprocessedKeys": RequestItems}
+    # As DynamoDB: only the attributes the projection names, so a build reading one it left out fails.
+    names = req.get("ExpressionAttributeNames", {})
+    wanted = None
+    if "ProjectionExpression" in req:
+      wanted = {names.get(a.strip(), a.strip()) for a in req["ProjectionExpression"].split(",")}
     hits = []
     for k in req["Keys"]:
       item = self.albums.get(join_key((k["artist_key"]["S"], k["title_key"]["S"])))
       if item:
-        hits.append(dynamo.to_item(item))
+        hits.append({a: v for a, v in dynamo.to_item(item).items() if wanted is None or a in wanted})
     return {"Responses": {table: hits}, "UnprocessedKeys": {}}
 
   def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
@@ -557,6 +562,14 @@ def test_a_name_starting_with_an_underscore_gets_a_chart(h, world):
   ddb.users["_korps_"] = {"username": "_korps_"}
   out = h.handler({"username": "_korps_", "requested_at": NOW}, None, Deps(s3, ddb))
   assert out["built"] == 1
+
+
+def test_builds_fetch_only_the_item_fields_they_read(h, world):
+  # A 21-member group build reads ~31k items; the unused attributes were most of its parse time.
+  s3, ddb = world
+  h.handler({"username": "alice", "requested_at": NOW}, None, Deps(s3, ddb))
+  assert ddb.projections and all(p for p in ddb.projections)
+  assert set(h.ITEM_FIELDS) == {"artist_key", "title_key", "year", "tracks", "tracks_type", "rg_mbid"}
 
 
 def test_pending_pass_rebuilds_only_users_with_newly_resolved_albums(h, world):
@@ -1718,7 +1731,7 @@ def test_terraform_runs_the_chart_builder_from_its_fifo_queue(h):
     and "scaling_config" not in mapping  # AWS refuses a maximum_concurrency above reserved concurrency 1
   )
   assert re.search(
-    r"chart\s*=\s*\{\s*timeout\s*=\s*300,\s*memory\s*=\s*512,\s*reserved\s*=\s*1\s*\}", fn
+    r"chart\s*=\s*\{\s*timeout\s*=\s*300,\s*memory\s*=\s*\d+,\s*reserved\s*=\s*1\s*\}", fn
   )  # still 1
   assert "{ actions = local.queue_consume, resources = [aws_sqs_queue.chart.arn] }" in fn
   assert "CHART_QUEUE_URL = aws_sqs_queue.chart.url" in fn

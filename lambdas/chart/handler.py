@@ -69,6 +69,9 @@ log.setLevel(logging.INFO)
 
 NAMESPACE = "kamp-aoty"
 BATCH_GET = 100  # DynamoDB BatchGetItem limit
+# The albums item attributes a build reads (chart_core, group_core, mbmatch.needs_tracks/is_single).
+# A new one read from an item must be added here, or it's always missing. year is a reserved word.
+ITEM_FIELDS = ("artist_key", "title_key", "year", "tracks", "tracks_type", "rg_mbid")
 RETRIES = 4
 # album.getInfo cover lookups per build: at Last.fm's 0.5 s pacing, ~60 s at most. A heavy
 # user's first chart needed ~50; the next build continues where this one stopped.
@@ -1137,7 +1140,10 @@ def _error_code(e):
 
 
 def _get_items(deps, keys, keys_only=False):
-  """{key: item} for the keys that have an albums item; BatchGetItem in 100s, with retries."""
+  """{key: item} for the keys that have an albums item; BatchGetItem in 100s, with retries.
+
+  Items carry only ITEM_FIELDS (or just their keys): a group build reads ~31k items, and on 512 MB
+  parsing the unused half of each (names, mbids, sources, timestamps) was most of its ~30 s."""
   table, found = deps.env["ALBUMS_TABLE"], {}
   for i in range(0, len(keys), BATCH_GET):
     request = {
@@ -1147,6 +1153,9 @@ def _get_items(deps, keys, keys_only=False):
     }
     if keys_only:
       request["ProjectionExpression"] = "artist_key, title_key"
+    else:
+      request["ProjectionExpression"] = ", ".join(f"#a{n}" for n in range(len(ITEM_FIELDS)))
+      request["ExpressionAttributeNames"] = {f"#a{n}": f for n, f in enumerate(ITEM_FIELDS)}
     pending = {table: request}
     for attempt in range(RETRIES + 1):
       out = deps.ddb.batch_get_item(RequestItems=pending)
