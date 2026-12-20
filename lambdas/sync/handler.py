@@ -24,6 +24,11 @@ One sync:
   4. Refresh the user's display name (Last.fm's casing) when it's missing or 30 days old, start
      the chart builder (AOTY-21) asynchronously, and mark the users row done.
 
+A settled past year costs no Last.fm call (AOTY-117). Its poke carries "unchanged": true when the
+sync changed nothing a chart reads (AOTY-151: the store existed, no track count newly seen, no earlier
+error, a finish already recorded, the same display name and registration year), so the builder makes
+only the requested chart.
+
 Error 6 (confirmed by user.getInfo) and 17 mark the user not_found / private and delete the
 message; a new request always tries again. Other errors fail the message for an SQS retry
 after retry_delay (60 s doubling, not the queue's 90-min visibility timeout), with the users
@@ -177,6 +182,7 @@ def _emit(deps, outcome, info, seconds, calls):
     source="sync",
     outcome=outcome,
     first_sync=bool(info.get("first_sync")),
+    unchanged=bool(info.get("unchanged")),  # AOTY-151: a settled year's poke that rebuilds only one chart
     weeks=info.get("weeks", 0),
     seconds=round(seconds, 1),
   )
@@ -229,7 +235,17 @@ def sync_user(msg, context, deps, info=None):
   if core.settled(store, now):
     # A past year that's final costs no Last.fm call at all (AOTY-117), but its top albums may still
     # need track counts (AOTY-36): one BatchGetItem, no Last.fm.
-    sent, marked = _queue_tracks(deps, store, now, chart)
+    sent, marked, counted = _queue_tracks(deps, store, now, chart)
+    # AOTY-151: whether anything a chart reads changed. When nothing did, the poke says so and the
+    # builder makes only the requested chart, not every indexed and group chart that reads this year.
+    changed = (
+      loaded is None
+      or bool(counted)
+      or bool(mine.get("error_code"))
+      or not mine.get("sync_finished_at")
+      or any(k in profile and profile[k] != user.get(k) for k in ("display_name", "registered_year"))
+    )
+    info["unchanged"] = not changed
     if loaded is None or sent or marked:
       _save_store(deps, username, store)  # a new empty pre-registration year, or the track marks
     if sent:
@@ -241,7 +257,7 @@ def sync_user(msg, context, deps, info=None):
       _guard_add(deps, {"started": 1})
     info["settled"] = True
     log.info("sync %s year=%s settled: no Last.fm calls", tag, year)
-    start_chart_build(deps, username, year, now, chart)
+    start_chart_build(deps, username, year, now, chart, unchanged=not changed)
     return "done"
 
   # The monthly full pass is the current year's: past years are final once settled.
@@ -316,7 +332,7 @@ def sync_user(msg, context, deps, info=None):
     _harvest_covers(deps, username, store, year, first_page, now)
   _save_store(deps, username, store)
   queued = _queue_for_mb(deps, store, now)
-  tracks_sent, marked = _queue_tracks(deps, store, now, chart)
+  tracks_sent, marked, _ = _queue_tracks(deps, store, now, chart)
   queued += tracks_sent
   if queued or marked:
     _save_store(deps, username, store)  # queued_at / resolved / track marks
@@ -339,14 +355,20 @@ def sync_user(msg, context, deps, info=None):
   return "done"
 
 
-def start_chart_build(deps, username, year, now, chart=None):
+def start_chart_build(deps, username, year, now, chart=None, unchanged=False):
   """Ask the chart builder (AOTY-21) for this user's charts. Best effort: the sync is done.
 
   year: the listening year just synced; the builder rebuilds the charts that read it, plus `chart`
   ({"year", "all"}, the one the request was for: AOTY-119). requested_at lets it skip a repeated or
   retried event. A lost poke leaves the charts stale until the user's next sync.
+
+  unchanged (AOTY-151): a settled year whose store and profile this sync didn't change. The poke
+  carries "unchanged": true, and the builder makes only the requested chart (a group visit's: that
+  group window), skipping the other indexed charts and groups that read the year.
   """
   payload = {"username": username, "year": year, "requested_at": now, **({"chart": chart} if chart else {})}
+  if unchanged:
+    payload["unchanged"] = True
   chartq.send_chart(deps.sqs, deps.env.get("CHART_QUEUE_URL"), payload)  # the chart queue (AOTY-144)
 
 
@@ -466,15 +488,19 @@ def _queue_tracks(deps, store, now, chart=None):
   from every later year's store, so albums dated X count too, each message naming the album's own
   year (the lane's track-only path checks the item is dated the message's year).
 
-  Returns (sent, marked): messages sent and keys whose check was recorded (either changes the store)."""
+  Returns (sent, marked, counted): messages sent and keys whose check was recorded (either changes
+  the store), and keys newly seen with a count (`counted` set by this check: candidates never have
+  it, so every checked key whose item has `tracks` flips). Only `counted` changes a chart's input
+  (AOTY-151): a send or a re-check mark changes the store's bookkeeping, not what a chart ranks."""
   years = {store["year"]} | (
     {int(chart["year"])} if chart and chart.get("all") and chart.get("year") else set()
   )
   top_only = years <= {default_year(now), current_year(now)}
   keys = core.tracks_candidates(store, now, years, top_only)
   if not keys:
-    return 0, 0
+    return 0, 0, 0
   items = _album_years(deps, keys)
+  counted = sum(1 for k, item in items.items() if "tracks" in item and k in store["albums"])
   marked = core.mark_tracks_checked(store, items, now)
   top = set(core.ranked_keys(store)[: core.HOT_N])
   sent = 0
@@ -484,7 +510,7 @@ def _queue_tracks(deps, store, now, chart=None):
     for url, part in ((deps.env["MB_HOT_URL"], [k for k in todo if k in top]),
                       (deps.env["MB_COLD_URL"], [k for k in todo if k not in top])):  # fmt: skip
       sent += _send(deps, url, part, store, now, extra, stamp="tracks_queued_at")
-  return sent, marked
+  return sent, marked, counted
 
 
 def _resolved_keys(deps, keys):

@@ -1061,3 +1061,91 @@ def test_a_since_release_requests_year_gets_its_track_counts_from_later_stores(h
   env2.ddb.items[key_2019(1)] = {"year": 2017}
   env2.run(msg={"username": "alice", "year": 2019})
   assert "q/hot" not in env2.sqs.sent
+
+
+# ---- an unchanged settled year (AOTY-151) ---------------------------------------------------------
+
+
+def settled_2019(h):
+  """alice's 2019, fetched once: every later sync of it is settled."""
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019})
+  env.sqs.charts = []
+  return env
+
+
+def last_poke(env):
+  return env.lam.charts[-1]
+
+
+def test_an_unchanged_settled_year_pokes_unchanged_and_still_records_its_finish(h, capsys):
+  env = settled_2019(h)
+  env.now += 60
+  result, fm = env.record(msg={"username": "alice", "year": 2019})
+  assert result == {"batchItemFailures": []} and fm.calls == 0
+  poke = last_poke(env)
+  assert poke["unchanged"] is True and poke["year"] == 2019 and poke["requested_at"] == env.now
+  assert env.ddb.users["alice"]["sync_finished_at_2019"] == env.now  # cooldown and status as before
+  (line,) = _emf_lines(capsys)
+  assert line["unchanged"] is True
+  # Two in a row: still unchanged (nothing a check records counts).
+  env.now += 60
+  env.run(msg={"username": "alice", "year": 2019})
+  assert last_poke(env)["unchanged"] is True
+
+
+def test_the_first_sync_and_a_new_pre_registration_store_are_changed(h):
+  env = Env(h, world_2019())
+  env.run(msg={"username": "alice", "year": 2019})  # fetched: the poke never says unchanged
+  assert "unchanged" not in last_poke(env)
+  env.ddb.users["alice"].update(registered_year=2021)
+  env.run(msg={"username": "alice", "year": 2018})  # settled, but a new store
+  assert last_poke(env)["year"] == 2018 and "unchanged" not in last_poke(env)
+  env.run(msg={"username": "alice", "year": 2018})  # the control: the same year again
+  assert last_poke(env)["unchanged"] is True
+
+
+def test_a_settled_year_after_an_error_is_changed(h):
+  env = settled_2019(h)
+  env.ddb.users["alice"]["error_code_2019"] = "RuntimeError"
+  env.run(msg={"username": "alice", "year": 2019})
+  assert "unchanged" not in last_poke(env)
+  assert "error_code_2019" not in env.ddb.users["alice"]
+  env.run(msg={"username": "alice", "year": 2019})
+  assert last_poke(env)["unchanged"] is True
+
+
+def test_a_settled_year_with_no_finish_recorded_is_changed(h):
+  env = settled_2019(h)
+  del env.ddb.users["alice"]["sync_finished_at_2019"]
+  env.run(msg={"username": "alice", "year": 2019})
+  assert "unchanged" not in last_poke(env)
+
+
+def test_a_new_display_name_or_registration_year_is_changed(h):
+  env = settled_2019(h)
+  env.ddb.users["alice"]["display_name_at"] = 0  # due a refresh
+  env.run(msg={"username": "alice", "year": 2019}, display_name="ALICE")
+  assert "unchanged" not in last_poke(env) and env.ddb.users["alice"]["display_name"] == "ALICE"
+  env.ddb.users["alice"]["display_name_at"] = 0
+  env.run(msg={"username": "alice", "year": 2019}, display_name="ALICE")  # refreshed, but the same name
+  assert last_poke(env)["unchanged"] is True
+  env.ddb.users["alice"].update(display_name_at=0, registered_year=2009)
+  env.run(msg={"username": "alice", "year": 2019}, display_name="ALICE")
+  assert "unchanged" not in last_poke(env) and env.ddb.users["alice"]["registered_year"] == 2010
+
+
+def test_a_newly_seen_track_count_is_changed_but_a_send_or_a_check_isnt(h):
+  env = settled_2019(h)
+  env.ddb.items[key_2019(1)] = {"year": 2019}  # dated, no count: sent for one
+  env.ddb.items[key_2019(4)] = {"year": 1994}  # checked and marked
+  env.run(msg={"username": "alice", "year": 2019})
+  assert env.sqs.sent["q/hot"] and last_poke(env)["unchanged"] is True
+  env.ddb.items[key_2019(1)] = {"year": 2019, "tracks": 9}  # the lane counted it
+  env.now += 8 * 86400  # past REQUEUE_AFTER, so it's checked again
+  env.run(msg={"username": "alice", "year": 2019})
+  assert "unchanged" not in last_poke(env)
+  assert env.s3.store(year=2019)["albums"][key_2019(1)]["counted"] is True
+  env.now += 8 * 86400
+  env.run(msg={"username": "alice", "year": 2019})  # counted is permanent: never again
+  assert last_poke(env)["unchanged"] is True

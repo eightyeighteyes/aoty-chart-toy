@@ -261,6 +261,8 @@ not daily totals from paging scrobbles (the story text was revised to match).
     - The member loop (`_groups_with(*rebuilt)`) now rebuilds only legacy groups (an empty index, or
       entries with no `pending`): a marked group is the group pass's; a settled one waits on nothing. So
       an index re-check that changes an already-dated album reaches a group at the next sync, as for users.
+      Since AOTY-151 a settled year's unchanged sync rebuilds only the requested chart: re-dates reach it at
+      every visit, and dependents and groups at their own next visit or the year's next changed sync.
     - EMF plain field `pending_deferred`.
   - `tests/test_track_counts_e2e.py` runs sync → mb → chart through one in-memory AWS, with a
     control that passes on the pre-AOTY-124 code.
@@ -582,11 +584,28 @@ Notes:
   chart. IAM: the chart role may write `users/*/charts.json` (`*` spans `/`).
 - **Events.** Sync pokes after **every** year `{"username", "year": Y, "requested_at", "chart"}`
   (`chart` = the request's `{year, all}`, carried api → sync messages → poke). The builder builds the
-  requested chart, then every indexed chart that reads Y (listened X == Y; all X ≤ Y). It never creates
+  requested chart, then every indexed chart that reads Y (listened X == Y; all X ≤ Y; not on an
+  unchanged settled poke, AOTY-151). It never creates
   one nobody asked for. A POST that queues nothing (all in cooldown) sends
   `{"username", "chart", "create": true}`, which makes the chart only if it isn't indexed.
 - **Skip rule per chart is read-time** (AOTY-55's): skip when the chart's `read_at >= (sync_finished_at
   of Y + 1) * 1000`. Groups follow the same rules since AOTY-122 (below).
+- **An unchanged settled year builds only the requested chart (AOTY-151, 2026-12-20).** Staging: an
+  all-settled 2002/all visit spent ~100 s of 163 s rebuilding every indexed chart and group chart that read
+  each year, though no store had changed.
+  - Sync's settled branch computes `changed`: a new store, an `error_code` before, no `sync_finished_at`
+    yet, a `display_name` or `registered_year` this sync changed, or a track count newly seen by the
+    track check (`_queue_tracks`'s `counted`). Sends and re-check marks don't count: they change the
+    store's bookkeeping, not what a chart ranks. Unchanged, the poke carries `"unchanged": true`;
+    `sync_finished_at` is written as always.
+  - The builder then builds the requested chart by the usual rules (`lookups=True`, the read-time skip),
+    and skips the other indexed charts and the group pass. No touch, no stale marking. A group visit's
+    poke (`origin: "group"`) builds only the visited window, in each of the member's groups that has it;
+    the members' pokes coalesce as before (AOTY-55), and a new window is the visit's create (AOTY-136).
+  - Status: only the requested window is polled, and it's built. A dependent's window can read
+    `building` for up to `BUILDING_MAX` if opened then; opening it syncs it as the requested chart.
+  - The current year is never settled, so its poke still rebuilds everything (follow-up).
+  - EMF plain fields: sync's `unchanged`, the chart line's `unchanged_pokes` and `dependents_skipped`.
 - **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups; dependents use
   cached covers and build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
   and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass
@@ -639,7 +658,8 @@ Notes:
   days and used only if it lowercases to the username. The page rewrites the URL to it.
 - Pending rebuilds: mb pokes `{"pending": true}`. The builder rebuilds a user only when one of
   the keys in their `chart_pending.json` now has an item, so an album the lane never answers
-  doesn't loop. Index re-checks that change an album already on a chart show up at the next sync.
+  doesn't loop. Index re-checks that change an album already on a chart show up at the next sync
+  (for a settled year's dependents and groups, its next changed sync or their own visit: AOTY-151).
 - **Albums items are read once per run** (AOTY-150 and #142, 2026-12-20).
   - **The cost:** on staging a 21-member group build read ~31k items (313 BatchGets), CPU-bound on
     parsing them. A member's run rebuilds 2–3 groups that share most of their keys.

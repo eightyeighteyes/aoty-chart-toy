@@ -7,6 +7,8 @@ Requests:
   {"username": "alice", "requested_at": uts, "year": 2026?}
       From the sync worker after each sync. Skipped when the user's chart was built at or after
       requested_at: queue messages can repeat (at-least-once delivery, a DLQ redrive).
+      With "unchanged": true (AOTY-151, a settled year the sync didn't change), only the requested
+      chart is built; the other charts and group charts that read the year wait for a changed sync.
   {"pending": true}
       From the mb lane after it writes albums (at most once a minute). Rebuilds every user whose
       last chart had pending albums, if at least one of those now has an albums item. An album
@@ -298,23 +300,36 @@ def _time_left(context):
 def _build_requested(deps, username, year, event, totals, context=None):
   """A sync's poke for listening year `year` (or the api's create): the requested chart first, then
   every indexed chart that reads `year`'s store, while time allows (the rest are marked stale for
-  the pending pass). A chart that already read this year's finished sync is skipped (read_at)."""
+  the pending pass). A chart that already read this year's finished sync is skipped (read_at).
+
+  An "unchanged" poke (AOTY-151: a settled year whose sync changed nothing a chart reads) builds only
+  the requested chart, by the same rules. The member's other charts and their groups' charts are
+  skipped; they get the year at their own next visit or the year's next changed sync. A group
+  visit's poke (origin "group") builds that group window only, in each of the member's groups."""
   row = _get_user(deps, username)
   now = int(deps.clock())
   index = _load_index(deps, username, row)
   wanted = _chart_of(event, year, now)
+  unchanged = bool(event.get("unchanged")) and not event.get("create")
+  if unchanged:
+    totals["unchanged_pokes"] = totals.get("unchanged_pokes", 0) + 1
+  group_visit = isinstance(event.get("chart"), dict) and event["chart"].get("origin") == "group"
   if event.get("create"):
     # The api's ask when its request queued nothing (all in cooldown): make it only if it's new.
     if wanted in index:
       totals["skipped"] += 1
       return
     targets = [wanted]
-  elif isinstance(event.get("chart"), dict) and event["chart"].get("origin") == "group":
+  elif group_visit:
     # AOTY-122: a group visit's member sync (its chart names the group's window) makes no user
-    # chart: only the member's own charts that read the year rebuild.
+    # chart: only the member's own charts that read the year rebuild (none when unchanged).
     targets = [c for c in index if _depends(c, year)]
   else:
     targets = [wanted] + [c for c in index if c != wanted and _depends(c, year)]
+  if unchanged:
+    keep = [] if group_visit else [wanted]
+    totals["dependents_skipped"] = totals.get("dependents_skipped", 0) + sum(c not in keep for c in targets)
+    targets = keep
   finished = int(yf.view(row, year).get("sync_finished_at") or 0)
   requested_at = int(event.get("requested_at") or 0)
   first, changed = True, False
@@ -342,11 +357,17 @@ def _build_requested(deps, username, year, event, totals, context=None):
     _save_index(deps, username, index)
   # The groups this user is in get their new plays too (AOTY-50): every group chart that reads the
   # synced year (AOTY-122), unless a build since their sync finished already read them (AOTY-55).
-  if not event.get("create"):
-    for group_id in _groups_with(deps, username):
-      _guarded(
-        deps, group_id, totals, lambda g=group_id: _group_charts(deps, g, year, finished, totals, context)
-      )
+  # An unchanged poke skips them (AOTY-151), except a group visit's, which builds the visited window.
+  if event.get("create") or (unchanged and not group_visit):
+    return
+  only = wanted if unchanged else None
+  for group_id in _groups_with(deps, username):
+    _guarded(
+      deps,
+      group_id,
+      totals,
+      lambda g=group_id: _group_charts(deps, g, year, finished, totals, context, only=only),
+    )
 
 
 def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
@@ -694,21 +715,28 @@ def _save_group_index(deps, group_id, index):
       raise
 
 
-def _group_charts(deps, group_id, year, finished, totals, context=None, all_charts=False, requested_at=0):
+def _group_charts(deps, group_id, year, finished, totals, context=None, all_charts=False, requested_at=0,
+                  only=None):  # fmt: skip
   """A member's sync of `year` (or, with all_charts, a rebuild of everything): every indexed group
   chart that reads it, the default listened chart always included, while time allows; the rest are
-  marked stale in the meta's index for the pending pass."""
+  marked stale in the meta's index for the pending pass.
+
+  only (AOTY-151): a group visit's unchanged poke builds just that window, if the group has it (the
+  default listened chart always counts as had; a new window is the visit's create)."""
   meta, _ = _load_group(deps, group_id)
   if meta is None:
     return
   now = int(deps.clock())
   default = (default_year(now), False)
   index = _group_index(meta)
-  # Stale charts (left by an earlier run out of time) ride along with any member's poke.
-  targets = [default] + [c for c in sorted(index)
-                         if c != default and (all_charts or _depends(c, year) or index[c].get("stale"))]  # fmt: skip
-  if not all_charts and not _depends(default, year):
-    targets = targets[1:]
+  if only is not None:
+    targets = [only] if (only == default or only in index) and _depends(only, year) else []
+  else:
+    # Stale charts (left by an earlier run out of time) ride along with any member's poke.
+    targets = [default] + [c for c in sorted(index)
+                           if c != default and (all_charts or _depends(c, year) or index[c].get("stale"))]  # fmt: skip
+    if not all_charts and not _depends(default, year):
+      targets = targets[1:]
   marked = False
   for n, (y, a) in enumerate(targets):
     if n and not _time_left(context):
@@ -1390,6 +1418,8 @@ GROUP_FIELDS = (
   "pending_deferred",  # user and group charts whose cold-tail rebuild waits (AOTY-139)
   "items_fetched",  # albums keys asked of DynamoDB this run (AOTY-150)
   "items_reused",  # albums keys answered from the run's cache (AOTY-150)
+  "dependents_skipped",  # indexed user charts an unchanged settled poke didn't rebuild (AOTY-151)
+  "unchanged_pokes",  # settled-year pokes whose sync changed nothing a chart reads (AOTY-151)
 )
 
 

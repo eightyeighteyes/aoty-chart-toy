@@ -1859,3 +1859,93 @@ def test_the_async_chart_path_is_retired(h):
   assert 'resource "aws_lambda_function_event_invoke_config" "mb"' in fn
   assert 'resource "aws_sqs_queue" "chart_dlq_fifo"' in queues
   assert "aws_sqs_queue.chart_dlq_fifo.name" in alarms
+
+
+# ---- an unchanged settled year (AOTY-151) ---------------------------------------------------------
+
+
+def settled_world(h):
+  """group_history_world with alice's 2020/all, 2020 and 2019/all charts (all read 2020) and the group's
+  2020 and 2020/all charts built; then alice's settled 2020 sync finishes again."""
+  s3, ddb = group_history_world()
+  for chart in ({"year": 2020, "all": True}, {"year": 2020}, {"year": 2019, "all": True}):
+    h.handler({"username": "alice", "year": 2020, "chart": chart}, None, Deps(s3, ddb))
+  for chart in ({"year": 2020}, {"year": 2020, "all": True}):
+    h.handler({"group": GROUP, "chart": chart}, None, Deps(s3, ddb))
+  ddb.users["alice"]["sync_finished_at_2020"] = NOW + 10
+  return s3, ddb
+
+
+def settled_poke(chart=None, unchanged=True, at=NOW + 5, user="alice"):
+  ev = {"username": user, "year": 2020, "requested_at": at, "chart": chart or {"year": 2020, "all": True}}
+  return {**ev, "unchanged": True} if unchanged else ev
+
+
+def test_an_unchanged_settled_poke_builds_only_the_requested_chart(h):
+  s3, ddb = settled_world(h)
+  before, meta = dict(s3.objects), dict(gmeta(ddb))
+  out = h.handler(settled_poke(), None, Deps(s3, ddb, clock=NOW + 20))
+  assert (
+    out.get("built", 0),
+    out.get("dependents_skipped", 0),
+    out.get("groups_built", 0),
+    out.get("unchanged_pokes", 0),
+  ) == (1, 2, 0, 1)
+  assert s3.objects[path(2020, True)] != before[path(2020, True)]  # the requested chart, as today
+  changed = {k for k in s3.objects if k[0] == "site" and s3.objects[k] != before.get(k)}
+  assert changed <= {path(2020, True, n) for n in ("chart.json", "og.html", "og.png")}
+  assert gmeta(ddb) == meta  # no group build, no stamp
+  assert ddb.users["alice"]["all_built_at_2020"] == NOW + 20  # its window isn't left "building"
+  # Two settled syncs in a row: the second still builds the requested chart and skips the rest.
+  ddb.users["alice"]["sync_finished_at_2020"] = NOW + 30
+  out = h.handler(settled_poke(at=NOW + 25), None, Deps(s3, ddb, clock=NOW + 40))
+  assert (out.get("built", 0), out.get("dependents_skipped", 0), out.get("groups_built", 0)) == (1, 2, 0)
+  assert s3.objects[path(2019, True)] == before[path(2019, True)] and gmeta(ddb) == meta
+
+
+def test_without_unchanged_the_same_poke_rebuilds_the_dependents_and_groups(h):
+  """The positive control."""
+  s3, ddb = settled_world(h)
+  before = dict(s3.objects)
+  out = h.handler(settled_poke(unchanged=False), None, Deps(s3, ddb, clock=NOW + 20))
+  # Built counts both kinds: 3 user charts and 2 group charts.
+  assert (out.get("built", 0), out.get("groups_built", 0), out.get("dependents_skipped", 0)) == (5, 2, 0)
+  assert s3.objects[path(2019, True)] != before[path(2019, True)]
+  assert s3.objects[gpath(2020, True)] != before[gpath(2020, True)]
+
+
+def test_an_unchanged_poke_still_skips_a_requested_chart_that_read_the_finish(h):
+  s3, ddb = settled_world(h)
+  h.handler(settled_poke(), None, Deps(s3, ddb, clock=NOW + 20))
+  out = h.handler(settled_poke(at=NOW + 6), None, Deps(s3, ddb, clock=NOW + 30))  # the next year's poke
+  assert out.get("built", 0) == 0 and out.get("skipped", 0) == 1
+
+
+def test_an_unchanged_poke_creates_a_missing_requested_chart(h):
+  s3, ddb = group_history_world()
+  out = h.handler(settled_poke({"year": 2019, "all": True}), None, Deps(s3, ddb))
+  assert out.get("built", 0) == 1 and path(2019, True) in s3.objects
+
+
+def test_an_unchanged_group_visit_poke_builds_that_group_window_only(h):
+  s3, ddb = settled_world(h)
+  ddb.users["bob"]["sync_finished_at_2020"] = NOW + 10
+  before = dict(s3.objects)
+  visit = {"year": 2020, "all": True, "origin": "group"}
+  out = h.handler(settled_poke(visit, user="bob"), None, Deps(s3, ddb, clock=NOW + 20))
+  assert (out.get("built", 0), out.get("groups_built", 0)) == (1, 1)
+  assert s3.objects[gpath(2020, True)] != before[gpath(2020, True)]  # the visited window, as today
+  assert s3.objects[gpath(2020)] == before[gpath(2020)]  # another window reading 2020: left
+  assert not any(k[1].startswith("toys/aoty-test/data/users/bob/") for k in s3.objects)
+  # alice's poke from the same visit coalesces (AOTY-55), and builds none of her own charts.
+  out = h.handler(settled_poke(visit), None, Deps(s3, ddb, clock=NOW + 30))
+  assert (out.get("built", 0), out.get("groups_coalesced", 0), out.get("dependents_skipped", 0)) == (0, 1, 3)
+  assert s3.objects[path(2020, True)] == before[path(2020, True)]
+
+
+def test_an_unchanged_group_visit_to_a_window_the_group_hasnt_got_builds_nothing(h):
+  s3, ddb = settled_world(h)
+  out = h.handler(
+    settled_poke({"year": 2019, "all": True, "origin": "group"}), None, Deps(s3, ddb, clock=NOW + 20)
+  )
+  assert out.get("built", 0) == 0 and gpath(2019, True) not in s3.objects  # the visit's create makes it
