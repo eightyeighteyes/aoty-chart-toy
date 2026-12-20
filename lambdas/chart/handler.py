@@ -153,15 +153,21 @@ def handler(event, context, deps=None):
       else:
         log.warning("invalid chart request on the queue; dropped")
         totals["skipped"] += 1
-  for message_id, request in requests:
-    try:
-      _dispatch(deps, request, totals, context)
-    except Exception:  # _guarded catches build errors; this is anything past it
-      log.exception("chart request failed")
-      totals["failed"] += 1
-      if records is None:
-        raise
-      failures.append(message_id)
+  # The run's albums items (AOTY-150): a member's build and their groups' read mostly the same keys,
+  # so each is fetched once per run. Never kept past it: the warm container outlives the run.
+  deps.item_cache = {}
+  try:
+    for message_id, request in requests:
+      try:
+        _dispatch(deps, request, totals, context)
+      except Exception:  # _guarded catches build errors; this is anything past it
+        log.exception("chart request failed")
+        totals["failed"] += 1
+        if records is None:
+          raise
+        failures.append(message_id)
+  finally:
+    deps.item_cache = None
   _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
   if records is not None:
     # ReportBatchItemFailures: exactly this shape. Batch size 1, so FIFO's "fail every later record
@@ -357,7 +363,7 @@ def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
       break
     if entry.get("stale") or entry.get("pending"):
       floor = PENDING_COLD_ALL_S if chart_id[1] else PENDING_COLD_S
-      decision = _should_rebuild(deps, entry, _load_pending(deps, username, *chart_id), floor, now_ms)
+      decision = _should_rebuild(deps, entry, _load_pending(deps, username, *chart_id), floor, now_ms, totals)
       if decision == "deferred":
         _bump(totals, "pending_deferred")  # the mark stays: a later pass (or the schedule) comes back
       elif decision:
@@ -373,7 +379,7 @@ def _rebuild_pending(deps, row, totals, context=None, rebuilt=None):
     rebuilt.append(username)
 
 
-def _should_rebuild(deps, entry, waits, floor_s, now_ms):
+def _should_rebuild(deps, entry, waits, floor_s, now_ms, totals=None):
   """The pending pass's rule for one chart (users and groups; AOTY-124, AOTY-132, AOTY-139): True to
   rebuild, False when nothing it waits on has landed, "deferred" when only its cold tail may have.
 
@@ -388,18 +394,19 @@ def _should_rebuild(deps, entry, waits, floor_s, now_ms):
     return True
   old = now_ms - int(entry.get("read_at") or 0) >= floor_s * 1000
   if old or top is None:
-    return bool(_landed(deps, undated, counting))
+    return bool(_landed(deps, undated, counting, totals))
   top = set(top)
-  if _landed(deps, [k for k in undated if k in top], [k for k in counting if k in top]):
+  if _landed(deps, [k for k in undated if k in top], [k for k in counting if k in top], totals):
     return True
   return "deferred" if (set(undated) | set(counting)) - top else False
 
 
-def _landed(deps, undated, counting):
-  """The undated keys that have an albums item now, and the counting keys whose item has a count."""
-  landed = set(_get_items(deps, undated, keys_only=True)) if undated else set()
+def _landed(deps, undated, counting, totals=None):
+  """The undated keys that have an albums item now, and the counting keys whose item has a count.
+  Whole items, not keys only (AOTY-150): they fill the run's cache for the rebuild that follows."""
+  landed = set(_get_items(deps, undated, totals)) if undated else set()
   if counting:
-    landed |= {k for k, it in _get_items(deps, counting).items() if "tracks" in it}
+    landed |= {k for k, it in _get_items(deps, counting, totals).items() if "tracks" in it}
   return landed
 
 
@@ -477,7 +484,7 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True):
       return False
     years, waiting, hot = None, None, None
   plays = core.year_plays(store)
-  items = _get_items(deps, sorted(plays))
+  items = _get_items(deps, sorted(plays), totals)
   images = _cover_images(deps, username, store, items, now, totals, lookups)
   chart, (undated, counting) = core.build_chart(
     store, items, username=username, display_name=row.get("display_name"), now=now, images=images,
@@ -748,7 +755,7 @@ def _rebuild_pending_group(deps, group_id, totals, context=None):
     if not _time_left(context):
       return
     waits = _load_group_pending(deps, group_id, year, all_)
-    decision = _should_rebuild(deps, entry, waits, GROUP_PENDING_MIN_S, now_ms)
+    decision = _should_rebuild(deps, entry, waits, GROUP_PENDING_MIN_S, now_ms, totals)
     if decision == "deferred":
       _bump(totals, "pending_deferred")
     if decision is not True:
@@ -845,7 +852,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
         {k: v["url"] for k, v in _load_covers(deps, member, year).items() if v.get("url")}
       )  # per user
   keys = sorted({k for s in stores.values() for k in core.year_plays(s)})
-  items = _get_items(deps, keys)
+  items = _get_items(deps, keys, totals)
   chart, (undated, counting, top) = group_core.build_group_chart(
     stores, items, group_id=group_id, name=str(meta.get("name") or ""), year=year,
     waiting=waiting, unavailable=unavailable, now=int(deps.clock()), images=images,
@@ -1139,23 +1146,44 @@ def _error_code(e):
 # ---- albums table -----------------------------------------------------------------------
 
 
-def _get_items(deps, keys, keys_only=False):
+def _get_items(deps, keys, totals=None):
   """{key: item} for the keys that have an albums item; BatchGetItem in 100s, with retries.
 
-  Items carry only ITEM_FIELDS (or just their keys): a group build reads ~31k items, and on 512 MB
-  parsing the unused half of each (names, mbids, sources, timestamps) was most of its ~30 s."""
+  Items carry only ITEM_FIELDS: a group build reads ~31k items, and on 512 MB parsing the unused
+  half of each (names, mbids, sources, timestamps) was most of its ~30 s.
+
+  The run's cache (deps.item_cache, set by handler(), AOTY-150) answers keys already read this run,
+  found or not, and keeps what's fetched. Items are shared between builds, so nothing may write into
+  one. A reused item can be up to one run (the 300 s timeout) old: a key the mb lane dates or counts
+  meanwhile is left undated or counting in that chart's pending file, which the lane's pending poke
+  (a later run, a fresh cache) rebuilds; a re-check of an item already dated shows at the next build
+  that reads it, as before. A chart's read_at is stamped at its build, after the items it reuses
+  were read, so a cold-tail landing can wait one more floor (AOTY-139). Without a cache (outside
+  handler()), every key is fetched."""
+  cache = getattr(deps, "item_cache", None)
+  keys = list(dict.fromkeys(keys))
+  todo = keys if cache is None else [k for k in keys if k not in cache]
+  if totals is not None:
+    totals["items_fetched"] = totals.get("items_fetched", 0) + len(todo)
+    totals["items_reused"] = totals.get("items_reused", 0) + len(keys) - len(todo)
+  fetched = _fetch_items(deps, todo)
+  if cache is None:
+    return fetched
+  cache.update({k: fetched.get(k) for k in todo})  # None: no item, so a miss isn't asked again
+  return {k: cache[k] for k in keys if cache[k] is not None}  # a new dict, never the cache
+
+
+def _fetch_items(deps, keys):
+  """{key: item} from the albums table for these keys, projected to ITEM_FIELDS."""
   table, found = deps.env["ALBUMS_TABLE"], {}
   for i in range(0, len(keys), BATCH_GET):
     request = {
       "Keys": [
         {"artist_key": {"S": a}, "title_key": {"S": t}} for a, t in map(split_key, keys[i : i + BATCH_GET])
-      ]
+      ],
+      "ProjectionExpression": ", ".join(f"#a{n}" for n in range(len(ITEM_FIELDS))),
+      "ExpressionAttributeNames": {f"#a{n}": f for n, f in enumerate(ITEM_FIELDS)},
     }
-    if keys_only:
-      request["ProjectionExpression"] = "artist_key, title_key"
-    else:
-      request["ProjectionExpression"] = ", ".join(f"#a{n}" for n in range(len(ITEM_FIELDS)))
-      request["ExpressionAttributeNames"] = {f"#a{n}": f for n, f in enumerate(ITEM_FIELDS)}
     pending = {table: request}
     for attempt in range(RETRIES + 1):
       out = deps.ddb.batch_get_item(RequestItems=pending)
@@ -1360,6 +1388,8 @@ GROUP_FIELDS = (
   "group_members_max",
   "groups_pending_built",  # the group pass's builds (AOTY-132)
   "pending_deferred",  # user and group charts whose cold-tail rebuild waits (AOTY-139)
+  "items_fetched",  # albums keys asked of DynamoDB this run (AOTY-150)
+  "items_reused",  # albums keys answered from the run's cache (AOTY-150)
 )
 
 
