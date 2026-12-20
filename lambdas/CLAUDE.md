@@ -1,0 +1,755 @@
+# lambdas/: the backend
+
+Notes for the Lambdas, `lambdas/common/` and the `jobs/index/` tasks. Cross-cutting rules (years, rankings, usernames, MusicBrainz) are in the root `CLAUDE.md`.
+
+## Release index (AOTY-20, 2026-11-22)
+
+- **Every dated release group of any year** (user decision), so years are data and the same
+  index serves 2027+ and M4. Not the AOTY-13 2026-titles keymap, which would need a per-year build.
+- **Format** (`common/releaseindex.py`):
+  - 4,096 gzipped shards by `sha1(norm(title))[:3]` under `index/<dump>/` in the store bucket.
+  - `index/current.json` is written last, so a build is live only once every shard is uploaded.
+  - The manifest carries a fingerprint of `norm`. If `norm` changes, the mb lane turns the index
+    off (`IndexErrors`) rather than silently missing everything and sending every album to live
+    searches. **Changing `norm` means rebuilding the index.**
+- **Trust rule:** an index answer is used only for an exact title (`title_tier` 0) of type Album.
+  The dump lags days behind, so last year's single "X" would otherwise stand in for this year's
+  album "X" that the dump doesn't have yet. EPs are untrusted too: a new same-named album would
+  beat them. Everything else goes to the live search, and an index miss means "unknown".
+  - **A "The" credit match is trusted too** (user decision, AOTY-107), though a newer exact-credit album
+    with the same title could beat it. It needs two bands, X and The X, with same-titled albums. Trusting
+    it is what lets each build's re-check (a) fix existing nulls: on the 2026-11-21 dump it newly answers 5
+    of M0's nulls (Pictish Trail, Goo Goo Dolls, The Cursed, Downtown Boys, The Buggles), all correct, with
+    0 trusted disagreements.
+- **Accuracy** (`tools/mb_index_eval.py shards`, dump 2026-11-21, all 1,530 albums M0 looked up):
+  - No trusted answer disagrees with M0.
+  - 519/568 of M0's 2026 albums (91%) and 1,183/1,530 overall (77%) need no live year search.
+  - The 142 untrusted hits all agree with M0 too: the rule costs lookups, never answers.
+  - 6 albums M0 had as null are answered (Marmozets "CO.WAR.DICE." among them).
+  - 199 are unknown to both.
+- **Build** (`jobs/index/build.py`, Fargate Spot, daily 06:15 UTC):
+  - It spills records to 16 files on disk by shard prefix. Peak RSS is 522 MB, against 5.4 GB with
+    everything in memory. 10 min wall time on the laptop, plus the download.
+  - 4.46M records, 3.1M titles, 280 MB of shards, the largest 195 KB.
+  - First sandbox build (2026-11-22): 18.6 min in all, on 1 vCPU. The download ran at 7.6 MB/s
+    from AWS (2.7 min, against 15 min on the laptop), and the parse took about 13 min.
+  - EMF works from the ECS `awslogs` stream: CloudWatch extracted the build's metrics with no
+    agent and no `PutMetricData`.
+  - Daily, because Scheduler doesn't retry a task that started and died. The run exits early
+    when the manifest already names the latest dump.
+  - It keeps the build it replaced and deletes older ones, rather than using an age-based
+    lifecycle rule, which would expire a live index if builds kept failing.
+  - x86_64, because Fargate Spot has no ARM64. No ECR: AWS's public Lambda Python image, pinned by
+    digest, fetches `code/index.zip`.
+- **Past listening years are dated from the index alone** (AOTY-138, user decision 2026-12-19: "option A",
+  after one member's 1944/all queued 51k cold messages, about 12 h of lane time, on staging).
+  - A key is *past* when every year its messages name (sync's store years) had ended 30 days
+    (`INDEX_FINAL_DAYS`) before **the dump was made** (its manifest name), so a stale index never makes
+    a miss final. A key with a re-check message in the batch, or naming no year (prewarm, re-checks), is
+    never past.
+  - For a past key with the index readable: a miss is final (`year: null`, `year_source: "index_miss"`,
+    no live search); an untrusted hit no newer than the newest year played and at least 2 years old
+    (`OLD_YEARS`) is used (`"index_old"`). Anything else goes live as before.
+  - Why: of 1,416 year lookups on staging, the index answered 859; of its 408 misses, live search missed
+    403 too. What's given up is the live search's fuzzier reach on past years (about 1%).
+  - Track counts are unchanged (AOTY-124's live counts for albums dated a year their messages name).
+  - EMF plain fields `index_final_misses`, `index_old_trusted`; an `index_old` answer is also counted
+    in `IndexUntrusted`.
+- **Re-checks**, at the end of each build, to mb-cold with `"recheck": true`:
+  - (a) A trusted answer that differs from the stored one, when the stored `rg_mbid` is one the
+    dump has. Otherwise a newer live answer would be undone by every build.
+  - (b) A null year looked up more than 30 days ago, for a live retry. The rewrite resets
+    `looked_up_at`, so it's monthly per item. Capped at 5,000 per build. Not for an `index_miss`
+    (AOTY-138, below): those come back through (a) or (c) when a dump gains the album, at the cost of
+    one live request then. Live nulls from before AOTY-138 keep their monthly retry.
+  - (c) `dump_match` (AOTY-108, 2026-11-30): a null year the index now has an *untrusted* hit for
+    (an EP, a single, an edition-stripped title MusicBrainz gained after the lookup). A null with a
+    *trusted* hit was already (a), so an exact-title Album like R.AGGS "Tape 2" resolves at the
+    first build after it reaches a dump. The lane's fallback (below) ends the loop: an item comes
+    back only if the lane couldn't use the index.
+  - **Queued in priority order under the cap:** (a), then (c), then (b). The prewarm's ~11k nulls
+    (2026-11-23/24) all reach 30 days together and would otherwise crowd the targeted ones out,
+    build after build. `RechecksQueued` counts all three.
+  - Measured in prod (2026-11-30): 11,772 nulls, ~120 new a day after the prewarm. Against the
+    2026-11-21 dump, 65 had a trusted hit (AOTY-107's "The" cases) and 68 an untrusted one the
+    live search can't reach ("Rosé, Bruno Mars — APT.": the phrase misses joined credits).
+- **mb lane:**
+  - **Fallback to an untrusted index hit** (AOTY-108, user decision): when the live search confirms
+    a miss, the index's untrusted answer is stored instead of null, with `year_source:
+    "index_fallback"` (only on those items), so they can be found or undone. Untrusted only means "a
+    newer same-named release could beat it", and the live search just found nothing newer.
+    Target-year fallbacks get the usual track lookup, so `is_single` still decides. Counted in the
+    lane's EMF line as the plain field `index_fallbacks`, not a metric.
+  - A re-check overwrites the item, decided per key: any message for an album that's a re-check
+    counts.
+  - It keeps the stored track count when `rg_mbid` is unchanged.
+  - The manifest is re-read at most hourly, and shards are kept in a 128-entry LRU, so the mb
+    Lambda has 512 MB.
+- **Covers** (the Cover Art Archive fallback from the story) moved to AOTY-21. The stale-index
+  alarm is AOTY-37.
+
+## Sync any listening year (AOTY-117, 2026-12-18)
+
+- **POST sync takes `{"year", "all"}`** (no body: the default year). `api_core.listening_years`:
+  `[year]`, or for since-release `year..current`, never before the user's `registered_year`. **One
+  message per year, the default year first, then newest first**, each `{"username", "year"}` (the year
+  always rides along, so a message queued Jan 31 still syncs its year on Feb 1). Several years answer
+  `{"queued", "years": {year: "queued" | reason}, "status"}`; one year answers as before.
+- **Per-year fields are flat on the users row** (`common/yearfields`): 2026 keeps the names every row
+  had; any other year is `<field>_<year>` (`state_2027`, `progress_2020`, `chart_built_at_2027`).
+  - Not a nested map: `dynamo.from_item` drops maps, nested SETs fail without the parent, and a
+    map would need a hand-off at the Feb 1 turnover. Not `alice#2020` rows: Scans would need filters.
+  - Per year: state, the sync timestamps, progress, error_code, `last_full_sync_at`, `chart_*`. The
+    account's: display name, `registered_year`, `earliest_year`, theme, background, `preview`,
+    `queue_ticket`. Read a year with `yf.view(row, year)`; write with `yf.fields`.
+  - `yf.is_new(row)` = no year ever synced: a new user meets the new-user guards and gets a ticket
+    and a random background **whatever year they ask for**.
+- **Cooldown and status are per year.** `GET status?year=&all=`: one year's view, or the window's
+  slowest year plus `years: {done, total}`. A year whose sync isn't followed by a chart build (any
+  but the default year, until AOTY-119) is never "building".
+- **Ranges.** A past year never fetched is **one whole-year range**, split on the cap
+  (`sync_core.ranges_for`, `store["ranges"] = "year"`). A year already in weeks (every year synced
+  before, and the year that just ended) stays weekly. `fetch_range` checks the time before each
+  call (`OutOfTime`): a heavy year is never half kept; the message continues.
+- **Settled past years are free** (`sync_core.settled`): no Last.fm call, the year's fields marked
+  done. The monthly full pass is the current year's only; back-dated imports into a settled year are
+  ignored. A year before `registered_year` is an empty, settled store.
+- `registered_year` comes from `user.getInfo` (`lastfm.Client.user_profile`): the api's new-user
+  check, and sync whenever the row lacks it (with the 30-day display-name refresh).
+- **Only the default year's sync starts a chart build, writes the first-visit wall, or counts as a
+  first-sync timing**: there's one chart.json per user until AOTY-119. The cover harvest is bounded to
+  the year (`to=`), and skipped for range stores (their covers come from the chart builder).
+- **Not solved here (AOTY-123):** each past year sends its top 150 to mb-hot. A heavy history is
+  hours of lane time (AOTY-115) and can delay other users' hot work until priority lands.
+- `tools/sync_check.py --year 2019 --year-range` checks the new path: the heaviest member's 2019 was
+  16 calls, 25,635 plays = 25,635 counted scrobbles (2026-12-18). The tool now counts scrobbles to the
+  year's end, not to now.
+
+## Sync worker (AOTY-18, 2026-11-21)
+
+Following the AOTY-11 spike, it stores **per-(album, chart week) totals from `getWeeklyAlbumChart`**,
+not daily totals from paging scrobbles (the story text was revised to match).
+
+- **Weeks:** the first range is `[Jan 1 00:00 UTC, first Sunday 12:00)`, then Last.fm's Sunday-12:00
+  weeks, clipped to the year end. A bucket's id is its `from`.
+- **Settle rule, not a high-water mark:** a week is refetched and **overwritten** until it has
+  been fetched at least 3 weeks after it closed. With regular syncs, that's the current week plus
+  the last 3 closed ones (4 calls). A monthly full pass (`full_started_at` in the store) catches
+  older back-dated imports and resumes after a kill.
+- **Checkpoint** = the store object, written every 8 weeks. There are no continuation messages:
+  the sync queue is FIFO with content-based dedup, so an identical body sent within 5 minutes is
+  dropped. When time runs short, the worker sets the message's visibility to 0 instead.
+- **mb queueing:** albums with no `albums` item go to mb-hot (the user's top 150) or mb-cold, at
+  most once a week per album (`queued_at`). Albums found in the table are marked `resolved` in the
+  store and never re-checked. A crash can still send duplicates, so AOTY-19 must be idempotent.
+- **Errors:** 6, confirmed by `user.getInfo`, and 17 end as `not_found` / `private` without an SQS
+  retry; a new message always tries again.
+  - Any other failure sets `state=retrying` and the message's visibility to 60/120/240/480 s.
+    Otherwise it waits out the queue's 90-min visibility timeout, blocking the user's FIFO group,
+    which is how the first staging sync looked "stuck".
+  - The last of 5 receives writes `state=error`.
+- **Keys never go blank:** `norm` strips punctuation, so `album_key` falls back to the casefolded
+  name for all-punctuation titles and artists (`( )`, `!!!`). DynamoDB rejects an empty key
+  string, and that crashed the first real staging sync after all 47 weeks.
+- **Covers:** recent tracks give covers, matched by album MBID, then by key. Compilations rarely
+  match, because scrobbles carry the track artist, so AOTY-21 needs an `album.getInfo` fallback.
+- **Rate:** 0.5 s per call per worker, with `maximum_concurrency` 2 on the event source mapping
+  (the AWS minimum). The quota is 1,000 now, so reserved concurrency is possible if it's needed.
+- Logs carry a 10-character hash of the username, never the name.
+- **Charts leave out scrobbles that have no album name** (`tools/sync_check.py`, 2026-11-21). For the
+  lightest member, the chart total was 3,254 against 3,373 scrobbles: exactly the 119 with no album.
+  Compare chart totals with scrobbles *that have an album*. Album-less plays can't rank as albums anyway.
+
+## MusicBrainz lane (AOTY-19, 2026-11-22)
+
+- **One client per environment**, not globally: the mb Lambda has reserved concurrency 1.
+  Staging, prod and sandbox each have one, and a laptop tool (`tools/mb_parity.py`,
+  `aoty.py`) is another. Run laptop tools while the deployed lanes are idle.
+- **The mb Lambda is the only writer of the `albums` table.** The sync worker reads it; any item,
+  a confirmed miss (`year` null) included, counts as resolved until the index build asks for a
+  re-check (AOTY-20). The index only skips the year search: the lane still writes the item and
+  looks up tracks itself.
+- **Items are keyed by the message's `artist_key`/`title_key`**, never recomputed: sync's
+  `album_key` has a fallback for all-punctuation names that `norm` alone would miss.
+- Item fields: `year` (int or null), `rg_mbid`, `primary_type` (the year's release group),
+  `lastfm_mbid` (stored, not used for lookup), `looked_up_at`, and, for albums a chart can rank,
+  `tracks`, `tracks_type` (the matched release's group type, which `is_single` reads) and
+  `tracks_source` (`musicbrainz`, `lastfm` or null).
+- **Track counts for any year (AOTY-36, 2026-12-18).** Following AOTY-115: live lookups for what
+  waiting users need, a release dump for the long tail (AOTY-125, below).
+  - Counted: the default and current years (any queue), and an album dated a year one of its
+    messages names, **hot or cold** (sync puts the store's year on every message; the lane collects
+    a set of years per key). A 1994 album in a 2026 store isn't counted: it can't rank on the 2026
+    chart.
+  - **AOTY-124 (2026-12-18) overrode "mb-cold past-year albums wait for the dump"** for albums dated
+    the store's year, as its ticket recommends. Without it, a past year's album dated X past rank
+    150 never got a count, read as a single, and silently fell off X's chart (staging 2025: 129
+    dated, 24 charted). The cost is bounded by the albums dated that year (~100–130 per user-year).
+    A heavy since-release history is AOTY-123's; the dump (AOTY-125) is still the long-term route.
+  - **AOTY-141 (2026-12-19, user decision) narrowed it: live counts for each past year's top 150 only**
+    (what sync sends to mb-hot; the lane knows a batch's queue). A past year's cold album is dated but its
+    count waits for the release dump (twice a week, AOTY-125, fixed by AOTY-135). Staging: 1,315 of
+    3,025 lane messages in one window were live count-only lookups of one history's cold tail.
+    - **The bound:** once a cold item's `looked_up_at` is `COLD_LIVE_AFTER_S` (3 days) old, sync's
+      weekly re-send gets the live lookup (Last.fm fallback, a null settles it), so names the dump
+      can't match never wait forever. The dump task isn't re-run between dumps: something is always
+      uncounted, so it would stream 23 GB a day.
+    - A dump answer in the same batch as the album's own message is used, for the release group the
+      lane matched (`tracks_source: "dump"`). EMF plain field `tracks_deferred`.
+    - **`pending_top` counts uncounted albums in the top only** (users: `top_keys`/`hot`; groups:
+      each member's top, ∩ the union of their per-year tops for since release), so a past-year page
+      stops saying "still checking" once its top is counted. `pending` still counts them all. The
+      pending file's `top` matches (AOTY-139's "every counting key" narrowed).
+  - **"Needs tracks"** (`mbmatch.needs_tracks`) = a year and **no `tracks` attribute**. A lookup that
+    found nothing stores `tracks: null`, which counts as done, so nothing loops.
+  - **Track-only path:** a message (either queue) whose item is dated one of its years and needs
+    tracks keeps the stored year, `rg_mbid`, type, `year_source` and `looked_up_at`, and only adds
+    the count (no index, no year search; release searches are by name). A failure writes nothing.
+  - **A stored count is never dropped:** a re-check (the index build's, on mb-cold) always wants
+    tracks for an item that has them, reusing the count when `rg_mbid` is unchanged.
+  - **Every sync, settled or not, checks for albums that need a count** (`sync_core.tracks_candidates`,
+    BatchGetItems projecting `#y, tracks`) and re-sends those dated the years it looks for (the
+    store's, plus a since-release request's X) as `{"tracks_only": true, "year"}`: the top 150 to
+    mb-hot, the rest to mb-cold, at most once per `REQUEUE_AFTER` (`tracks_queued_at`). It ignores
+    `resolved` marks, so stores synced before AOTY-36 need no migration.
+    - When every year looked for is the default or current year, only the top 150 is read: the lane
+      counts those years' albums from any queue anyway.
+    - Otherwise **the whole store** is read (AOTY-124). Each key remembers its last check
+      (`mark_tracks_checked`: `tracks_seen`, `tracks_checked_at`, a permanent `counted`), so a store
+      isn't re-read in full every sync, yet a since-release request still reads keys seen dated its
+      year. Keys with no item aren't marked.
+  - **Charts wait on counts** (AOTY-124): `chart_core.counting_keys` (dated the chart's year, needs
+    tracks) add to a user chart's `pending`, `pending_top` and `chart_pending`, so the page says
+    "still checking…" instead of showing a short chart as final. The pending file is
+    `{"keys": undated, "tracks": counting}`, and the pending pass rebuilds only once an undated key
+    has an item or a counting key a `tracks` attribute (an item alone would rebuild on every poke).
+    Group charts count them in `pending_top` too since AOTY-132 (below), which gave groups a
+    pending pass of their own. Before this, a chart with nothing undated had `pending` 0 and the pass
+    never rebuilt it, so even a top-150 count waited for the next sync.
+  - **Group charts wait on albums too (AOTY-132, 2026-12-19).** A group visit's sync makes no user
+    chart (AOTY-122), so a past year's or since-release group chart often has no member chart whose
+    rebuild would reach it (the pass's `_groups_with(*rebuilt)`).
+    - Each `build_group` writes `groups/<slug>/<window>chart_pending.json` in the store bucket
+      (`{"keys", "tracks", "top"}`: undated, counting, and those in some member's top 150), and the
+      entry's `pending` in the meta's `charts`.
+    - `_save_group_index` sets `pending_gsi = "1"` on the meta while any entry is pending or stale,
+      REMOVEs it at 0. The groups table has its own sparse KEYS_ONLY GSI `pending`.
+    - The pass Queries it after the users (skipping groups `_groups_with` just rebuilt) and runs
+      `_rebuild_pending_group`: entries `stale`, or whose keys got an item or count. A landed key in
+      `top` rebuilds at once; one only in the cold tail waits until the chart's `read_at` is
+      `GROUP_PENDING_MIN_S` (300 s) old, since a 25-member since-release build is the costliest build
+      and the cold tail moves on nearly every mb poke.
+    - **It never saves its own copy of the index** (`build_group` reads and saves its own; saving the
+      pass's older copy would undo each build's stamps and loop). It only unmarks a group with
+      nothing waiting.
+    - Counting keys in a member's top count toward the group's `pending_top`, so group pages say
+      "still checking…" while top counts land (as user pages since AOTY-124).
+    - Rename doesn't copy `pending_gsi`. No migration: existing groups are marked at their next build.
+    - EMF: the plain field `groups_pending_built`.
+  - **The pending pass's rate (AOTY-139, 2026-12-19).** Staging: one member's `1944/all` (15,784 undated)
+    was rebuilt 33 times in 2 hours, with every chart of their groups each time; pending passes took 71% of
+    the concurrency-1 chart Lambda and async requests queued about 35 minutes.
+    - Users and groups share one rule, `_should_rebuild`: stale, or a file with nothing in it, rebuilds; a
+      landed key in the file's `top` rebuilds at once; a cold-tail landing waits until the chart's
+      `read_at` is old: `PENDING_COLD_S` (600 s) listened, `PENDING_COLD_ALL_S` (1800 s) since release
+      (its page never says "still checking" for cold albums), `GROUP_PENDING_MIN_S` (300 s) groups. Until
+      then only the top keys are read. User files gained `top`: undated keys among the top 150 (`hot` for
+      since release) plus every counting key. A file without `top` counts every key as top.
+    - A deferral keeps the mark, and an EventBridge Scheduler `{"pending": true}` every 10 minutes
+      (`schedule.tf` `chart_pending`, the mb schedule's role) comes back for it: the lane pokes only after
+      writing something.
+    - The member loop (`_groups_with(*rebuilt)`) now rebuilds only legacy groups (an empty index, or
+      entries with no `pending`): a marked group is the group pass's; a settled one waits on nothing. So
+      an index re-check that changes an already-dated album reaches a group at the next sync, as for users.
+    - EMF plain field `pending_deferred`.
+  - `tests/test_track_counts_e2e.py` runs sync → mb → chart through one in-memory AWS, with a
+    control that passes on the pre-AOTY-124 code.
+- **Track counts from the dump (AOTY-125, 2026-12-18).** `jobs/index/tracks.py`, a daily Fargate
+  Spot task (`kamp-aoty-<env>-index-tracks`, 07:30 UTC), runs once per new dump (`tracks/state.json`,
+  written last). Runbook: `infra/README.md`, "Track counts from the release dump".
+  - **The lane stays the only writer.** The job sends mb-cold messages with
+    `"dump_tracks": {"rg_mbid", "tracks", "type"}` and **no `year`**. The lane writes them
+    (`_write_dump_counts`, `tracks_source: "dump"`, no MusicBrainz request) only onto an item that
+    still `needs_tracks` with the same `rg_mbid`; anything else drops the message. A key that also
+    has a sync or re-check message in the batch takes the usual path. The free path's time is kept out
+    of `RunSeconds`, which `mb-slow` divides live answers by.
+  - **The pick is `mbmatch.pick_release` itself** over the group's dump releases, shaped like search
+    results (the media's `track-count`s summed), so the title and artist tiers, Official, date and
+    count tiebreak match the live lane. A release with no counted medium is never picked: a stored 0
+    would read as no count yet count as done, dropping the album from every chart for good.
+  - **Parity fails closed:** live-counted items in groups the dump has are compared, leaving out pairs
+    whose type differs (the live search, by name, chose another group). Under 90% over ≥200
+    compared, nothing is sent. Wrong dump counts would never be replaced: a count is never dropped.
+  - **Streaming:** `release.tar.xz` is never saved. `ResumingReader` sits under tarfile's one xz
+    decompressor and resumes a dropped connection with a Range request, requiring a 206 from exactly
+    the offset (5 resumes). Only each line's `release-group` object is decoded (`raw_decode`) until
+    its id is wanted, because every line has one and a full `json.loads` per line was the AOTY-13
+    probe's whole CPU cost (~330 s per GB compressed). With nothing uncounted, nothing is streamed.
+  - Not run against a real dump in the PR (23 GB). The first staging run's parity line is the check.
+  - **Its first staging runs died on the first S3 read** (AOTY-135, 2026-12-19): the task role's
+    `s3:ListBucket` was limited to `index/*`, so the missing `tracks/state.json` answered 403, not 404.
+    Until fixed, every track count went live (1,315 of the lane's 3,025 messages in one window). The
+    grant is unconditional now. `read_state` still re-raises AccessDenied: a refusal is never "missing".
+- **An album is written whole or not at all.** If the year is found but the track lookup fails,
+  nothing is written and the year is looked up again next time (`YearWasted` in EMF). Unlike M0,
+  a failed Last.fm fallback is a failure, not a cached `None`.
+- **Time:** the client takes a deadline and never starts an attempt that might not finish by it
+  (one `mb_get` can take minutes over 8 tries). A run stops starting batches 30 s before its
+  deadline and releases that batch's failures (visibility 0). If work is left, it logs
+  `work_left`; the next run comes from the schedule.
+- **It never invokes itself (AOTY-58, 2026-11-27).** Each self-invoke was one more hop in the same
+  request chain, and Lambda's recursive loop detection stops a chain after about 16 hops. Prod's
+  1,904-album prewarm backlog hit that, and AWS Health sent runaway-termination notices.
+  - An EventBridge Scheduler start every 5 minutes (`schedule.tf`) is outside any chain.
+  - Don't set `RecursiveLoop: Allow`: it removes the guard.
+  - The `*-recursion-dropped` prod alarms watch `RecursiveInvocationsDropped`.
+  - sync's continuations (sync → SQS → sync, up to 20) are a chain too, and the pokes they send to
+    mb and chart carry it.
+- While a run goes, every other start is throttled and retried by Lambda until the 1 h max event
+  age. Harmless: each one exits fast on empty queues. The empty check long-polls both queues. So a
+  backlog's runs follow each other within about 5 minutes (retry backoff or the next tick).
+- An empty run (most scheduled starts) leaves `RunSeconds` and `AlbumsPerSecond` out of its EMF.
+  Otherwise its ~2 s of polling would drag down `mb-slow`'s albums per second in a light hour.
+- **Parity (`tools/mb_parity.py`, 2026-11-22 12:15 ET, laptop):** all 1,536 M0 cold-run candidates
+  resolved with none failed. Years were the same for all 1,530 that M0's cache had. The other 6 were
+  never looked up by M0; the new answers look right. Track counts and types were the same for all
+  568 that M0 had. There were 812 requests, 433 of them 503s (53%), taking 17.2 min at 1.48
+  albums/s, including track lookups.
+
+## Sync on visit (AOTY-22, 2026-11-23)
+
+- User decisions: status is a **GET API** (`<base>api/users/<name>/status`, reading the users
+  row), not a `status.json`; a user with **no chart yet also gets the sync** (minimal "No chart
+  yet" panel; AOTY-24 replaces it).
+- POST sync order: the **conditional update first** (state=queued, `sync_requested_at`), then
+  SendMessage, undone if the send fails. Sending first loses a race: the sync worker can set
+  `syncing` before a late update, the condition fails, and the cooldown is never recorded.
+  A crash between the two is bounded by `STUCK_AFTER` (30 min), after which a POST queues again.
+- The sync worker writes `sync_finished_at` (and `done`) **before** starting the chart build,
+  so `chart_built_at` is never earlier and the status can't sit in `building`.
+- `last_synced_at` is the sync's *start* time; use `sync_finished_at` for "when it ended".
+- Abuse guards: JSON content-type only (no cross-site form POSTs), per-user cooldown, new users
+  refused while the sync queue is over `max_queue_for_new`, `not_found` rows expire after a day
+  (TTL). AOTY-26 added the rest (below).
+- `tools/serve_shell.py` fakes the API (a 12 s pretend sync) so the banner and the in-place
+  repaint can be previewed locally.
+
+## Guardrails (AOTY-26, 2026-11-23)
+
+Runbook and knobs: `infra/README.md`, "Guardrails". User decisions: the load test runs in
+**sandbox**, not staging (a fake Last.fm must never be switchable where real users are); syncs
+stop through `pause_syncs` at the api, plus disabling the sync mapping as the hard stop.
+
+- **A long queue used to read as a dead sync.** `STUCK_AFTER` (30 min) made a `queued` row
+  `idle`, so the page said "couldn't build a chart" and the next POST queued the user again. A
+  queued row now stays live while the sync queue holds messages (`api_core._running`).
+- **Fail closed for new users:** an api container that has never read SSM treats new users as
+  paused; a malformed value keeps the last good one. `enforce_origin` is Terraform, not SSM, so an
+  SSM outage can't open the lock.
+- **The origin secret is kamp-site's** (SSM SecureString it creates; AOTY's state stays secret
+  free). Only a request carrying it has its forwarded IP headers believed; otherwise `sourceIp`.
+  Confirm on staging which IP header arrives (the api logs the header shape, no addresses)
+  before relying on it.
+- **Queue position** = tickets handed out minus tickets used up or burnt, clamped to the queue
+  depth; the page shows only the minimum it has seen (FIFO doesn't order across users).
+- **Sync reserves `sync_concurrency` + 1**, one more than the mapping's `maximum_concurrency`:
+  equal values let a stray direct invoke throttle the mapping into the DLQ.
+- Last.fm is also called by the chart builder (covers) and the mb lane (track counts), so
+  `sync_concurrency` caps the sync worker's rate only. The fake is wired into all four functions.
+
+## Group guardrails (AOTY-53, 2026-11-27)
+
+Runbook: `infra/README.md`, "Guardrails" and "Alarms". User decisions:
+- **New metric names only where an alarm needs one.** `AuthFailures` is the only new metric. Group
+  creates and adds are the api line's `outcome` (`created`, `added`), and group builds are plain
+  fields on the chart line (`groups_built`, `groups_coalesced`, `group_seconds_max`,
+  `group_members_max`), shown by two free Logs Insights tables on the dashboard.
+- **`max_groups_per_owner` (10) is soft:** `by_owner` is counted before a create, so two racing
+  creates can make an 11th.
+- **`pause_groups` stops creates and member adds only** (503 `groups_paused`). Renames, deletes,
+  themes, removals, leaving and visit syncs carry on. A container that never read SSM counts as
+  paused (`Settings.groups_paused`), as for new users.
+- One PR.
+
+Notes:
+- **`max_group_member_adds_per_hour` (50) counts distinct names per owner**, across their groups,
+  in guard items `adds#<name_tag(owner)>#<hour>`: the per-IP limit's set pattern
+  (`_allow_in_window`), so a retry of the same name is free. It's checked after the cheap refusals
+  (missing, forbidden, member, full) and before any Last.fm call or IP slot.
+- **`AuthFailures` counts only failures of ours** (`api_core.auth_failure`): `unavailable`,
+  `bad_name`, and `lastfm_failed` unless the code is a token error (`lastfm.TOKEN_CODES`, 4/14/15).
+  A forged callback, a missing state or token, or a made-up token never counts, so a stranger can't
+  trip `auth-failures`. Every auth line carries it, 0 or 1, `api/me` included.
+- **`chart-failures` alarms on `ChartFailures`**: `_guarded` catches each user or group build's
+  exception, so the `chart-errors` Lambda alarm never sees one.
+- **GetParameters takes at most 10 names**, and `guardrails.NAMES` has 9 (a test checks). The next
+  knob means splitting the read.
+- **The load test's owners are signed in with cookies minted locally** from sandbox's
+  `session_key` (admin credentials, after `sb.guard`). No deployed code gained a fake sign-in.
+  `--users 0 --groups 10 --members 25`; the report's coalescing comes from the chart line's fields.
+- New members from a group already went through the new-user checks (`check_new_user`,
+  `max_queue_for_new`), and coalescing was AOTY-55's: this story only measures it.
+- Preview: create a group named `too many…` or `paused group…`; add `adds-max1` or `paused-adds1`.
+
+## Sign-in (AOTY-47, 2026-11-23)
+
+- **Nothing stored.** The session is an HMAC-signed cookie `{u, iat, exp}` (30 days); Last.fm's
+  session key is dropped in `lastfm.auth_get_session`. Secrets (`session_key`,
+  `session_key_previous`, `lastfm_api_secret`) are the api's alone: `auth_param_arns`, never
+  `ssm_params`, which `function_params` grants to every function.
+- **Payload v2 cookies** arrive in `event["cookies"]` (a list), not `headers["cookie"]`, and go
+  out in the response's `cookies` list. Tests build events that way.
+- **Last.fm returns the name in its casing:** lowercase before signing, or `USERNAME_RE` refuses it.
+- **The nonce is in the callback path** (`api/auth/callback/<nonce>`), since Last.fm appends
+  `?token=` to `cb` itself. No nonce match, no `auth.getSession` call (login CSRF).
+- **Keys unreadable = 503, never 401**, so an SSM outage doesn't read as "signed out". A key
+  under 32 bytes counts as missing.
+- **Signatures are compared as encoded text:** base64's spare trailing bits let several
+  spellings of one signature decode to the same bytes (a test caught it).
+- `cb` overrides the registered callback, so each env keeps its own API key. No kamp-site change
+  was needed: the `api/*` behaviours already forward cookies (`AllViewerExceptHostHeader`).
+- Sign-out clears one browser's cookie; `signout?everywhere=1` revokes the rest (AOTY-57, below).
+
+## Sign out everywhere (AOTY-57, 2026-11-24)
+
+- **A cutoff, not a counter** (user-approved deviation from the ticket's `{u,iat,exp,e}`). The
+  stored `revoked_at` (epoch seconds) revokes any session with `iat <= revoked_at`
+  (`session.is_revoked`). The cookie format is unchanged, so pre-existing cookies are covered.
+  - A sign-in in the same second as the revoke is revoked too. That fails safe; it's documented,
+    not fixed with `iat_ms`.
+- **Stored in the groups table** (`pk session#<name>`, `sk meta`, `revoked_at` N), not guard, which
+  is "not precious": losing a cutoff revives revoked sessions.
+  - Never give these items `owner` or `username`, which would put them in the GSIs.
+  - `sandbox_reset.py` wipes them; that's accepted.
+- **`session_user` always checks**, so a new route can't forget the check. It returns
+  `(user, "ok" | "signed_out" | "revoked")`, with a consistent read by default; `api/me` alone
+  passes `consistent=False`.
+  - An unreadable cutoff raises `SessionUnavailable`, which callers answer with 503, never 401.
+  - A cutoff that isn't a number revokes everything.
+- **`everywhere` needs a valid, unrevoked session**, so a revoked copy can't keep pushing the cutoff
+  forward. Its write only moves the cutoff forward (`groups_store.REVOKE`). On failure it answers
+  503 and keeps the cookie.
+- Prod's `group_writes` flip was its own PR (AOTY-62), after the release carrying this was live in
+  prod, so writes couldn't turn on before the revocation code was deployed.
+- Runbook (revoking one user by hand): `infra/README.md`, "Revoking sessions".
+
+## Groups (AOTY-48, 2026-11-24)
+
+- **Membership items, not a list:** `pk group#<slug>` with `sk meta` or `member#<username>`, so the
+  `by_member` GSI answers "which groups is X in?" (DynamoDB can't index into a list). The GSI key is
+  `username`, because `user` is a reserved word. `by_owner` is sparse, on meta items only, because
+  an owner may remove themselves and still owns the group.
+- **The cap holds under concurrency:** every membership change is one `TransactWriteItems` with the
+  meta (`member_count < 25`, owner check). Cancellation reasons (with `ALL_OLD`) say which condition
+  failed; `TransactionConflict` is retried.
+- **Renaming moves the slug** (user decision 2026-11-24): one transaction moves the meta and members
+  to the new pk (at most 52 items, under the 100 limit); the old URL then 404s, and its chart is
+  deleted. The meta's theme moves with it, guarded by `theme_set_at` (AOTY-76, "User themes").
+- **Chart deletes go through the chart Lambda** (`{"group", "deleted": true}`), not the api, so the
+  Lambda's single concurrency orders them after any build in flight; a delete on a slug that's a
+  group again by then rebuilds it instead.
+- **`chart_built_at` is the `chart_requested_at` read before the build**, not its end time;
+  otherwise a member change made during a 25-member build would be skipped.
+- **Member adds reuse POST sync**, split into `check_new_user` (the new-user pause, the per-IP
+  limit, `user.getInfo`) and `request_sync` (cooldown, `pause_syncs`, busy, queue). A new member is
+  refused before anything is written while new users are paused or the queue is busy. A failed SQS
+  send keeps the member (`sync: not_queued`): undoing it would be a second write that can fail too.
+- `block_group_adds` on the users row is read here (409 `cannot_add`, neutral); AOTY-49 sets it.
+- **`group_writes`** (Terraform) is the writes kill switch: on in every env since AOTY-62.
+- **Migration:** the beta's S3 groups move with `tools/beta_group.py migrate` right after each
+  env's deploy; until then their charts serve but don't rebuild.
+
+## Group visit sync (AOTY-55, also AOTY-60, 2026-11-24)
+
+- **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per window shown (a page load, or a year
+  or window changed in place, AOTY-130). It's
+  **public and on in prod** (it's syncs, not edits), so it branches out in `_group_dispatch` before the
+  session check. Each member goes through `request_sync` (`lean=True`: no status re-read, so 25
+  members fit the api's 30 s). This is also how members who never visit stay fresh (AOTY-60).
+- **Group cooldown** `group_sync_cooldown_seconds` (SSM, 1 h): the meta's `sync_requested_at`,
+  claimed with a conditional update. It's given back only when nobody was queued because every send
+  failed, and only if it's still this visit's claim. A partial failure keeps it.
+- `pause_syncs`: 200 `paused`, nothing written. Skipped members: `not_found`, `private`,
+  `block_group_adds`.
+- **The per-user cooldown is the real abuse guard:** anyone can POST any (guessable) slug.
+- **Coalescing:** a group build stamps `chart_read_at` (ms) when it starts reading stores. A member's
+  build skips the group when `chart_read_at >= (sync_finished_at + 1) * 1000`. `sync_finished_at` is
+  whole seconds, so a read in the same second rebuilds. Sync saves the store before
+  `sync_finished_at`. `rename` doesn't copy `chart_read_at`.
+- The page re-reads quietly while `GET api/groups/<id>`'s `syncing` > 0 (`group.syncWatch`: 90 s
+  grace, 15 min cap). No banner: `member_state` keeps re-syncing members ready.
+- Preview: any seeded group's first load re-syncs it for 45 s; a reload is the cooldown;
+  `paused-crew` is `pause_syncs`.
+
+## Opting out (AOTY-49, 2026-11-27)
+
+- User decisions:
+  - **Blocking stops future adds only.** The person stays in their current groups; "your groups"
+    has a separate **"leave all"**.
+  - **"leave" shows only for groups someone else owns.** Owned groups stay in the owned list; an
+    owner can still take themselves out on the group page.
+- **Leaving is `DELETE api/groups/<id>/members/<own name>`**, not the ticket's `members/me`: `me` is
+  a valid Last.fm name, so `members/me` would collide with an owner removing the user "me".
+  `groups_store.remove_member` drops the owner check only when the caller removes themselves; same
+  transaction, so the count and `chart_requested_at` stay in one place and the chart rebuilds.
+- **`GET api/me/memberships`** = `{groups: [{id, name, owner}], block_group_adds}`. `by_member` is
+  keys only, so the metas come from a BatchGetItem (the api's one on the groups table). Groups the
+  caller owns are left out. The GSI is eventually consistent: a meta that's gone is dropped, and
+  the page keeps its own list after a leave rather than re-fetching at once.
+- **`PUT api/me/settings {block_group_adds: bool}`**, behind `group_writes` like every write. On, it
+  **creates the users row** if there's none (unlike the theme write): a signed-in name is a real
+  Last.fm user, and with no `last_synced_at` its first sync still counts as new. Off is a
+  conditional REMOVE, so it never makes a bare row.
+- **The refusal stays `member_add`'s neutral 409 `cannot_add`**, checked before `check_new_user`. A
+  blocked person always has a row, so there's no `user.getInfo` either way. Accepted residual: only
+  an opt-out produces `cannot_add`, so a persistent owner could infer the person signed in once.
+- A member who blocks but stays in a group is still skipped by its visit syncs (AOTY-55's
+  `blocked`), so their plays there wait for their own page visit.
+- Analytics: `group_leave`, `group_leave_all`, `block_adds` (`on` "1"/"0"), never which group.
+- Preview: sign in as alice; "your groups" lists bobs-crew and carols-club. After she blocks, sign
+  in as bob (`api/auth/start?as=bob`) and add alice.
+
+## Group charts for any year and window (AOTY-122, 2026-12-18)
+
+- **A group chart is (release year X, window)**, built by `group_core` unchanged from each ready member's
+  store for X, or (since release) their stores from `max(X, registered_year)` to now merged per member
+  (`chart_core.merge_stores`, then dropped). A member is ready for a window once every listening year of it
+  has synced once (`_window_state`); a gone or hidden account is unavailable whatever the year.
+- **Paths:** `data/groups/<slug>/<X>[/all]/chart.json` + og.html/og.png (`og.group_page(per_year=True)`
+  for the canonical URL; card `validKey` takes group years). The default listened chart is also written at
+  the legacy `data/groups/<slug>/chart.json` (+og), one card for both, and keeps the meta's own
+  `chart_built_at`/`chart_read_at`.
+- **The index is on the meta**, `charts`: a JSON string of `{year, all, built_at, read_at, stale?}` (the
+  chart role updates the meta already and can't write the store bucket's `groups/`). `built_at` is the
+  `chart_requested_at` read before the build, as AOTY-48's.
+- **Events:** `{"group", "chart": {year, all}}` builds one; `{"group", "rebuild": "all"}` (rename, member
+  add/remove/leave, `rebuild_charts`, a member's pending rebuild) builds the default chart and every indexed
+  one; a member's sync of Y rebuilds the default chart if it reads Y, every indexed chart that reads Y, and
+  stale ones, while 60 s remain (the rest marked `stale`). Delete takes the api's chart list and removes
+  every candidate year from the earliest listed (or the default) to now, both windows, three files each,
+  plus the legacy path. Restyle reaches the legacy path and every indexed chart in one run.
+- **Group visits per window:** `POST api/groups/<id>/sync {year, all}` syncs each member's listening years
+  for the window with `chart: {year, all, origin: "group"}`: sync's track check covers a since-release year,
+  and the chart builder rebuilds only the member's existing charts, **never making a user chart they didn't
+  ask for**. Dedup tag `g<year>[a]`. A visit stops starting members after `GROUP_VISIT_BUDGET_S` (20 s,
+  `deferred`): a 25-member visit to 2004/all is 575 messages, about 11-23 s of DynamoDB and SQS calls.
+- **The claim bound** (user decision 2026-12-18): a group claims at most **3 windows an hour, at least 20
+  minutes apart** (`common/groups.WINDOWS_PER_HOUR`, `CLAIM_SPACING_S`), each window with its own
+  cooldown (`sync_requested_at[_<X>][a]`, 2026 listened keeping the old name). On the meta: `claims` (a
+  comma-separated string of the last hour's times) and `last_claim_at`; a claim is one write conditioned
+  on `last_claim_at` as read, so a racing visit reads as a cooldown. A release (every send failed) restores
+  all three. AOTY-123 may turn the constants into SSM knobs.
+- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window. It reads each member's fields for every year
+  the window can read, plus `registered_year` (AOTY-137: it read only the default year's, so any other
+  window counted nobody ready). Past `PROJECT_MAX_YEARS` (8) it reads whole rows. The api tests' fake
+  honours projections now, and rejects a path named twice.
+- **A visit creates a window the group hasn't got** (AOTY-136, 2026-12-19). Members' syncs only rebuild
+  windows already in the meta's `charts`, so before this a new window was never built (staging: a group's
+  2025 page said "making" for good).
+  - `group_sync` reads `charts` (`common/groups.chart_windows`, shared with the builder). For an unindexed
+    window it sends `{"group", "chart": {year, all}, "create": true}`, whatever the claim says: the
+    claim's 20-minute spacing refuses the second window a visitor picks.
+  - Never for the default listened window (every member's sync builds it). The current year's `all` is
+    normalised to listened before the claim and the create. At most one create a minute per group
+    (`window_create_at`, `groups_store.CLAIM_CREATE`). Nothing under `pause_syncs`.
+  - The builder skips a create for an indexed window, and the event has no `requested_at`: a create's
+    `built_at` is the meta's `chart_requested_at`, as for any build.
+  - The visit answers `creating`; the page re-reads while there's no chart (`group.createWatch`: 5 s
+    backing off to 60 s, 15 minutes). Rename copies `charts` with only
+  `(year, all)` kept, then rebuilds every year on the new slug.
+- **Page:** group routes keep `<year>[/all]`; the chart is fetched per window, the default listened chart
+  falling back to the legacy path; the year button, picker ("ranked by the group's plays") and window
+  switch show on group pages; a rename keeps the year in the address. kampstats templates `group/<slug>/<year>/all`.
+- **Positive control:** `tests/test_chart_handler.py` builds a group's 2020/all chart and a member's own
+  2020/all chart from the same stores and keeps `web/test/fixtures/group_since_release.json` equal
+  (`AOTY_REGEN=1` rewrites it); `web/test/group.test.mjs` checks `group.js`'s member re-rank of it equals
+  the member's own order.
+- Preview: `serve_shell.py`, `group/full-house/2020[/all]`; visits follow the claim rule.
+
+## Charts for any year and window (AOTY-119, 2026-12-18)
+
+- **A user chart is (release year X, window).** Listened: the store for X. Since release (`all`):
+  the stores from `max(X, registered_year)` to now, summed (`chart_core.merge_stores`). Candidates
+  are albums dated X either way; the ranking rules are unchanged.
+- **Paths:** `data/users/<u>/<X>[/all]/chart.json`, with og.html and og.png beside each.
+  - The default year's listened chart is **also** written at the legacy `data/users/<u>/chart.json`
+    (+og), and its one card serves both og pages. Remove that once the page (AOTY-118) and kamp-site
+    (AOTY-121) read the per-year paths; uptime still reads the legacy path until then.
+  - chart.json gains `all`; a since-release chart carries `years` and, until each has synced once,
+    `waiting_years` (with an empty ranking).
+- **The index** `users/<u>/charts.json` (store bucket): `{year, all, built_at, read_at, pending,
+  stale?, card_stale?}` per built chart. A pre-M4 row with no index counts as having 2026's listened
+  chart. IAM: the chart role may write `users/*/charts.json` (`*` spans `/`).
+- **Events.** Sync pokes after **every** year `{"username", "year": Y, "requested_at", "chart"}`
+  (`chart` = the request's `{year, all}`, carried api → sync messages → poke). The builder builds the
+  requested chart, then every indexed chart that reads Y (listened X == Y; all X ≤ Y). It never creates
+  one nobody asked for. A POST that queues nothing (all in cooldown) sends
+  `{"username", "chart", "create": true}`, which makes the chart only if it isn't indexed.
+- **Skip rule per chart is read-time** (AOTY-55's): skip when the chart's `read_at >= (sync_finished_at
+  of Y + 1) * 1000`. Groups follow the same rules since AOTY-122 (below).
+- **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups; dependents use
+  cached covers and build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
+  and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass
+  finds users through the sparse GSI (AOTY-127, below) and rebuilds stale charts and ones whose pending
+  keys now have items. A 22-year, 5,000-albums-a-year since-release build is ~1.6 s of CPU (fakes).
+- **The pending GSI (AOTY-127, 2026-12-18).** The pass used to Scan the whole users table on every mb
+  poke. Now `_save_index`, the only writer of `pending_charts`, also sets `pending_gsi = "1"` while
+  it's > 0 and REMOVEs it at 0. The pass Queries the KEYS_ONLY GSI `pending`.
+  - **The key must always be the string `"1"`:** a GSI key of another type fails the whole write.
+  - `tests/test_chart_handler.py` reads `tables.tf` so the names can't drift from the handler's
+    `PENDING_INDEX` / `PENDING_KEY`.
+  - **The transition migrates itself** (`_migrate_pending`): the first pass in an env with no
+    `meta/pending_gsi.json` Scans once with the old filter, marks each row with a conditional SET
+    (still pending only), then writes the marker. Prod had only legacy `chart_pending` rows, because
+    AOTY-119 wasn't released yet, so a manual backfill would have been a release step to forget.
+  - A row the migration marks that has nothing waiting heals at once: the same pass's `_save_index`
+    removes the mark.
+  - The chart role keeps `dynamodb:Scan` for the migration and for rollbacks; removing it is a
+    follow-up.
+- **Covers are cached per user** (`users/<u>/chart_covers.json`), seeded once from the per-year file.
+- **Track counts for since-release charts:** sync's track check also counts albums dated the request's
+  release year (`tracks_only`, year = the album's), so later stores' hot albums get counted.
+- **Status:** a single year's sync counts as charted; a window is `building` once every year is synced
+  and the chart's `all_built_at_<X>` (row) is older than the last finish. Only the default listened
+  chart removes the first-visit `preview`.
+- `tools/chart_check.py --year X --all` sums the stores and compares with M0; `tools/rebuild_charts.py`
+  rebuilds every indexed chart per user (`{"rebuild": "all"}`). Run it after deploy (ask before prod).
+
+## Chart builder and user page (AOTY-21, 2026-11-22)
+
+- User decisions: the route is **`<base>user/<name>`**, so bare `<base><x>` stays free for other
+  pages. Since AOTY-63 a user page has **one ranking and no switch** (see "The live app's
+  rankings").
+- Ranking: By Play (`album`) = plays ÷ tracks, singles out by `is_single`, ties by plays then
+  key. A strict top 100 (ties at the cutoff dropped).
+  `tools/chart_check.py` checks a deployed chart against M0's code.
+- Covers: the scrobbles' Last.fm image, else `album.getInfo`'s → its other sizes → Cover Art
+  Archive `front-250` by `rg_mbid` → the artist-name tile (`common/covers.py`). Sync's harvest
+  reads only the newest ~4,000 scrobbles on a first sync, so the builder looks up getInfo covers
+  for shown albums with none (user decision 2026-11-22), at most 120 per build within 90 s,
+  cached per user in `chart_covers.json` ("none" retried monthly, failures not cached). CAA has
+  no art for many small Bandcamp-only releases, which Last.fm has.
+- **Cover hosts vs the CSP** (found in sandbox, 2026-11-22: every cover showed as a tile):
+  getRecentTracks serves covers from `lastfm-img.freetls.fastly.net`, but kamp.fm's CSP allows
+  only `lastfm.freetls.fastly.net` (same paths), so `cover()` rewrites the host. CAA redirects
+  `coverartarchive.org` → `archive.org` → `iaNNN.us.archive.org`, and browsers check `img-src`
+  on every hop, so the CSP lists the bare `archive.org` as well as `*.archive.org` (kamp-site
+  PR #22). A new image source means checking every redirect hop against the CSP.
+- `display_name` (Last.fm's casing) is fetched by sync with `user.getInfo` at most every 30
+  days and used only if it lowercases to the username. The page rewrites the URL to it.
+- Pending rebuilds: mb pokes `{"pending": true}`. The builder rebuilds a user only when one of
+  the keys in their `chart_pending.json` now has an item, so an album the lane never answers
+  doesn't loop. Index re-checks that change an album already on a chart show up at the next sync.
+- Sandbox has no kamp.fm path: test the Lambda half there (chart.json lands in its site bucket),
+  and the page with `tools/serve_shell.py`.
+
+## Link previews (AOTY-85, 2026-11-27)
+
+- User decisions: a **bot-only tag page**, not pre-rendered shells or Lambda@Edge. **og:image is
+  the #1's cover**, not a rendered card.
+- **The chart builder writes `og.html` beside every chart.json** (`lambdas/chart/og.py`, pure).
+  - It's on every build, the empty first one included, so a known user's link never meets a 403.
+  - It's `text/html; charset=utf-8` with `max-age=300`.
+  - A failed write is logged and counted (`og_failed`), never the build's failure.
+  - A group's delete removes it. Restyles don't touch it: it carries no theme.
+- **kamp-site's shell function routes it.** A request whose user-agent matches its preview-bot
+  list (Discord, iMessage's `facebookexternalhit … Twitterbot`, Slack, …), on `<base>user/<name>`
+  or `<base>group/<slug>`, is rewritten to that og.html, the name lowercased and validated first.
+  - People get the SPA as before.
+  - The cache key is the rewritten URI, so bots and people never share a cached object.
+- **What the page says:**
+  - The title is `share.shareTitle`'s: "alice's albums of the year 2026", or "Full House ·
+    albums of the year 2026". The product name is `common/config.NAME`, which
+    `test_build_shell` keeps equal to the shell's.
+  - The description is "#1 so far: <album> by <artist>". Before anything ranks, it says what the
+    chart is. **Never a progress word:** platforms cache an embed for days.
+  - `og:url` is always canonical (`PUBLIC_ORIGIN` + `BASE_PATH` + the display name).
+  - `og:image` appears only for an https cover. Every value is HTML-escaped: group names are
+    user-written.
+- **The shell carries generic tags**: the intro's preview, and the fallback for a bot the list
+  misses. There's no default image yet, so a cover-less #1 gets a text-only card.
+- Rollout: the toy first (harmless alone), then `tools/rebuild_charts.py` per env (ask before
+  prod), then kamp-site. Sandbox has no kamp.fm path: check on staging with real Discord and
+  iMessage clients.
+- **Discord caches an embed, or the lack of one, per exact URL (case-sensitive).** A link pasted
+  before its og.html existed (a 403) stays preview-less until that cache expires. Test a fix with a
+  throwaway query (`?x=1`): kamp.fm ignores it, Discord treats it as new (found on staging,
+  2026-11-27).
+
+## Default preview image (AOTY-90, 2026-11-30)
+
+- **`web/src/og-default.png`**, 1200x630, from the Brand Guardian's layout. It's drawn by
+  `tools/make_og_default.mjs` with the card Lambda's `@napi-rs/canvas` and fonts.
+  - The generator is manual only, never CI: canvas output varies by version and platform.
+  - The layout:
+    - kamp's mark and "a kamp toy", share-card size, top-left: an endorsement.
+    - "albums of the year" (the product name; year-free since AOTY-116, so no January redraw).
+    - "your year / in records" (AOTY-113), the second line coral→gold.
+    - A poster-coloured record off the right edge, never kamp's rim or label colours. Its label is
+      bare (it printed the year until AOTY-116).
+- **Where it shows:**
+  - The shell's generic tags (the intro, and bots kamp-site's list misses), as `summary_large_image`.
+  - og.html, when there's no card and no https #1 cover. That's nothing ranked yet, or a cover-less #1
+    the card Lambda didn't draw. **The order is card, then cover, then default.**
+- **The name is content-hashed**, as every asset is: `common/config.OG_DEFAULT`
+  (`og-default.<sha256[:12]>.png`). The chart builder can't see the shell build's hashes, so it's a
+  constant, and `test_build_shell` fails until it matches the committed file. A changed image always
+  gets a new URL (assets are immutable for a year). After re-running the generator, update the constant.
+- **Only on kamp.fm** (`OG_DEFAULT_ORIGIN`): sandbox's `PUBLIC_ORIGIN` is its API endpoint, which
+  serves no `assets/`, so sandbox's og.html stays text-only. `build_shell --origin` (default kamp.fm)
+  makes the shell's URL absolute, which crawlers need.
+- **deploy.yml uploads the shell's assets before the Lambda code** (`shell assets`), and `index.html`
+  still last. An og.html written in between would name a missing image, and Discord caches the miss.
+- Existing og.html files pick it up when they rebuild: run `tools/rebuild_charts.py` per env.
+
+## Preview cards (AOTY-91, 2026-11-27)
+
+- User decisions:
+  - **A Node Lambda + @napi-rs/canvas** (`lambdas/card`), running the page's own `share.js`,
+    `group.js`, `theme.js`, `sharecard.js` and `carddraw.js` unchanged, so a preview card is the
+    share image a visitor would save and the two can't drift.
+  - **The #1, landscape** (`top1_landscape`, 1200x630, AOTY-95) as `summary_large_image`. It was
+    AOTY-91's 1080 square until X, Facebook and LinkedIn's crop to 1.91:1 cut its caption and link.
+    - Discord and iMessage show 1.91:1 whole too, so it replaced the square rather than being drawn
+      beside it: og:image carries one image.
+    - The page never offers it as a share format (a "wide" shape is its own ticket).
+    - The cover is on the left. The text sits in a column on the right (`col`), left-aligned.
+    - The caption prefers one line and wraps to two (`prefer: 1`).
+    - The names are anchored above the link (a slot's `bottom`), so a one-line title doesn't leave
+      a hole.
+    - The column options default to the old single column, so every other format's ops are
+      unchanged (`top1_ops.json`).
+    - Existing charts keep the square until they rebuild: run `tools/rebuild_charts.py` after the
+      deploy.
+  - **Latin fonts only**: a card whose text needs other glyphs isn't drawn, and og.html keeps
+    AOTY-85's bare cover.
+- **The chart builder calls card synchronously** after each build and restyle, passing the chart,
+  then writes og.html once: with `og.png?v=<generated_at>` when the answer is `{ok, key}` for the
+  key it asked for, else the bare cover.
+  - One build at a time, so og.html and og.png never race.
+  - "empty" (nothing ranks) and "glyphs" are by design. Anything else (an error, a timeout, a
+    chart over the 5 MB payload, the placeholder's `{"ok": true}` with no key) counts in
+    `card_failed` and never fails the build.
+  - A restyle redraws the card in the new theme. A group's delete removes its og.png.
+- **The page and the card share their inputs:** `share.previewSubject` (Everyone's view: a user's
+  #1, a group's By Listener #1) and `share.cardTexts`, which the page's `cardInput` uses too.
+  `drawOp` moved to `web/src/carddraw.js`. The printed link uses `SHORT_HOST`, set on prod's base
+  alone, as `build_shell`'s rule.
+- **Fonts** (`lambdas/card/fonts`, built by `tools/make_card_fonts.py` from Google Fonts and
+  Liberation 2.1.5; OFL):
+  - Static instances, because canvas may draw a variable font's default whatever the weight:
+    Bricolage Grotesque 800 (opsz 56), Inter 500/600/700 (opsz 28), DM Sans 500 (opsz 28).
+  - Liberation Sans Bold stands in for gabbie's Arial. **@napi-rs/canvas ignores a register alias**
+    and files a font under its own name, so sharecard's Arial stack names "Liberation Sans" after
+    Arial and Helvetica. Lambda has no system fonts at all.
+  - `coverage.json` is the code points every text font has (514: Latin, Latin-1, Latin
+    Extended-A, the usual punctuation). `tests/test_card_fonts.py` checks the names, weights,
+    coverage and licences.
+- **Packaging:** `card_zip` packs an `npm ci --os=linux --cpu=arm64 --libc=glibc` install
+  (13.9 MB) and fails unless the canvas binary is exactly `canvas-linux-arm64-gnu`.
+  - A source tree's `node_modules` (the card's test install) is never packed and never makes a
+    build dirty.
+  - CI and the deploy run Node 22. CI's node tests draw a real card (`web/test/card.test.mjs`)
+    after `npm ci --prefix lambdas/card`.
+- `@napi-rs/canvas` is pinned to 1.1.1 (released 2026-11-12). Bump it deliberately, with a
+  sandbox render.
