@@ -640,6 +640,15 @@ Notes:
 - Pending rebuilds: mb pokes `{"pending": true}`. The builder rebuilds a user only when one of
   the keys in their `chart_pending.json` now has an item, so an album the lane never answers
   doesn't loop. Index re-checks that change an album already on a chart show up at the next sync.
+- **Albums items are read once per run** (AOTY-150 and #142, 2026-12-20).
+  - **The cost:** on staging a 21-member group build read ~31k items (313 BatchGets), CPU-bound on
+    parsing them. A member's run rebuilds 2–3 groups that share most of their keys.
+  - **The fix:** `handler()` keeps a per-run cache (`deps.item_cache`, dropped in a `finally`).
+    Items are projected to `ITEM_FIELDS`: an attribute a build starts reading must be added there.
+    The Lambda has 1769 MB, one full vCPU.
+  - **Staleness:** a reused item can be one run (≤300 s) old. A key the lane dates mid-run stays in
+    that chart's pending file until the lane's poke (a later run) rebuilds it.
+  - **The EMF line's `items_fetched` / `items_reused`** show the split.
 - Sandbox has no kamp.fm path: test the Lambda half there (chart.json lands in its site bucket),
   and the page with `tools/serve_shell.py`.
 

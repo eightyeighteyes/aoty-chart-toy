@@ -98,6 +98,9 @@ class FakeDDB:
     self.users, self.albums = {}, {}
     self.groups = {}  # (pk, sk) -> plain item (AOTY-48)
     self.unprocessed_once, self.batch_gets, self.projections = unprocessed_once, 0, []
+    # Every albums key answered, in order (AOTY-150: count keys, not calls), and a hook called before
+    # each BatchGetItem, to change the table in the middle of a run.
+    self.requested, self.before_get = [], None
 
   def add_group(self, slug, members, name=None, **meta):
     pk = f"group#{slug}"
@@ -200,9 +203,12 @@ class FakeDDB:
     ((table, req),) = RequestItems.items()
     assert table == "albums" and len(req["Keys"]) <= 100
     self.projections.append(req.get("ProjectionExpression"))
+    if self.before_get:
+      self.before_get(self)
     if self.unprocessed_once:
       self.unprocessed_once = False
       return {"Responses": {table: []}, "UnprocessedKeys": RequestItems}
+    self.requested += [join_key((k["artist_key"]["S"], k["title_key"]["S"])) for k in req["Keys"]]
     # As DynamoDB: only the attributes the projection names, so a build reading one it left out fails.
     names = req.get("ExpressionAttributeNames", {})
     wanted = None
@@ -255,6 +261,11 @@ class Mono:
 
   def __call__(self):
     return self.t
+
+
+def counts(out):
+  """A run's build counts, without its item counters (AOTY-150)."""
+  return {k: out[k] for k in ("built", "skipped", "failed", "checked")}
 
 
 class Deps:
@@ -581,13 +592,15 @@ def test_pending_pass_rebuilds_only_users_with_newly_resolved_albums(h, world):
 
   # Nothing resolved yet: both are checked, neither rebuilt.
   out = h.handler({"pending": True}, None, Deps(s3, ddb))
-  assert out == {"built": 0, "skipped": 2, "failed": 0, "checked": 2}
-  assert "artist_key, title_key" in ddb.projections
+  assert counts(out) == {"built": 0, "skipped": 2, "failed": 0, "checked": 2}
 
-  # The mb lane answers alice's pending album: only alice is rebuilt.
+  # The mb lane answers alice's pending album: only alice is rebuilt, from the item the check read
+  # (whole items since AOTY-150, so the rebuild reuses it).
   ddb.add_album("B", "Waiting", tracks=4)
+  ddb.requested.clear()
   out = h.handler({"pending": True}, None, Deps(s3, ddb))
-  assert out == {"built": 1, "skipped": 1, "failed": 0, "checked": 2}
+  assert counts(out) == {"built": 1, "skipped": 1, "failed": 0, "checked": 2}
+  assert ddb.requested.count(key("B", "Waiting")) == 1 and out["items_reused"] >= 1
   chart = s3.json(CHART)
   assert chart["pending"] == 0 and len(chart["rankings"]["album"]) == 2
   assert ddb.users["alice"]["chart_pending"] == 0
@@ -1643,6 +1656,84 @@ def test_a_settled_group_isnt_rebuilt_but_a_legacy_one_is(h):
   h.handler({"username": "alice"}, None, Deps(s3, ddb))
   ddb.add_album("N", "New")
   assert h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60)).get("groups_built", 0) == 1
+
+
+# ---- the run's item cache (AOTY-150) ---------------------------------------------------------
+
+SECOND = "second-group"
+SECOND_CHART = ("site", f"toys/aoty-test/data/groups/{SECOND}/chart.json")
+SECOND_PENDING = ("store", f"groups/{SECOND}/2026/chart_pending.json")
+
+
+def two_groups_world():
+  """alice in two groups: the server, and one with frank, whose one album no one else played. alice's
+  "New" has no albums item yet."""
+  s3, ddb = group_world()
+  s3.put_store({("A", "Shared"): 5, ("B", "Mine"): 50, ("N", "New"): 7}, username="alice")
+  ddb.add_group(SECOND, ["alice", "frank"])
+  s3.put_store({("F", "Frank's"): 3, ("A", "Shared"): 1}, username="frank")
+  ddb.add_album("F", "Frank's")
+  ddb.users["frank"] = {"username": "frank", "state": "done", "sync_finished_at": NOW - 60}
+  return s3, ddb
+
+
+def test_a_member_run_fetches_each_albums_key_once(h, capsys):
+  s3, ddb = two_groups_world()
+  out = h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert out["built"] == 3 and out["groups_built"] == 2  # alice's chart and both groups'
+  assert sorted(ddb.requested) == sorted(set(ddb.requested))  # once each, the miss ("New") included
+  assert set(ddb.requested) == {key("A", "Shared"), key("B", "Mine"), key("N", "New"), key("F", "Frank's")}
+  assert out["items_fetched"] == 4 and out["items_reused"] > 0
+  line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+  assert line["items_fetched"] == 4 and line["items_reused"] == out["items_reused"]
+  # Shared items are read, never changed: each group built alone in a fresh run is the same chart.
+  together = {loc: s3.json(loc) for loc in (GROUP_CHART, SECOND_CHART)}
+  for group, loc in ((GROUP, GROUP_CHART), (SECOND, SECOND_CHART)):
+    h.handler({"group": group}, None, Deps(s3, ddb))
+    alone = s3.json(loc)
+    assert alone["albums"] == together[loc]["albums"] and alone["rankings"] == together[loc]["rankings"]
+
+
+def test_each_run_starts_with_an_empty_cache(h):
+  s3, ddb = group_world()
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  assert ddb.requested.count(key("A", "Shared")) == 2  # once per run, never carried over
+
+
+def test_a_run_that_raises_still_drops_its_cache(h, monkeypatch):
+  seen = []
+
+  def boom(deps, *a):
+    seen.append(deps.item_cache)
+    raise RuntimeError("boom")
+
+  monkeypatch.setattr(h, "_dispatch", boom)
+  deps = Deps(FakeS3(), FakeDDB())
+  with pytest.raises(RuntimeError):
+    h.handler({"username": "alice"}, None, deps)
+  assert seen == [{}] and deps.item_cache is None
+
+
+def test_an_item_landing_mid_run_is_left_pending_and_the_pending_pass_heals_it(h):
+  # The lane dates "New" after alice's build read it: the second group's build reuses the miss, so
+  # "New" waits in that chart's pending file, and the lane's poke (a later run) rebuilds it.
+  s3, ddb = two_groups_world()
+  calls = []
+
+  def lane_writes(db):
+    calls.append(1)
+    if len(calls) == 2:  # the second group's fetch of frank's album, after alice's build
+      db.add_album("N", "New")
+
+  ddb.before_get = lane_writes
+  h.handler({"username": "alice"}, None, Deps(s3, ddb))
+  assert len(calls) == 2 and key("N", "New") in s3.json(SECOND_PENDING)["keys"]
+  ddb.before_get = None
+  out = h.handler({"pending": True}, None, Deps(s3, ddb, clock=NOW + 60))
+  assert out["groups_pending_built"] >= 1
+  assert key("N", "New") not in s3.json(SECOND_PENDING)["keys"]
+  assert "New" in [a["album"] for a in s3.json(SECOND_CHART)["albums"]]
 
 
 def test_the_chart_builder_has_a_scheduled_pending_pass(h):
