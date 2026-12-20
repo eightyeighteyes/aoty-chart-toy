@@ -317,10 +317,15 @@ def get_status(deps, name, event=None):
   complete = core.complete_windows(row)
   if len(years) == 1:
     return _response(200, {**_year_status(deps, row, years[0], now, cooldown), "complete": complete})
+  return _response(200, {**_window_status(deps, row, years, year, now, cooldown), "complete": complete})
+
+
+def _window_status(deps, row, years, year, now, cooldown):
+  """A several-year window's status (AOTY-147), shared by GET status and POST sync so the two can't
+  disagree on one row. year: the window's X (its chart's `all_built_at_<X>`), not clipped to
+  registered_year as `years` is."""
   statuses = {y: _year_status(deps, row, y, now, cooldown, charted=False) for y in years}
-  return _response(
-    200, {**core.window_status(statuses, row.get(f"all_built_at_{year}"), now), "complete": complete}
-  )
+  return core.window_status(statuses, row.get(f"all_built_at_{year}"), now)
 
 
 def _year_status(deps, row, year, now, cooldown, charted=True):
@@ -410,8 +415,9 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   years (AOTY-117): the listening years to sync, in queue order (api_core.listening_years); the
   default year when None. One year answers as it always has. Several queue one message each, in
   the user's FIFO group, each with its own cooldown, and answer {"queued": any, "years": {year:
-  "queued" | the reason it wasn't}, "status": the window's (api_core.window_status)}. A request has
-  one queue ticket, taken by its first year that queues.
+  "queued" | the reason it wasn't}, "status": the window's (`_window_status`, as GET status's)}. A
+  request has one queue ticket, taken by its first year that queues. Several years need chart: its
+  "year" is the window's X.
   """
   info = {} if info is None else info
   years = years or [default_year(now)]
@@ -433,7 +439,7 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   if lean:
     return (202 if out["queued"] else 200), {**out, "status": None}
   fresh, cooldown = _get_user(deps, name), _cooldown(deps)
-  out["status"] = core.window_status({y: _year_status(deps, fresh, y, now, cooldown) for y in years})
+  out["status"] = _window_status(deps, fresh, years, chart["year"], now, cooldown)
   return (202 if out["queued"] else 200), out
 
 
