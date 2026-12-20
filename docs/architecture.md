@@ -71,7 +71,7 @@ flowchart LR
   sync -- "use up the ticket,<br/>first-sync time" --> guard
   api -- "new name?" --> lastfm
   api -- "owned groups,<br/>transactions" --> groupst
-  api -- "async: group change" --> chart
+  api -- "chart queue: group change" --> chart
   chart -- "members, which groups" --> groupst
   syncq --> sync
   sync --> lastfm
@@ -87,8 +87,8 @@ flowchart LR
   mb --> mbapi
   mb -- "track-count fallback" --> lastfm
   mb -- "only writer" --> albums
-  sync -- "async: username" --> chart
-  mb -- "async: pending" --> chart
+  sync -- "chart queue: username" --> chart
+  mb -- "chart queue: pending" --> chart
   chart -- "read store,<br/>pending keys" --> storeb
   chart -- "BatchGet" --> albums
   chart -- "chart_built_at,<br/>chart_pending" --> users
@@ -552,3 +552,5 @@ rebuilds and deletes, the 10-minute schedule, `rebuild_charts`) is a message on 
 all in one message group, `charts`. FIFO delivers that group one message at a time, so builds stay serial
 (reserved concurrency stays 1), and nothing is throttled into Lambda's async back-off, which made requests
 wait ~22 minutes on staging. A request whose run fails twice goes to `chart-fifo-dlq.fifo` (alarmed).
+Since AOTY-145 the chart builder has no async path at all: its invoke config, AOTY-140's `chart-dlq` and the
+drain that replayed it are gone, so `chart-fifo-dlq.fifo` is its only DLQ.

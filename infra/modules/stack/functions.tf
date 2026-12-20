@@ -44,10 +44,10 @@ locals {
     MB_HOT_URL     = aws_sqs_queue.main["mb-hot"].url
     MB_COLD_URL    = aws_sqs_queue.main["mb-cold"].url
     MB_FUNCTION    = "${local.prefix}-mb"
+    # Unused since AOTY-144, but code from before it (prod until that release) reads it. It goes with
+    # the lambda:InvokeFunction grants on the chart builder once AOTY-144 is live in prod.
     CHART_FUNCTION = "${local.prefix}-chart"
     CARD_FUNCTION  = "${local.prefix}-card" # AOTY-91: the chart builder's preview cards
-    # AOTY-140: chart requests Lambda couldn't run, which the chart builder drains.
-    CHART_FAILED_URL = aws_sqs_queue.chart_failed.url
     # AOTY-144: chart requests go through this FIFO queue, never an async invoke (common/chartq).
     CHART_QUEUE_URL = aws_sqs_queue.chart.url
     SHORT_HOST      = local.short_host # the card's printed link, as the page's
@@ -176,11 +176,6 @@ locals {
     chart = [
       # Its requests' queue (AOTY-144), which the event source mapping below reads with this role.
       { actions = local.queue_consume, resources = [aws_sqs_queue.chart.arn] },
-      {
-        # Its failure destination (AOTY-140): Lambda sends with this role; the builder drains it.
-        actions   = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
-        resources = [aws_sqs_queue.chart_failed.arn]
-      },
       {
         # The sync worker's stores and the builder's own files beside them. groups/* holds each group
         # chart's pending file (AOTY-132), and the beta's S3 group files (AOTY-50), which the code no
@@ -393,39 +388,12 @@ resource "aws_lambda_function" "fn" {
 # maximum_event_age, whatever maximum_retry_attempts says. Each retry finds the queues empty or
 # drains them, so that's harmless; an hour bounds the pile-up, and the schedule covers any
 # event that ages out. A run that errors isn't retried: its messages come back on their own.
+# mb is the only function with an invoke config: the chart builder's (AOTY-21, AOTY-140) went with
+# AOTY-145, since its requests come through the chart queue (AOTY-144).
 resource "aws_lambda_function_event_invoke_config" "mb" {
   function_name                = aws_lambda_function.fn["mb"].function_name
   maximum_event_age_in_seconds = 3600
   maximum_retry_attempts       = 0
-}
-
-# The chart builder works the same way (AOTY-21): sync and mb start it with async invokes,
-# throttled starts wait behind the running build, and repeats are skipped by requested_at.
-# AOTY-140: an event that still couldn't run after 6 hours (the maximum age), or whose run failed, goes
-# to chart_failed instead of vanishing. The builder drains it at the end of its runs: aged-out requests
-# are replayed, failed ones (a timeout or crash) only logged. Lambda checks the role's SendMessage when
-# this is written, hence the depends_on (if IAM propagation still races a first apply, re-run it).
-resource "aws_lambda_function_event_invoke_config" "chart" {
-  function_name                = aws_lambda_function.fn["chart"].function_name
-  maximum_event_age_in_seconds = 21600
-  maximum_retry_attempts       = 0
-
-  destination_config {
-    on_failure {
-      destination = aws_sqs_queue.chart_failed.arn
-    }
-  }
-
-  depends_on = [aws_iam_role_policy.fn]
-}
-
-# Chart requests Lambda couldn't run (AOTY-140): Lambda's destination records. Not in local.queues: it
-# has no source queue and no redrive; the chart builder drains it. Visibility above the chart timeout.
-resource "aws_sqs_queue" "chart_failed" {
-  name                       = "${local.prefix}-chart-dlq"
-  message_retention_seconds  = 1209600 # 14 days
-  visibility_timeout_seconds = local.functions.chart.timeout + 30
-  sqs_managed_sse_enabled    = true
 }
 
 # The sync queue drives the sync worker (AOTY-18). One message per invocation; the handler
@@ -454,9 +422,9 @@ resource "aws_lambda_event_source_mapping" "sync" {
 # failure per item. No scaling_config: AWS refuses a maximum_concurrency above the function's reserved
 # concurrency, and its floor is 2 (the first deploy failed on exactly that). Every request is in one
 # message group, so FIFO delivers one at a time anyway: builds stay serial. Reserved concurrency stays 1
-# (functions above), so an async invoke still in flight from before the switch is throttled, never run
-# alongside a queued build. Rollback (infra/README.md, "Chart queue"): disable this mapping, then apply with the old
-# code. Like sync's, Terraform ignores `enabled`.
+# (functions above), so a stray direct invoke is throttled, never run alongside a queued build. Rollback
+# (infra/README.md, "Chart queue"): disable this mapping, then apply with the old code. Like sync's,
+# Terraform ignores `enabled`.
 resource "aws_lambda_event_source_mapping" "chart" {
   event_source_arn        = aws_sqs_queue.chart.arn
   function_name           = aws_lambda_function.fn["chart"].arn

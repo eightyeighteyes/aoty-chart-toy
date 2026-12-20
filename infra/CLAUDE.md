@@ -29,7 +29,7 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
 - **Chart requests go through a FIFO queue** (AOTY-144, 2026-12-19), `kamp-aoty-<env>-chart.fifo`, all in one
   message group `charts`, via `common/chartq.send_chart` (sync, mb, api) or the aws CLI (the schedule,
   `rebuild_charts`, `beta_group`). FIFO delivers one at a time, so builds stay serial; reserved
-  concurrency stays 1, so a straggling async invoke is throttled, never run alongside. Why: with async
+  concurrency stays 1, so a stray direct invoke is throttled, never run alongside. Why: with async
   invokes every request arriving mid-run was throttled into growing back-off (staging: ~22-minute waits,
   966 throttles an hour, while the builder was a third busy).
   - **Every send has its own `MessageDeduplicationId`:** identical bodies are real requests (two restyles,
@@ -43,20 +43,15 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
   - Alarms: `chart-backlog` is the queue's `ApproximateAgeOfOldestMessage` > 30 min (replacing
     `chart-event-age` and `chart-events-dropped`). Nothing invokes the chart function directly
     (`tests/test_chartq.py`). Runbook: `infra/README.md`, "Chart queue".
-- **Chart requests are never dropped silently** (AOTY-140, 2026-12-19). The chart invoke config's max
-  event age is 6 hours (the maximum, was 1), with an `on_failure` destination, the SQS queue
-  `kamp-aoty-<env>-chart-dlq`. The chart builder drains it at the end of each run (not restyle or delete
-  runs), while time allows, up to `FAILED_PER_RUN` (5):
-  - `EventAgeExceeded` records are replayed through the same dispatch, deduped by target, each deleted
-    just before its replay (at most once);
-  - `RetriesExhausted` records (a run that timed out or ran out of memory) are logged and dropped, never
-    replayed: they'd kill the next run too;
-  - pending passes aren't replayed (the 10-minute schedule runs one).
-  - No new alarm: prod's `chart-events-dropped` (`AsyncEventsDropped`) fires on an expiry anyway. EMF plain
-    fields `failed_replayed`, `failed_crashed`, `failed_skipped`. The invoke config `depends_on` the role
-    policy: Lambda checks the role's SendMessage when the destination is written.
-- **Lambda's `AsyncEventAge` is in milliseconds**, unlike SQS ages (seconds). The `chart-event-age`
-  threshold was first written as 1800, meaning 1.8 s; it's 1,800,000 now (fixed in AOTY-41).
+- **The chart builder has no async path** (AOTY-145, 2026-12-19). AOTY-140's 6-hour invoke config, its
+  `on_failure` queue `kamp-aoty-<env>-chart-dlq` and the builder's drain of it (`_drain_failed`, the EMF
+  fields `failed_*`) are gone. A stray async invoke still runs, under Lambda's defaults (6 h, 2 retries, no
+  destination); `chart-fifo-dlq.fifo` + `dlq-chart` is the only chart DLQ. `CHART_FUNCTION` and the
+  `lambda:InvokeFunction` grants on chart (api, sync, mb) stay until AOTY-144 is live in prod, because prod's
+  apply runs before its code upload. `test_the_async_chart_path_is_retired` guards it.
+- **Lambda's `AsyncEventAge` is in milliseconds**, unlike SQS ages (seconds). AOTY-41 found the
+  `chart-event-age` threshold written as 1800, meaning 1.8 s. That alarm went with AOTY-144; mb's
+  async metrics still use milliseconds.
 
 ## Dashboard and metrics (AOTY-41, 2026-11-23)
 
