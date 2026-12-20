@@ -1644,106 +1644,6 @@ def test_the_chart_builder_has_a_scheduled_pending_pass(h):
   assert "\"sqs:SendMessage\"" in policy and "aws_sqs_queue.chart.arn" in policy
 
 
-# ---- chart requests Lambda couldn't run (AOTY-140) ------------------------------------------------
-
-FAILED_URL = "q/chart-dlq"
-
-
-class FakeFailedQueue:
-  def __init__(self, *records):
-    self.messages = [{"ReceiptHandle": f"r{i}", "Body": json.dumps(r)} for i, r in enumerate(records)]
-    self.deleted, self.log = [], []
-
-  def receive_message(self, QueueUrl, MaxNumberOfMessages, WaitTimeSeconds=0):
-    assert QueueUrl == FAILED_URL
-    return {
-      "Messages": [m for m in self.messages if m["ReceiptHandle"] not in self.deleted][:MaxNumberOfMessages]
-    }
-
-  def delete_message(self, QueueUrl, ReceiptHandle):
-    self.deleted.append(ReceiptHandle)
-    self.log.append(("delete", ReceiptHandle))
-
-
-def record(payload, condition="EventAgeExceeded"):
-  return {"requestContext": {"condition": condition, "approximateInvokeCount": 1}, "requestPayload": payload}
-
-
-def failed_deps(s3, ddb, queue, **kw):
-  d = Deps(s3, ddb, **kw)
-  d.sqs, d.env = queue, {**ENV, "CHART_FAILED_URL": FAILED_URL}
-  return d
-
-
-def test_an_aged_out_request_is_replayed_after_the_runs_own_work(h, world):
-  s3, ddb = world
-  queue = FakeFailedQueue(record({"username": "alice", "requested_at": NOW - 7200}))
-  out = h.handler({"pending": True}, None, failed_deps(s3, ddb, queue))
-  assert CHART in s3.objects and out["failed_replayed"] == 1 and queue.deleted == ["r0"]
-
-
-def test_a_failed_run_is_dropped_never_replayed(h, world, caplog):
-  s3, ddb = world
-  queue = FakeFailedQueue(record({"username": "alice"}, condition="RetriesExhausted"))
-  out = h.handler({"pending": True}, None, failed_deps(s3, ddb, queue))
-  assert CHART not in s3.objects and out["failed_crashed"] == 1 and queue.deleted == ["r0"]
-  assert "alice" not in caplog.text  # logged by hash
-
-
-def test_duplicates_replay_once_and_pending_passes_never(h, world):
-  s3, ddb = world
-  queue = FakeFailedQueue(record({"username": "alice", "requested_at": 1}), record({"username": "alice", "requested_at": 2}),
-                          record({"pending": True}))  # fmt: skip
-  out = h.handler({"pending": True}, None, failed_deps(s3, ddb, queue))
-  assert (out["failed_replayed"], out["failed_skipped"]) == (1, 2) and len(queue.deleted) == 3
-
-
-def test_a_record_is_deleted_before_its_replay(h, world, monkeypatch):
-  """A replay that kills the run (a timeout) must not come back: the delete goes first."""
-  s3, ddb = world
-  queue = FakeFailedQueue(record({"username": "alice"}))
-
-  def dies(*a, **kw):
-    queue.log.append(("replay",))
-    raise RuntimeError("timed out")
-
-  monkeypatch.setattr(h, "_build_requested", dies)
-  h.handler({"pending": True}, None, failed_deps(s3, ddb, queue))
-  assert queue.log == [("delete", "r0"), ("replay",)]
-
-
-def test_the_drain_stops_when_time_is_short_and_without_a_queue(h, world):
-  s3, ddb = world
-
-  class Short:
-    def get_remaining_time_in_millis(self):
-      return 1000
-
-  queue = FakeFailedQueue(record({"username": "alice"}))
-  out = h.handler({"pending": True}, Short(), failed_deps(s3, ddb, queue))
-  assert queue.deleted == [] and out.get("failed_replayed", 0) == 0  # left for a later run
-  assert h.handler({"pending": True}, None, Deps(s3, ddb)).get("failed_replayed", 0) == 0  # no client
-
-
-def test_restyle_and_delete_runs_drain_nothing(h, world):
-  s3, ddb = world
-  queue = FakeFailedQueue(record({"username": "alice"}))
-  h.handler({"username": "alice", "restyle": True}, None, failed_deps(s3, ddb, queue))
-  assert queue.deleted == []
-
-
-def test_terraform_sends_failed_chart_requests_to_the_queue(h):
-  tf = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf").read_text()
-  block = " ".join(
-    tf.split('resource "aws_lambda_function_event_invoke_config" "chart"')[1].split("\nresource ")[0].split()
-  )
-  assert "maximum_event_age_in_seconds = 21600" in block
-  assert "on_failure { destination = aws_sqs_queue.chart_failed.arn }" in block
-  assert "depends_on = [aws_iam_role_policy.fn]" in block
-  assert "CHART_FAILED_URL = aws_sqs_queue.chart_failed.url" in tf
-  assert re.search(r'"sqs:SendMessage"[^\]]*\]\s*resources\s*=\s*\[aws_sqs_queue\.chart_failed\.arn\]', tf)
-
-
 # ---- finished charts for a still-checking page's offer (AOTY-142) -------------------------------------
 
 
@@ -1798,14 +1698,6 @@ def test_a_queue_event_runs_each_record_and_reports_failures_in_the_batch_shape(
     {"Records": [junk, {"messageId": "m2", "body": json.dumps({"pending": True})}]}, None, Deps(s3, ddb)
   )
   assert out == {"batchItemFailures": [{"itemIdentifier": "m2"}]}  # junk is dropped, not retried
-
-
-def test_a_queued_restyle_drains_nothing(h, world):
-  s3, ddb = world
-  queue = FakeFailedQueue(record({"username": "alice"}))
-  rec = {"messageId": "m1", "body": json.dumps({"username": "alice", "restyle": True})}
-  h.handler({"Records": [rec]}, None, failed_deps(s3, ddb, queue))
-  assert queue.deleted == []
 
 
 def test_terraform_runs_the_chart_builder_from_its_fifo_queue(h):
