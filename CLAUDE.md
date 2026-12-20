@@ -2373,6 +2373,16 @@ Details are in `infra/README.md`. Things to keep in mind when changing it:
   typos first.
 - **The `production` environment only accepts `v*` tags**, so a prod deploy must run on the tag
   ref (`deploy.yml` on tag push), never from a job on `main`.
+- **Infra changes that AWS validates only at apply time get a sandbox deploy before merging**: event
+  source mappings, reserved or maximum concurrency, invoke configs and destinations, new resource
+  types.
+  - CI's `terraform validate` and the PR's plan can't catch them. AOTY-144's first merge (#136) failed
+    staging's CD with `MaximumConcurrency: 2 is greater than Function Reserved Concurrency: 1`, and
+    staging's chart queue had no consumer for about 20 minutes until #137.
+  - The command is `gh workflow run deploy.yml --ref <branch> -f environment=sandbox -f
+    skip_terraform=false`. It needs a reviewer, so it's the user's step: a factory PR lists it in its
+    Manual Test Plan and isn't merged until it's done.
+  - An AWS rule a review asserts or denies isn't proof; sandbox is.
 
 ## Open items
 
