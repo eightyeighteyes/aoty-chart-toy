@@ -1240,6 +1240,16 @@
     const quiet = () => { if (!keepChecking("failure")) stop("Couldn't update right now."); };
     const schedule = ms => { if (!stopped && !document.hidden) timer = setTimeout(tick, ms); };
     const timedOut = () => watchFrom !== null && Date.now() - watchFrom > WATCH_FOR_MS;
+    // Covers on their way (AOTY-152): while the chart on screen was written before its cover lookups,
+    // poll every few seconds, quietly, even where the watcher would stop, until the second write lands.
+    // Set per status in handle(); null when there's nothing to wait for.
+    let coversMs = null;
+    const coversWait = () => {
+      if (coversMs === null) return false;
+      say("");
+      schedule(coversMs);
+      return true;
+    };
 
     async function maybeRefresh(s) {
       const built = s.chart_built_at || 0;
@@ -1347,12 +1357,15 @@
       if (Array.isArray(s.complete)) lastComplete = s.complete;  // the user's finished charts (AOTY-142)
       if (s.stage === "error") { gaveUp(s.reason); return current ? quiet() : stop(""); }
       if (handleFirstVisit(s)) return;
+      coversMs = fv.coversPollMs({chart: current, now: Date.now()});  // after the repaint: the chart on screen
+      if (s.stage === "idle" && coversWait()) return;
       if (s.stage === "idle") return keepChecking("idle") || stop("");
       // A first session keeps its progress line (and its quarters) once the chart shows.
       const [msg, detail] = firstSession ? Object.values(progress(s)) : fv.describe(s);
       say(msg, detail);
       if (s.stage === "dating") {
         datingSince = datingSince || Date.now();
+        if (!firstSession && Date.now() - datingSince > DATING_FOR_MS && coversWait()) return;
         if (!firstSession && Date.now() - datingSince > DATING_FOR_MS) return keepChecking("dating_cap") || stop("");
         delay = POLL_DATING_MS;
       } else if (fv.queuedPollMs(s) !== null) {
@@ -1360,7 +1373,9 @@
       } else {
         delay = Math.min(Math.round(delay * 1.5), POLL_MAX_MS);
       }
+      if (coversMs !== null) delay = Math.min(delay, coversMs);
       if (timedOut()) {
+        if (coversWait()) return;
         if (current && keepChecking("timeout")) return;
         gaveUp();
         return stop("");

@@ -323,3 +323,29 @@ test("a watch that times out while the chart is still being built is late, not s
   assert.equal(fv.firstVisitEnd(building, true), "late");
   assert.equal(fv.firstVisitEnd({stage: "dating", albums: {total: 10, checked: 4}}, true), "stalled");
 });
+
+// ---- covers on their way (AOTY-152) ----
+
+const BUILT = "2026-12-20T12:00:00Z";
+const builtMs = Date.parse(BUILT);
+
+test("a chart written before its covers keeps the page polling every 3 s", () => {
+  const chart = {covers_pending: true, generated_at: BUILT};
+  assert.equal(fv.coversPollMs({chart, now: builtMs + 1000}), 3000);
+  assert.equal(fv.COVERS_POLL_MS, 3000);
+  assert.equal(fv.coversPollMs({chart, now: builtMs + fv.COVERS_WAIT_MS - 1}), 3000);
+});
+
+test("covers polling stops 3 minutes after the chart was built, so a stuck flag costs nothing later", () => {
+  const chart = {covers_pending: true, generated_at: BUILT};
+  assert.equal(fv.COVERS_WAIT_MS, 180000);
+  assert.equal(fv.coversPollMs({chart, now: builtMs + fv.COVERS_WAIT_MS}), null);
+  assert.equal(fv.coversPollMs({chart, now: builtMs + 86400000}), null);  // a later visit to a dead build's chart
+});
+
+test("no flag, no chart, or no readable build time means no covers polling", () => {
+  for (const chart of [null, {generated_at: BUILT}, {covers_pending: false, generated_at: BUILT},
+                       {covers_pending: true}, {covers_pending: true, generated_at: "soon"}]) {
+    assert.equal(fv.coversPollMs({chart, now: builtMs + 1000}), null);
+  }
+});

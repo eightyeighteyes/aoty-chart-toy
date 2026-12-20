@@ -307,10 +307,27 @@
     return stage === "idle" || stage === "dating" ? since : null;
   }
 
+  // ---- covers on their way (AOTY-152) ----
+  //
+  // The chart builder writes a new chart before its cover lookups, flagged covers_pending, then again with
+  // the covers a few seconds later (at most its 90 s cover budget). While the chart on screen has the flag,
+  // the page polls every COVERS_POLL_MS, even where the watcher would stop (idle, the dating cap, the
+  // timeout), so the covers fill in without a reload. Keyed on the chart's own generated_at, not on when
+  // the watcher started: a chart left flagged by a build that died costs no polling on a later visit.
+  const COVERS_POLL_MS = 3000, COVERS_WAIT_MS = 3 * 60 * 1000;
+
+  // ms until the next poll while the chart's covers are on their way, or null.
+  function coversPollMs({chart, now}) {
+    if (!chart || chart.covers_pending !== true) return null;
+    const built = Date.parse(chart.generated_at);
+    if (!Number.isFinite(built) || now - built >= COVERS_WAIT_MS) return null;
+    return COVERS_POLL_MS;
+  }
+
   const api = {isFirstVisit, describe, makeProgress, soFar, firstVisitEnd, endMessage, makeQueue, waitText,
                queueLines, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
                CHECKING_POLL_MS, CHECKING_FOR_MS, CHECKING_SLOW_MS, checkingNext, checkingReset, nudgeOffer,
-               LATE_MAX_MS};
+               LATE_MAX_MS, COVERS_POLL_MS, COVERS_WAIT_MS, coversPollMs};
   root.aotyFirstVisit = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
