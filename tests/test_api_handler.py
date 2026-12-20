@@ -1005,6 +1005,68 @@ def test_a_windows_status_is_building_until_its_chart_is_newer_than_the_last_syn
   assert status(h, d, year=2025, all=1)[1]["stage"] == "idle"
 
 
+def _same_window_status(h, d, **window):
+  """POST sync's status for a window, then GET status's for the same row: (post, get)."""
+  code, posted = sync(h, d, body=window)
+  assert code in (200, 202)
+  got = status(h, d, **{k: int(v) for k, v in window.items()})[1]
+  return posted["status"], {k: v for k, v in got.items() if k != "complete"}, posted
+
+
+_SINCE_RELEASE_ROW = {
+  "username": "alice", "registered_year": 2025,
+  "state": "done", "last_synced_at": NOW - 60, "sync_requested_at": NOW - 60,
+  "sync_finished_at": NOW - 90, "chart_built_at": NOW - 80,
+  "state_2025": "done", "last_synced_at_2025": NOW - 100, "sync_requested_at_2025": NOW - 60,
+  "sync_finished_at_2025": NOW - 60,
+}  # fmt: skip
+
+
+def test_post_and_get_agree_on_a_since_release_windows_stage_when_its_chart_is_built(h):
+  # 2025 has no chart_built_at_2025 (a since-release window builds the window's chart, not 2025's), and
+  # the window's chart is newer than the last sync. GET says idle; POST used to say building.
+  d = deps(h)
+  d.ddb.rows["alice"] = {**_SINCE_RELEASE_ROW, "all_built_at_2025": NOW - 10}
+  post, get, posted = _same_window_status(h, d, year=2025, all=1)
+  assert posted["queued"] is False and posted["years"] == {"2026": "cooldown", "2025": "cooldown"}
+  assert get["stage"] == "idle"  # so the test can't pass vacuously
+  assert post["stage"] == get["stage"] and post == get
+  assert post["chart_built_at"] == NOW - 10
+
+
+def test_post_and_get_agree_on_a_since_release_windows_stage_when_its_chart_is_not_built(h):
+  d = deps(h)
+  d.ddb.rows["alice"] = dict(_SINCE_RELEASE_ROW)
+  post, get, _ = _same_window_status(h, d, year=2025, all=1)
+  assert get["stage"] == "building"
+  assert post == get
+
+
+def test_post_and_get_agree_when_a_since_release_request_really_queues_a_year(h):
+  d = deps(h)
+  d.ddb.rows["alice"] = {
+    **_SINCE_RELEASE_ROW,
+    "last_synced_at_2025": NOW - 9999,
+    "all_built_at_2025": NOW - 10,
+  }
+  d.ddb.rows["alice"].pop("sync_requested_at_2025")
+  post, get, posted = _same_window_status(h, d, year=2025, all=1)
+  assert posted["queued"] is True and posted["years"]["2025"] == "queued"
+  assert post["stage"] == "queued" and post == get
+  assert post["years"]["total"] == 2 and post["years"]["done"] == get["years"]["done"]
+
+
+def test_post_and_get_agree_on_a_one_year_window_that_since_release_clips_to(h):
+  # registered this year: since release is the one year, which takes the single-year path in both.
+  d = deps(h)
+  d.ddb.rows["alice"] = {
+    "username": "alice", "registered_year": 2026, "state": "done", "last_synced_at": NOW - 60,
+    "sync_requested_at": NOW - 60, "sync_finished_at": NOW - 90, "chart_built_at": NOW - 80,
+  }  # fmt: skip
+  post, get, _ = _same_window_status(h, d, year=2026, all=1)
+  assert post == get
+
+
 def test_complete_windows_reads_every_years_ready_flag():
   from common import yearfields as yf
 
