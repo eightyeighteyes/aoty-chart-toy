@@ -21,7 +21,9 @@ It builds the shell (scripts/build_shell.py) for the base path, then serves:
                                         newbie* (the cover wall, then charts that rank nothing,
                                         then fill in), nothing* (no albums from the year),
                                         caller* (a minute in line first, AOTY-26) and crowded*
-                                        (throttled status polls that recover). Other names only
+                                        (throttled status polls that recover). late* (a chart
+                                        late behind others, AOTY-143) and latecovers* (tiles, then
+                                        the covers swap in place, AOTY-152). Other names only
                                         get a chart if --data has one. With
                                         --proxy, api/ and data/ go to that env instead: kamp.fm
                                         for staging and prod; for sandbox, its execute-api URL
@@ -239,7 +241,9 @@ REBUILD_S = 4  # the chart builder's rebuilds while albums are dated
 
 
 def first_visit_kind(name):
-  return next((k for k in ("newbie", "nothing", "caller", "crowded", "late") if name.startswith(k)), None)
+  # latecovers before late: it starts with it.
+  kinds = ("newbie", "nothing", "caller", "crowded", "latecovers", "late")
+  return next((k for k in kinds if name.startswith(k)), None)
 
 
 # caller*   (AOTY-26) a new user who arrives with syncs backed up: CALLER_S seconds in line, the
@@ -250,6 +254,10 @@ CALLER_S, CALLER_FROM, CROWDED_429S = 60, 37, 2
 # late*     (AOTY-143) the sync finished minutes ago but its chart is stuck behind others: idle with no
 #           chart for LATE_S seconds ("making your chart", never "couldn't build"), then the chart lands.
 LATE_S = 30
+# latecovers* (AOTY-152) a chart the builder wrote before its cover lookups: the page loads it with
+#           artist-name tiles and covers_pending, the status idle with nothing pending, then the same
+#           chart with covers and a later build time lands LATE_COVERS_S seconds after the first load.
+LATE_COVERS_S = 8
 
 
 def _as_newbie(kind, started):
@@ -334,6 +342,13 @@ def _first_built(e):
 
 def fake_first_status(kind, started, now, name):
   """The status API's answer for a pretend first visit (AOTY-24)."""
+  if kind == "latecovers":
+    s = int(started)
+    row = {"username": name, "sync_requested_at": s - 420, "state": "done", "sync_started_at": s - 410,
+           "last_synced_at": s - 410, "sync_finished_at": s - 400, "chart_albums": 40, "chart_hits": 40,
+           "chart_pending": 0, "chart_plays": FIRST_PLAYS, "background": "none",
+           "chart_built_at": s + (LATE_COVERS_S + 1 if now - started >= LATE_COVERS_S else 0)}  # fmt: skip
+    return api_core.status(row, now, COOLDOWN)
   if kind == "late":
     s = int(started)
     row = {"username": name, "sync_requested_at": s - 420, "state": "done", "sync_started_at": s - 410,
@@ -376,6 +391,8 @@ def fake_first_status(kind, started, now, name):
 def fake_first_chart(kind, started, now, name):
   """chart.json for a pretend first visit: None (404) before the first build, then a chart
   stamped with its build time that ranks this year's albums found so far."""
+  if kind == "latecovers":
+    return late_covers_chart(started, now, name)
   if kind == "late":
     if now - started < LATE_S:
       return None
@@ -389,6 +406,24 @@ def fake_first_chart(kind, started, now, name):
   chart = sample_chart(name, n=_first_hits(kind, built))
   chart["generated_at"] = _stamp(int(started) + built)
   chart["pending"] = FIRST_ALBUMS - int(FIRST_ALBUMS * min(1.0, (built - FIRST_S["building"]) / (FIRST_S["dating"] - FIRST_S["building"])))
+  return chart
+
+
+def late_covers_chart(started, now, name):
+  """latecovers* (AOTY-152): the chart's first write (tiles, covers_pending) until LATE_COVERS_S, then
+  its second (coloured covers, as data: URIs the CSP allows, and a build a second later than the
+  status's first stamp would allow), the ranking unchanged."""
+  chart = sample_chart(name, n=40, background=None)
+  late = now - started >= LATE_COVERS_S
+  for i, album in enumerate(chart["albums"]):
+    if late:
+      album["art"], album["fallbacks"] = "data:image/svg+xml," + urllib.parse.quote(cover_svg((i * 47) % 360)), []
+    else:
+      album["art"], album["fallbacks"] = "", []  # the artist-name tile
+  chart["pending"] = 0
+  chart["generated_at"] = _stamp(int(started) + (LATE_COVERS_S + 1 if late else 0))
+  if not late:
+    chart["covers_pending"] = True
   return chart
 
 
@@ -600,6 +635,8 @@ def handler_for(base, out, data, proxy=None):
       if not 4 <= len(parts) <= 6 or parts[-1] != "chart.json" or not first_visit_kind(parts[2].lower()):
         return False
       name = parts[2].lower()
+      if first_visit_kind(name) == "latecovers":
+        syncs.setdefault(name, time.time())  # its clock starts at the first load: the chart is already there
       chart = fake_first_chart(first_visit_kind(name), syncs[name], time.time(), name) if name in syncs else None
       self.send(*((200, json.dumps(chart).encode()) if chart else (404, b"{}")), "application/json", "no-cache")
       return True
