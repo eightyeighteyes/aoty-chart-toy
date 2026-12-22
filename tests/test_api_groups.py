@@ -245,6 +245,12 @@ def deps(h, ddb=None, sqs=None, fm=None, lam=None, env=None, auth=None, **settin
                 sleep=lambda s: None)  # fmt: skip
 
 
+def test_the_api_has_no_lambda_client_any_more(h):
+  """AOTY-149: chart requests only go to the queue; nothing invokes the chart function."""
+  with pytest.raises(TypeError):
+    h.Deps(ddb=FakeGroupsDDB(), sqs=FakeSQS(), env=ENV, lam=object())
+
+
 def call(h, d, method, path, body=None, user="alice", ctype="application/json"):
   path, _, query = path.partition("?")
   event = {"rawPath": f"{BASE}api/{path}", "requestContext": {"http": {"method": method, "sourceIp": "1.2.3.4"}},
