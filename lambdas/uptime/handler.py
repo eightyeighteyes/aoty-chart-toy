@@ -17,6 +17,8 @@ import urllib.request
 
 import uptime_core as core
 
+from common.config import default_year
+
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 
@@ -74,10 +76,16 @@ def handler(event, context, deps=None):
 
 def run(deps):
   base = deps.env.get("BASE_PATH", "/")
+  origin = deps.env.get("UPTIME_ORIGIN", ORIGIN)
   user = deps.user()
+  year = default_year(deps.clock())
   results = {}
-  for check, url in core.urls(deps.env.get("UPTIME_ORIGIN", ORIGIN), base, user).items():
+  for check, url in core.urls(origin, base, user, year).items():
     status, body = deps.fetch(url)
+    if check == "chart" and status in core.MISSING:
+      # After Feb 1 the user's new default year has no chart until they sync it; the year
+      # before is settled and always there (AOTY-126).
+      status, body = deps.fetch(core.chart_url(origin, base, user, year - 1))
     results[check] = core.judge(check, base, status, body)
   if "chart" not in results:
     results["chart"] = "skipped"

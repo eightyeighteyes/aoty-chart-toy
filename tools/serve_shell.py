@@ -4,12 +4,12 @@
   .venv/bin/python tools/serve_shell.py --sample alice        # also writes a synthetic chart
   .venv/bin/python tools/serve_shell.py --proxy staging       # real users: api/ and data/ from kamp.fm
   .venv/bin/python tools/serve_shell.py --proxy sandbox       # a branch's API in sandbox (aws creds)
-  aws s3 cp s3://kamp-aoty-sandbox-site/toys/aoty-sandbox/data/users/<u>/chart.json \
-    data/shell_preview/users/<u>/chart.json                   # or preview a real chart
+  aws s3 cp s3://kamp-aoty-sandbox-site/toys/aoty-sandbox/data/users/<u>/2026/chart.json \
+    data/shell_preview/users/<u>/2026/chart.json              # or preview a real chart
 
 It builds the shell (scripts/build_shell.py) for the base path, then serves:
   <base>assets/*, <base>index.html      from the build
-  <base>data/users/<u>/chart.json       from --data (default data/shell_preview/), else 404
+  <base>data/users/<u>/<year>[/all]/chart.json   from --data (default data/shell_preview/), else 404
   <base>api/users/<u>/{sync,status}     a stand-in API: POST sync starts a pretend 12 s sync
                                         (queued, reading, building, then idle, which bumps the
                                         chart's generated_at so the page repaints in place);
@@ -131,12 +131,26 @@ def fake_style(method, name, body, signed_in, data, field):
     return 403, b'{"error":"not_owner"}', "application/json"
   if not valid(body.get(field)):
     return 400, json.dumps({"error": f"unknown_{field}", f"{field}s": sorted(ids)}).encode(), "application/json"
-  f = data / "users" / name / "chart.json"
-  if not f.exists():
+  # Every per-year chart, as the builder's restyle reaches every indexed chart (AOTY-119, AOTY-126).
+  files = user_charts(data / "users" / name)
+  if not files:
     return 404, b'{"error":"no_chart"}', "application/json"
-  chart = apply(json.loads(f.read_text(encoding="utf-8")), body[field])
-  f.write_text(json.dumps(chart), encoding="utf-8")
+  for f in files:
+    chart = apply(json.loads(f.read_text(encoding="utf-8")), body[field])
+    f.write_text(json.dumps(chart), encoding="utf-8")
   return 200, json.dumps({field: body[field]}).encode(), "application/json"
+
+
+def user_charts(user_dir):
+  """A preview user's chart files: data/users/<u>/<year>[/all]/chart.json (no yearless one, AOTY-126)."""
+  return sorted(user_dir.glob("[0-9][0-9][0-9][0-9]/chart.json")) + sorted(
+    user_dir.glob("[0-9][0-9][0-9][0-9]/all/chart.json")
+  )
+
+
+def default_chart(data, name):
+  """The default year's listened chart file, the one a returning user's pretend sync rebuilds."""
+  return data / "users" / name / str(preview_groups.YEAR) / "chart.json"
 
 
 # Real albums with names Last.fm's URLs treat specially (AOTY-43), at the top of the sample, so
@@ -204,7 +218,7 @@ def fake_status(started, now, chart_file):
   """
   e, s = now - started, int(started)
   q, r, b = FAKE_SYNC_S
-  row = {"username": chart_file.parent.name, "sync_requested_at": s, "chart_built_at": s - 3600,
+  row = {"username": chart_file.parent.parent.name, "sync_requested_at": s, "chart_built_at": s - 3600,
          "chart_plays": 1000, "chart_albums": 120, "chart_pending": 0, "chart_hits": 120}  # fmt: skip
   if chart_file.is_file():  # the row's background and floor are the ones its chart carries (AOTY-96, -116)
     published = json.loads(chart_file.read_text(encoding="utf-8"))
@@ -583,7 +597,7 @@ def handler_for(base, out, data, proxy=None):
         kind = first_visit_kind(name)
         if kind:
           return fake_first_status(kind, syncs[name], now, name)
-        status = with_registration(name, fake_status(syncs[name], now, data / "users" / name / "chart.json"))
+        status = with_registration(name, fake_status(syncs[name], now, default_chart(data, name)))
         return {**status, "complete": fake_complete(data / "users" / name)}
 
       if action == "sync" and method == "POST":
@@ -604,7 +618,7 @@ def handler_for(base, out, data, proxy=None):
           row = None
           if name.startswith("syncing-"):
             row = {"username": name, "state": "queued", "sync_requested_at": int(now)}
-          elif (data / "users" / name / "chart.json").is_file():
+          elif user_charts(data / "users" / name):
             row = {"username": name, "state": "done", "last_synced_at": int(now) - 7200,
                    "sync_finished_at": int(now) - 7000, "chart_built_at": int(now) - 6900}  # fmt: skip
           if row:
@@ -746,7 +760,7 @@ def main():
   p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   p.add_argument("--base", default="/toys/aoty/")
   p.add_argument("--port", type=int, default=8000)
-  p.add_argument("--data", type=Path, default=DATA, help="holds users/<u>/chart.json")
+  p.add_argument("--data", type=Path, default=DATA, help="holds users/<u>/<year>[/all]/chart.json")
   p.add_argument("--sample", metavar="NAME", help="write a synthetic chart for NAME first")
   p.add_argument("--proxy", choices=sorted(PROXIES),
                  help="send api/ and data/ to that environment (real users, real syncs); sandbox "
@@ -780,10 +794,9 @@ def main():
     set_page_clock(OUT / "index.html", args.now)
     print(f"page clock: {args.now} (default year {year}, current {current_year(now)})")
   if args.sample:
-    f = args.data / "users" / args.sample.lower() / "chart.json"
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(sample_chart(args.sample, year=year)), encoding="utf-8")
-    # The per-year paths the page reads since AOTY-118: the default year, a past year and its since-release window.
+    f = default_chart(args.data, args.sample.lower())
+    # The per-year paths the page reads (AOTY-118; the only ones since AOTY-126): the default year, a
+    # past year and its since-release window.
     for y, all_ in ((year, False), (2020, False), (2020, True)):
       g = args.data / "users" / args.sample.lower() / str(y) / ("all" if all_ else "") / "chart.json"
       g.parent.mkdir(parents=True, exist_ok=True)
