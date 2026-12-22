@@ -61,13 +61,28 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
 - **One dashboard per env**, `kamp-aoty-<env>-dashboard` (`infra/modules/stack/dashboard.tf`). A
   precondition keeps it at **50 metrics or fewer**: the free tier is 3 dashboards of 50 metrics
   each. Hidden metrics that feed an expression count; expressions and Logs Insights widgets don't.
-- **Every metric name costs about $0.30/month per env.** So the sync and api *outcomes* are plain
-  EMF fields, not metrics, and the dashboard's Logs Insights tables break them down. New code
-  emits through `common/emf.py`.
-- **`LastfmCalls` is one metric that every function adds its own run's calls to.** `Client.calls`
-  is a running total for the warm container, so always take a difference (snapshot before, subtract
-  after, in a `finally`). The load-test fake emits `FakeLastfmCalls` per call, so the two never
-  count the same call.
+- **A metric name only where an alarm reads it (AOTY-170, after AOTY-155's cost findings).** A name
+  is billed (~$0.30/month per env past the account's free 10) for every hour it gets a datapoint.
+  Before this, ~40 names x 3 envs were ~$18 of ~$20/month, 82% of it the mb lane's empty 5-minute runs
+  declaring ~20 names in every env, sandbox included.
+  - Kept: the 12 names `alarms.tf` reads (mb-slow's and mb-throttled's 6, `ChartFailures`,
+    `AuthFailures`, `LastfmErrors`, `GuardrailBadValue`, `UptimeChecks`, `UptimeFailures`), plus
+    `FakeLastfmCalls` (the sandbox load test reads it).
+  - **An empty mb run declares no metric at all**; its line keeps every field. mb-slow and mb-throttled
+    treat missing data as not breaching and guard on volume, so gaps are safe.
+  - Everything else is a plain field under its old name, and its dashboard widget is a Logs Insights
+    widget (`stats ... by bin()`) over that field. A line with no metric has no `_aws` block
+    (`common/emf.line`). New code emits through `common/emf.py`.
+  - `tests/test_metric_budget.py` runs every emitter with fakes: a declared name no alarm reads fails,
+    as do more than 13 names, an alarm or metric widget naming a metric nothing emits, a query reading
+    a field nothing writes, and a new EMF-printing file the harness doesn't run.
+  - **Adding an alarm on a new value** means declaring it as a metric in its emitter, and adding it to
+    the test's expectations if it changes the mb busy-run set.
+  - Logs Insights queries are checked only by running them (`aws logs start-query`), not by `validate`.
+- **`LastfmCalls` is one field that every function's line carries with its own run's calls**; the
+  dashboard sums it across log groups. `Client.calls` is a running total for the warm container, so
+  always take a difference (snapshot before, subtract after, in a `finally`). The load-test fake emits
+  the metric `FakeLastfmCalls` per call, so the two never count the same call.
 - The api counts a POST sync's outcome once, in the dispatcher, from the response
   (`api_core.sync_outcome`), so every return path is covered. Status polls aren't counted.
 - API Gateway graphs are per stage. Per-route metrics would need detailed metrics, which are billed.
@@ -80,7 +95,8 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
   - Queries in HCL strings need `\\/` for a regex slash; HCL refuses `\/`. Check a new one by
     rendering it (a scratch config with the same `join`) and running it with
     `aws logs start-query`.
-- `IndexDumpAgeHours` is left out, not 0, when the dump's age is unknown (0 read as "fresh").
+- `IndexDumpAgeHours` (a plain field since AOTY-170) is left out, not 0, when the dump's age is
+  unknown (0 read as "fresh").
 - **The budget is account-wide**, because kamp-site shares the account and a cost allocation tag
   only counts from the day it was activated.
 - **A sync that runs out of time continues in a fresh message** (AOTY-46, `sync/handler._continue`):
