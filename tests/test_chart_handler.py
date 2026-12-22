@@ -225,21 +225,6 @@ class FakeDDB:
         hits.append({a: v for a, v in dynamo.to_item(item).items() if wanted is None or a in wanted})
     return {"Responses": {table: hits}, "UnprocessedKeys": {}}
 
-  def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
-    # Only the one-time GSI migration Scans (AOTY-127), with the old filter: either field over zero.
-    self.scans = getattr(self, "scans", 0) + ("ExclusiveStartKey" not in kw)  # Scans, not pages
-    fields = [part.split(" ")[0] for part in FilterExpression.split(" OR ")]
-    assert set(fields) == {"pending_charts", "chart_pending"}
-    rows = [r for r in self.users.values() if any(r.get(f, 0) > 0 for f in fields)]
-    # Two pages, to exercise LastEvaluatedKey.
-    if "ExclusiveStartKey" not in kw and len(rows) > 1:
-      return {
-        "Items": [dynamo.to_item(rows[0])],
-        "LastEvaluatedKey": {"username": {"S": rows[0]["username"]}},
-      }
-    rest = rows[1:] if "ExclusiveStartKey" in kw else rows
-    return {"Items": [dynamo.to_item(r) for r in rest]}
-
 
 class FakeLastfm:
   """album.getInfo covers: `images` maps album title to URL ("" = none); `fail` raises."""
@@ -647,9 +632,9 @@ def test_a_pending_file_from_before_counting_keys_still_reads(h, world):
 
 def test_a_failing_user_doesnt_stop_the_pending_pass(h, world):
   s3, ddb = world
-  ddb.users["broken"] = {"username": "broken", "chart_pending": 2}
+  ddb.users["broken"] = {"username": "broken", "chart_pending": 2, "pending_gsi": "1"}
   s3.objects[("store", "users/broken/2026/weeks.json.gz")] = b"not gzip"
-  ddb.users["alice"]["chart_pending"] = 1  # no chart_pending.json yet: rebuild
+  ddb.users["alice"].update(chart_pending=1, pending_gsi="1")  # no chart_pending.json yet: rebuild
   out = h.handler({"pending": True}, None, Deps(s3, ddb))
   assert out["failed"] == 1 and out["built"] == 1
 
@@ -1497,37 +1482,16 @@ def test_deleting_a_group_removes_every_years_files(h):
 
 # ---- the pending GSI (AOTY-127) ---------------------------------------------------------------
 
-MIGRATED = ("store", "meta/pending_gsi.json")
 
-
-def test_the_first_pass_marks_rows_pending_before_the_gsi_once_then_only_queries(h, world):
+def test_only_rows_on_the_index_are_looked_at(h, world):
   s3, ddb = world
-  ddb.users["alice"]["chart_pending"] = 1  # a pre-AOTY-119 row: no index, no pending_gsi
-  ddb.users["carol"] = {"username": "carol", "pending_charts": 2}  # AOTY-119's count, pre-GSI
-  ddb.users["dave"] = {"username": "dave", "pending_charts": 0, "chart_pending": 0}
-  h.handler({"pending": True}, None, Deps(s3, ddb))
-  assert ddb.scans == 1 and s3.json(MIGRATED)["marked"] == 2
-  assert ddb.users["carol"].get("pending_gsi") is None and "pending_gsi" not in ddb.users["dave"]
-  # carol was marked, then looked at by the same pass: she has no charts index, so her saved index
-  # says nothing waits and removes the mark (a stale count heals itself).
-  assert ddb.users["carol"]["pending_charts"] == 0
-  # alice was rebuilt by that same pass; her saved index keeps the mark while "Waiting" is undated.
-  assert ddb.users["alice"]["pending_gsi"] == "1" and ddb.users["alice"]["pending_charts"] == 1
-  h.handler({"pending": True}, None, Deps(s3, ddb))
-  assert ddb.scans == 1 and ddb.pending_queries == 2  # never scans again
-
-
-def test_after_the_migration_only_rows_on_the_index_are_looked_at(h, world):
-  s3, ddb = world
-  s3.objects[MIGRATED] = b'{"version": 1}'
-  ddb.users["alice"]["chart_pending"] = 1  # pending, but not on the index: the Scan's era is over
+  ddb.users["alice"]["chart_pending"] = 1  # pending, but not on the index (no pending_gsi): not checked
   out = h.handler({"pending": True}, None, Deps(s3, ddb))
-  assert out["checked"] == 0 and getattr(ddb, "scans", 0) == 0
+  assert out["checked"] == 0
 
 
 def test_the_key_is_set_while_charts_wait_and_removed_when_they_settle(h, world):
   s3, ddb = world
-  s3.objects[MIGRATED] = b'{"version": 1}'
   h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb, clock=NOW - 3))
   assert ddb.users["alice"]["pending_charts"] == 1 and ddb.users["alice"]["pending_gsi"] == "1"
   ddb.add_album("B", "Waiting", tracks=4)
