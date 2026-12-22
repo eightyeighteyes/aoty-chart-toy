@@ -435,6 +435,50 @@ def test_window_status_is_the_slowest_year_and_counts_the_done_ones():
   assert out["stage"] == "queued" and out["years"] == {"done": 1, "total": 3}
 
 
+def _window_years():
+  """AOTY-146's shape: 2026 (the slowest, ties go newest first) has nothing dated 2024 in its own listened
+  chart; 2024 has 3. Each status as `status()` makes it."""
+  return {
+    2026: {"stage": "idle", "last_synced_at": 5, "finished_at": 50, "scrobbles": 1000, "new_plays": 7,
+           "weeks": {"done": 2, "total": 2}, "albums": {"checked": 0, "total": 0, "hits": 0},
+           "so_far": {"albums": 300, "top": {"artist": "a", "album": "b", "plays": 9}}},
+    2024: {"stage": "idle", "last_synced_at": 4, "finished_at": 40, "scrobbles": 5000, "new_plays": 0,
+           "weeks": {"done": 1, "total": 1}, "albums": {"checked": 40, "total": 40, "hits": 3}},
+  }  # fmt: skip
+
+
+def test_a_window_never_reports_its_slowest_years_album_totals_as_its_own():
+  # AOTY-146 positive control: the window copied 2026's listened totals (0 of 0, no hits), which the page
+  # read as "no 2024 albums here yet" while 2024's chart ranked three. Without the window's own totals it
+  # reports none (the page's "late"), drops the slowest year's so_far, and reads every year's plays.
+  out = core.window_status(_window_years())
+  assert out["albums"] == {"checked": None, "total": None, "hits": None}
+  assert "so_far" not in out
+  assert out["scrobbles"] == 6000
+  assert out["new_plays"] == 7 and out["weeks"] == {"done": 2, "total": 2}  # still the slowest year's
+
+
+def test_a_window_reports_its_own_chart_totals_once_built_after_every_year():
+  totals = {"albums": 120, "pending": 20, "hits": 5}
+  out = core.window_status(_window_years(), built_at=60, now=70, totals=totals)
+  assert out["albums"] == {"checked": 100, "total": 120, "hits": 5}
+  assert out["stage"] == "idle" and out["chart_built_at"] == 60
+  none = core.window_status(_window_years(), built_at=60, now=70, totals={"albums": 9, "pending": 0, "hits": 0})
+  assert none["albums"] == {"checked": 9, "total": 9, "hits": 0}  # the page's "none": it's true here
+
+
+def test_a_window_built_before_a_years_sync_finished_reports_no_totals():
+  # The freshness gate: a build made while a year still waited (or before its latest sync) read part of
+  # the window, and its 0 hits would be a false "none".
+  totals = {"albums": 9, "pending": 0, "hits": 0}
+  assert core.window_status(_window_years(), built_at=45, now=70, totals=totals)["albums"]["total"] is None
+  st = _window_years()
+  del st[2024]["finished_at"]
+  assert core.window_status(st, built_at=60, now=70, totals=totals)["albums"]["total"] is None
+  assert core.window_status(_window_years(), built_at=None, now=70, totals=totals)["albums"]["total"] is None
+  assert core.window_status(_window_years(), built_at=60, now=70, totals=None)["albums"]["total"] is None
+
+
 def test_status_carries_the_registration_year_and_a_window_its_own_chart_time():
   # AOTY-118: the page opens a year before registration on since release, and refetches /all when
   # the window's chart (all_built_at), not a year's listened chart, is newer.
