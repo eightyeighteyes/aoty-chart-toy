@@ -769,7 +769,7 @@ Notes:
   PR #22). A new image source means checking every redirect hop against the CSP.
 - `display_name` (Last.fm's casing) is fetched by sync with `user.getInfo` at most every 30
   days and used only if it lowercases to the username. The page rewrites the URL to it.
-- Pending rebuilds: mb pokes `{"pending": true}`. The builder rebuilds a user only when one of
+- Pending rebuilds: mb pokes `{"pending": true, "keys": [...]}` (keys since AOTY-169). The builder rebuilds a user only when one of
   the keys in their `chart_pending.json` now has an item, so an album the lane never answers
   doesn't loop. Index re-checks that change an album already on a chart show up at the next sync
   (for a settled year's dependents and groups, its next changed sync or their own visit: AOTY-151).
@@ -782,6 +782,25 @@ Notes:
   - **Staleness:** a reused item can be one run (≤300 s) old. A key the lane dates mid-run stays in
     that chart's pending file until the lane's poke (a later run) rebuilds it.
   - **The EMF line's `items_fetched` / `items_reused`** show the split.
+- **Settled albums items are kept across runs in the warm container** (AOTY-169, 2026-12-22). AOTY-156:
+  ~97% of the DynamoDB bill was the builder re-reading the same unchanged items every run.
+  - **What's kept:** `deps.kept_items` (`{key: (item, read_at)}` on `Deps`, a module global in
+    production), only items that exist and don't `needs_tracks`. A key with no item (undated) and a
+    counting one are what the pending pass waits on, so every run reads them again. A cold container
+    starts empty, as every run did before.
+  - **The store isn't undated → dated only.** Re-checks overwrite whole items (a year can change, a miss
+    can become dated) and counts land on dated items. The lane is the only writer, so:
+    - its pending poke names the keys it wrote, `{"pending": true, "keys": [join_key]}`. They're noted
+      before each write, kept until a send succeeds, and the end-of-run poke is in a `finally`. Over
+      `POKE_KEYS_MAX_BYTES` (200 KB) it sends `{"pending": true, "flush": true}`;
+    - the run taking the poke evicts them first (`_start_items`);
+    - **`ITEM_TTL_S` (1 h)** bounds what a poke can't reach: one lost after the lane's run ended, a second
+      container, a sandbox reset.
+  - **Staleness:** a re-check of a settled item can miss builds that run before its poke is taken (up to
+    ~60 s of lane batching plus the chart queue), or up to the TTL if the poke is lost. Re-checks
+    already reached a chart only at its next build, so the pending pass is unchanged.
+  - **Size:** `KEPT_MAX` 200k entries (~0.8 KB each, ~165 MB of the 1769 MB), oldest reads dropped first.
+  - EMF plain fields `items_kept`, `items_evicted`, `items_expired`.
 - Sandbox has no kamp.fm path: test the Lambda half there (chart.json lands in its site bucket),
   and the page with `tools/serve_shell.py`.
 
