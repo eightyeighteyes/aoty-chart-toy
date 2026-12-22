@@ -3050,6 +3050,18 @@
   function themeForPage(target, chart, withFade = false) {
     themePick.setTarget(target);
     themeChart = chart && !(target.kind === "user" && fv.isFirstVisit(chart)) ? chart : null;
+    // With no chart (or a first visit's, which carries no theme) the stored theme is unknown, not
+    // the default (AOTY-157): the remembered one stays on screen and in storage until the status
+    // says, so a light page doesn't flash dark on every reload while its chart is made.
+    const unknown = !chart || (chart.theme === undefined && target.kind === "user" && fv.isFirstVisit(chart));
+    if (unknown) {
+      themePick.setSaved(null);
+      const back = themePick.recall(target);
+      showTheme(themePick.picked || (back && th.IDS.includes(back) ? back : th.DEFAULT), withFade);
+      renderThemeTools();
+      backgroundForPage(target, chart);
+      return;
+    }
     themePick.setSaved(chart && th.IDS.includes(chart.theme) ? chart.theme : th.DEFAULT);
     themePick.remember(target, themePick.saved);
     showTheme(themePick.picked || themePick.saved, withFade);

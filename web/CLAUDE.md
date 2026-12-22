@@ -287,6 +287,11 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
 - **The last theme a page had is remembered per viewer** (`localStorage` `aoty-theme:<user>`) and
   painted before chart.json arrives, so a light page doesn't open dark. It's a convenience only:
   the chart and status replace it, and "album of the year" isn't painted early.
+- **With no chart the stored theme is unknown, not the default** (AOTY-157). A first visit or a group's
+  first build used to save "poster" as the page's theme, which painted dark and deleted the remembered
+  value, so a gabbie page flashed dark on every reload (every 3 s while covers load) until the status
+  faded it back. `themeForPage` now keeps the remembered theme on screen and in storage until the status
+  or chart says. `test_build_shell` has the wiring guard.
 - Offscreen captures: every light page's background samples are exactly its `--bg`, white
   included (Seam fix 2's `#fffffe`).
 
