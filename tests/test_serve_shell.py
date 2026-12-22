@@ -226,3 +226,130 @@ def test_two_preview_servers_never_share_their_groups(ss, tmp_path):
   assert status == 201  # created
   assert FakeRequest(one, cookie).call("GET", "api/groups/isolation-check", {})[0] == 200
   assert FakeRequest(two, cookie).call("GET", "api/groups/isolation-check", {})[0] == 404
+
+
+# ---- since-release windows (AOTY-165) -----------------------------------------------------------
+#
+# window-<kind>* names answer a since-release window's status (user/<name>/2020/all). The status must be
+# the real handler's for the same users row, so the page's panels (none, stalled, late, hits) show what
+# production would say.
+
+WINDOW_KINDS = ("making", "none", "stalled", "late", "hits")
+WINDOW_YEAR = 2020
+
+
+@pytest.fixture
+def api(monkeypatch):
+  import test_api_handler as tah
+
+  monkeypatch.setenv("BASE_PATH", tah.BASE)
+  spec = importlib.util.spec_from_file_location("api_handler_serve_shell", tah.HANDLER)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
+def real_window_status(api, row, name, now):
+  """GET status?year=2020&all=1 from the real api handler on a copy of the users row."""
+  import copy as _copy
+
+  import test_api_handler as tah
+
+  d = tah.deps(api, now=int(now))
+  d.ddb.rows[name] = _copy.deepcopy(row)
+  code, body = tah.status(api, d, name, year=WINDOW_YEAR, all=1)
+  assert code == 200
+  body.pop("complete")
+  return body
+
+
+def end_of(s):
+  """firstVisitEnd (web/src/firstvisit.js) for a status, no time-out."""
+  a = s["albums"]
+  if s["stage"] == "idle" and a["total"] is not None:
+    if (a["checked"] or 0) >= a["total"] and not a["hits"]:
+      return "none"
+    if (a["checked"] or 0) < a["total"]:
+      return "stalled"
+  if s["stage"] == "idle" and a["total"] is None:
+    return "late"
+  return None
+
+
+def test_window_names_have_a_kind(ss):
+  assert hasattr(ss, "window_kind") and hasattr(ss, "window_row") and hasattr(ss, "fake_window_status")
+  assert [ss.window_kind(f"window-{k}-1") for k in WINDOW_KINDS] == list(WINDOW_KINDS)
+  assert ss.window_kind("newbie-1") is None and ss.window_kind("window-x") is None
+
+
+def assert_is_real(ss, api, kind, elapsed, mine=None):
+  assert hasattr(ss, "window_row"), "serve_shell has no since-release window rows yet"
+  name, now = f"window-{kind}-1", T0 + elapsed
+  row = ss.window_row(kind, name, WINDOW_YEAR, T0, now)
+  mine = mine or ss.fake_window_status(kind, T0, now, name, WINDOW_YEAR)
+  assert mine == real_window_status(api, row, name, now)
+
+
+@pytest.mark.parametrize("kind", WINDOW_KINDS)
+@pytest.mark.parametrize("elapsed", [0, 5, 20, 90])
+def test_a_window_preview_status_is_the_real_handlers_for_its_row(ss, api, kind, elapsed):
+  assert_is_real(ss, api, kind, elapsed)
+
+
+def test_each_window_end_state_is_reachable(ss):
+  assert hasattr(ss, "fake_window_status")
+
+  def status(kind, e):
+    return ss.fake_window_status(kind, T0, T0 + e, f"window-{kind}-1", WINDOW_YEAR)
+
+  making = status("making", 5)
+  assert making["stage"] == "reading" and making["albums"]["total"] is None
+  assert status("making", 60)["stage"] == "building"
+  assert status("making", 60)["years"] == {"done": 7, "total": 7}
+  none = status("none", 5)
+  assert end_of(none) == "none" and none["albums"] == {"checked": 40, "total": 40, "hits": 0}
+  stalled = status("stalled", 5)
+  assert end_of(stalled) == "stalled" and stalled["albums"]["checked"] < stalled["albums"]["total"]
+  late = status("late", 5)
+  assert end_of(late) == "late" and late["albums"]["total"] is None
+  hits = status("hits", 5)
+  assert hits["stage"] == "idle" and hits["albums"]["hits"] == 12 and end_of(hits) is None
+
+
+def test_a_hand_built_window_status_is_not_the_real_one(ss, api):
+  """Positive control: the status the window gave before AOTY-146 (no totals of its own) is not the real
+  one for a row whose window chart has totals, so the equality test above is not vacuous."""
+  assert hasattr(ss, "fake_window_status")
+  real = ss.fake_window_status("none", T0, T0 + 5, "window-none-1", WINDOW_YEAR)
+  hand = {**real, "albums": {"checked": None, "total": None, "hits": None}}
+  with pytest.raises(AssertionError):
+    assert_is_real(ss, api, "none", 5, mine=hand)
+
+
+def test_the_window_hits_chart_waits_for_the_sync(ss, tmp_path):
+  import json
+
+  handler = ss.handler_for("/toys/aoty/", tmp_path / "out", tmp_path / "data")
+  assert hasattr(ss, "window_kind")
+  req = FakeRequest(handler)
+  req.h.path = "/toys/aoty/data/users/window-hits-1/2020/all/chart.json"
+  req.h.do_GET()
+  assert req.sent[-1][0] == 404
+  req.call("POST", "api/users/window-hits-1/sync", {"year": WINDOW_YEAR, "all": True})
+  req.h.do_GET()
+  status, payload = req.sent[-1]
+  assert status == 200 and json.loads(payload)["all"] is True
+
+
+def test_the_window_api_answers_sync_and_status_for_the_window(ss, tmp_path):
+  import json
+
+  handler = ss.handler_for("/toys/aoty/", tmp_path / "out", tmp_path / "data")
+  req = FakeRequest(handler)
+  status, payload = req.call("POST", "api/users/window-late-1/sync", {"year": WINDOW_YEAR, "all": True})
+  assert status in (200, 202)
+  body = json.loads(payload)
+  assert body["status"]["years"]["total"] == 7
+  req.h.query = f"year={WINDOW_YEAR}&all=1"
+  status, payload = req.call("GET", "api/users/window-late-1/status", {})
+  assert status == 200 and json.loads(payload)["albums"]["total"] is None
