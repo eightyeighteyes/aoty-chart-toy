@@ -38,7 +38,6 @@ ENV = {
   "MB_HOT_URL": "q/hot",
   "MB_COLD_URL": "q/cold",
   "MB_FUNCTION": "mb",
-  "CHART_FUNCTION": "chart",
   "CHART_QUEUE_URL": "q/chart.fifo",  # chart requests go through its queue (AOTY-144)
 }
 
@@ -504,7 +503,7 @@ def test_a_group_visit_to_a_new_window_gets_its_chart(handlers):
   chart_deps = chart_h.Deps(
     s3=aws, ddb=aws, env=ENV, clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None
   )
-  api_deps = api_h.Deps(ddb=aws, sqs=aws, env=ENV, lam=aws, clock=lambda: NOW)
+  api_deps = api_h.Deps(ddb=aws, sqs=aws, env=ENV, clock=lambda: NOW)
   path = ("site", f"toys/aoty-test/data/groups/crew/{YEAR}/chart.json")
 
   # The visit: the members' syncs (as request_sync queues them), then the window's create.

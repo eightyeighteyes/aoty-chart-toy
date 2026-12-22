@@ -4,7 +4,7 @@ import importlib.util
 
 import api_core
 import pytest
-from test_api_groups import BASE, HANDLER, NOW, FakeLambda, call, deps, known
+from test_api_groups import BASE, HANDLER, NOW, call, deps, known
 
 
 @pytest.fixture
@@ -33,7 +33,7 @@ def test_the_owner_sets_a_theme_and_the_chart_is_restyled(h):
   d = owner(h)
   assert call(h, d, "POST", "users/alice/theme", {"theme": "beach-house"}) == (200, {"theme": "beach-house"})
   assert (d.ddb.rows["alice"]["theme"], d.ddb.rows["alice"]["theme_set_at"]) == ("beach-house", NOW)
-  assert d.lam.events == [{"username": "alice", "restyle": True}]
+  assert d.sqs.chart == [{"username": "alice", "restyle": True}]
   assert d.sqs.sent == []  # a theme is never a sync
 
 
@@ -51,7 +51,7 @@ def test_unknown_themes_are_refused(h, body):
   d = owner(h)
   status, out = call(h, d, "POST", "users/alice/theme", body)
   assert status == 400 and out["error"] == "unknown_theme" and "kamp" in out["themes"]
-  assert "theme" not in d.ddb.rows["alice"] and d.lam.events == []
+  assert "theme" not in d.ddb.rows["alice"] and d.sqs.chart == []
 
 
 def test_someone_else_cannot_set_your_theme(h):
@@ -60,7 +60,7 @@ def test_someone_else_cannot_set_your_theme(h):
     403,
     {"error": "not_owner"},
   )
-  assert "theme" not in d.ddb.rows["alice"] and d.lam.events == []
+  assert "theme" not in d.ddb.rows["alice"] and d.sqs.chart == []
 
 
 def test_signed_out_and_revoked_sessions_are_401(h):
@@ -90,10 +90,10 @@ def test_json_only(h):
 def test_no_users_row_means_no_chart_to_theme(h):
   d = deps(h)  # alice signed in but has never synced
   assert call(h, d, "POST", "users/alice/theme", {"theme": "kamp"}) == (404, {"error": "no_chart"})
-  assert "alice" not in d.ddb.rows and d.lam.events == []
+  assert "alice" not in d.ddb.rows and d.sqs.chart == []
 
 
 def test_a_failed_restyle_request_still_saves(h):
-  d = owner(h, lam=FakeLambda(fail=True))
+  d = owner(h, chart_fail=True)
   assert call(h, d, "POST", "users/alice/theme", {"theme": "kamp"}) == (200, {"theme": "kamp"})
   assert d.ddb.rows["alice"]["theme"] == "kamp"  # the next build carries it

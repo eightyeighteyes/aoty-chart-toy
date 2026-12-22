@@ -46,9 +46,6 @@ locals {
     MB_HOT_URL     = aws_sqs_queue.main["mb-hot"].url
     MB_COLD_URL    = aws_sqs_queue.main["mb-cold"].url
     MB_FUNCTION    = "${local.prefix}-mb"
-    # Unused since AOTY-144, but code from before it (prod until that release) reads it. It goes with
-    # the lambda:InvokeFunction grants on the chart builder once AOTY-144 is live in prod.
-    CHART_FUNCTION = "${local.prefix}-chart"
     CARD_FUNCTION  = "${local.prefix}-card" # AOTY-91: the chart builder's preview cards
     # AOTY-144: chart requests go through this FIFO queue, never an async invoke (common/chartq).
     CHART_QUEUE_URL = aws_sqs_queue.chart.url
@@ -91,11 +88,6 @@ locals {
           "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem", "dynamodb:BatchGetItem",
         ]
         resources = [aws_dynamodb_table.groups.arn, "${aws_dynamodb_table.groups.arn}/index/*"]
-      },
-      {
-        # A group change asks the chart builder for a rebuild, or to delete the chart (AOTY-48).
-        actions   = ["lambda:InvokeFunction"]
-        resources = ["arn:aws:lambda:${local.region}:${local.account}:function:${local.prefix}-chart"]
       },
       {
         # The per-IP new-name limit, queue tickets and the measured wait (AOTY-26).
@@ -141,7 +133,6 @@ locals {
         actions = ["lambda:InvokeFunction"]
         resources = [
           "arn:aws:lambda:${local.region}:${local.account}:function:${local.prefix}-mb",
-          "arn:aws:lambda:${local.region}:${local.account}:function:${local.prefix}-chart",
         ]
       },
     ]
@@ -165,13 +156,11 @@ locals {
         resources = ["${aws_s3_bucket.store.arn}/index/*"]
       },
       {
-        # It pokes the chart builder as albums land (AOTY-21). Its own ARN is left over from the
-        # self-invoke that AOTY-58 removed: Terraform applies before the code deploys, so the old
-        # code still needed it. It goes once that release is in prod.
+        # Its own ARN is left over from the self-invoke that AOTY-58 removed: Terraform applies before
+        # the code deploys, so the old code still needed it. It goes once that release is in prod.
         actions = ["lambda:InvokeFunction"]
         resources = [
           "arn:aws:lambda:${local.region}:${local.account}:function:${local.prefix}-mb",
-          "arn:aws:lambda:${local.region}:${local.account}:function:${local.prefix}-chart",
         ]
       },
     ]
