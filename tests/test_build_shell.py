@@ -631,6 +631,23 @@ def test_a_refused_group_visit_says_when_and_asks_again_once(tmp_path):
   )
 
 
+def test_the_caller_number_is_one_number_on_every_poll(tmp_path):
+  # AOTY-160: firstvisit.callerBanner and tabTitle are node-tested. The wiring: in line, the banner shows the
+  # poll's position (the one the request line and the title get) in an aria-hidden span, and the live region
+  # keeps makeQueue's once-a-minute text, visually hidden then. No new live region.
+  js = (bs.SRC / "app.js").read_text()
+  first = _fn(js, "watchSync")
+  assert 'if (position) say(place.live, "", fv.callerBanner(position)); else say(live, detail);' in first
+  assert "updateFirstVisit(s, position);" in first and "fv.tabTitle(baseTitle, position, percent)" in first
+  say = _fn(js, "say")
+  assert 'live.classList.toggle("quiet", !!shown);' in say and "seen.hidden = !shown;" in say
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  assert '<span id="banner-shown" aria-hidden="true" hidden></span><span id="banner-msg" role="status"' in html
+  css = (bs.SRC / "app.css").read_text()
+  assert ".banner #banner-msg.quiet {" in css
+
+
 def test_the_banner_and_the_sub_line_show_one_loading_count(tmp_path):
   # AOTY-160: group.loadingCount and groupedit.rebuild are node-tested. This is the wiring app.js can't test:
   # one count per refresh, from that refresh's GET api/groups answer (else the chart's), shown by both lines;

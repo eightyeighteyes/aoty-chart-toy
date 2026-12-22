@@ -149,9 +149,16 @@
     };
   }
 
-  // The tab's title: "(#12) …" while in line, "(64%) …" while the year is read, else plain.
+  // The banner's visible words for a place in line (AOTY-160): the same number the request line and the tab
+  // title show on this poll. The live region keeps makeQueue's live text (at most once a minute) for screen
+  // readers; this is shown beside it, hidden from them.
+  function callerBanner(position) {
+    return `you're caller #${num(position)} in line`;
+  }
+
+  // The tab's title: "(#1,234) …" while in line, "(64%) …" while the year is read, else plain.
   function tabTitle(base, position, percent) {
-    if (position) return `(#${position}) ${base}`;
+    if (position) return `(#${num(position)}) ${base}`;
     if (percent !== null && percent !== undefined) return `(${percent}%) ${base}`;
     return base;
   }
@@ -325,7 +332,7 @@
   }
 
   const api = {isFirstVisit, describe, makeProgress, soFar, firstVisitEnd, endMessage, makeQueue, waitText,
-               queueLines, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
+               queueLines, callerBanner, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
                CHECKING_POLL_MS, CHECKING_FOR_MS, CHECKING_SLOW_MS, checkingNext, checkingReset, nudgeOffer,
                LATE_MAX_MS, COVERS_POLL_MS, COVERS_WAIT_MS, coversPollMs};
   root.aotyFirstVisit = api;

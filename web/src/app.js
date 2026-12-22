@@ -1182,11 +1182,17 @@
 
   // The banner: #banner-msg is the page's one polite live region and changes only with the
   // stage; the counts beside it change on every poll and are hidden from screen readers.
-  function say(msg, detail = "") {
-    const box = $("banner"), live = $("banner-msg");
+  // shown (AOTY-160): words to show instead of msg, hidden from screen readers, while msg keeps speaking
+  // visually hidden. In line, msg is the place announced at most once a minute and shown is this poll's,
+  // the number the request line and the tab title carry.
+  function say(msg, detail = "", shown = "") {
+    const box = $("banner"), live = $("banner-msg"), seen = $("banner-shown");
     if (live.textContent !== msg) live.textContent = msg;
+    live.classList.toggle("quiet", !!shown);
+    seen.textContent = shown;
+    seen.hidden = !shown;
     $("banner-detail").textContent = detail;
-    box.classList.toggle("show", !!msg);
+    box.classList.toggle("show", !!(msg || shown));
   }
 
   // wait_abandoned (AOTY-28): the stage a first visit was still waiting in when the page went away,
@@ -1292,8 +1298,9 @@
       if (s.stage === "idle") { gaveUp(); stop(""); return true; }
       waitingStage = s.stage;
       const {live, detail, percent} = progress(s);
-      // In line, the banner carries the place (announced at most once a minute); after, progress.
-      if (position) say(place.live, ""); else say(live, detail);
+      // In line, the banner shows this poll's place, the request line's and the title's (AOTY-160), and
+      // announces it at most once a minute; after, progress.
+      if (position) say(place.live, "", fv.callerBanner(position)); else say(live, detail);
       document.title = fv.tabTitle(baseTitle, position, percent);
       delay = fv.queuedPollMs(s) ?? Math.min(Math.round(delay * 1.5), POLL_MAX_MS);
       schedule(delay);
