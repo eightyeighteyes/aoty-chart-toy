@@ -1,9 +1,11 @@
 """The load test's stand-in Last.fm (lambdas/common/fakelastfm.py, AOTY-26), through the real client."""
 
+import calendar
 import json
 import urllib.request
 
 import pytest
+import sync_core
 
 from common import fakelastfm, lastfm
 
@@ -50,6 +52,30 @@ def test_recent_tracks_are_one_dated_page(fake):
 def test_album_info_has_tracks_and_no_cover(fake):
   assert fake.album_track_count("Load Test Artist 1", "Load Test Album 01") == 10
   assert fake.album_image("Load Test Artist 1", "Load Test Album 01") == ""
+
+
+def test_history_users_are_registered_in_the_year_their_name_gives(fake):
+  """AOTY-164: loadtest-h<YYYY>-... and the heavy loadtest-hx<YYYY>-... registered on Jan 1 of YYYY, so a
+  since-release request syncs YYYY..now. Other load-test users carry no registration, as before."""
+  jan1 = calendar.timegm((2004, 1, 1, 0, 0, 0))
+  assert fake.user_profile("loadtest-h2004-0001") == {"name": "loadtest-h2004-0001", "registered": jan1}
+  assert fake.user_profile("loadtest-hx2004-g01-m02")["registered"] == jan1
+  assert fake.user_profile("loadtest-0001") == {"name": "loadtest-0001", "registered": None}
+  assert fake.user_profile("loadtest-hzzzz-1")["registered"] is None  # no year in the name
+
+
+def test_a_heavy_history_hits_the_row_cap_and_splits_like_a_heavy_member(fake):
+  """A heavy user's long ranges come back capped, so sync splits a whole year into 8 ranges (15 calls,
+  about AOTY-115's heaviest member over 22 years). The capped answers are thrown away: the rows kept
+  are still the fake's 30 albums, so the mb lane has nothing new to look up."""
+  frm, to = calendar.timegm((2004, 1, 1, 0, 0, 0)), calendar.timegm((2005, 1, 1, 0, 0, 0))
+  albums = {album for _, album in fakelastfm.ALBUMS}
+  for user, calls in (("loadtest-h2004-0001", 1), ("loadtest-hx2004-0001", 15)):
+    before = fake.calls
+    rows = sync_core.fetch_range(lambda f, t, u=user: fake.weekly_album_chart(u, f, t), frm, to)
+    assert fake.calls - before == calls, user
+    assert rows and {r["name"] for r in rows} <= albums
+  assert len(fake.weekly_album_chart("loadtest-hx2004-0001", frm, to)) >= sync_core.CAP_ROWS
 
 
 def test_every_call_is_counted(fake, capsys):

@@ -133,8 +133,9 @@ class FakeDDB:
 
 
 class FakeSQS:
-  def __init__(self, depth=0, fail=False):
+  def __init__(self, depth=0, fail=False, depths=None):
     self.sent, self.depth, self.fail = [], depth, fail
+    self.depths = dict(depths or {})  # per queue URL (AOTY-164); any other queue answers depth
     # The chart queue (AOTY-144): its requests, parsed, and whether sends to it fail.
     self.chart, self.chart_fail = [], False
 
@@ -152,7 +153,7 @@ class FakeSQS:
     self.sent.append(kw)
 
   def get_queue_attributes(self, QueueUrl, AttributeNames):
-    return {"Attributes": {"ApproximateNumberOfMessages": str(self.depth)}}
+    return {"Attributes": {"ApproximateNumberOfMessages": str(self.depths.get(QueueUrl, self.depth))}}
 
 
 class FakeLastfm:
@@ -1254,3 +1255,84 @@ def test_history_refusals_are_counted_with_their_wait(h, capsys):
     ("queued", 1), ("history_limit", 1), ("history_paused", 1), ("queued", 0)
   ]  # fmt: skip
   assert lines[1]["wait_s"] == HOUR_LEFT and "wait_s" not in lines[0]
+
+
+# ---- the history queue (AOTY-164) ---------------------------------------------------------------
+
+HIST = {"SYNC_HISTORY_QUEUE_URL": "q/hist"}
+
+
+def test_a_past_year_goes_to_the_history_queue_without_a_ticket(h):
+  d = deps(h, env=HIST)
+  d.ddb.rows["alice"] = {"username": "alice", "state": "done", "last_synced_at": NOW - 9999}
+  code, body = sync(h, d, body={"year": 2015})
+  assert code == 202 and body["queued"] is True
+  (msg,) = d.sqs.sent
+  assert msg["QueueUrl"] == "q/hist" and msg["MessageGroupId"] == "alice"
+  assert json.loads(msg["MessageBody"]) == {"username": "alice", "year": 2015, "chart": {"year": 2015, "all": False}}
+  # The main queue's place in line isn't touched: no ticket taken, none on the row.
+  assert "queue" not in d.ddb.guard and "queue_ticket" not in d.ddb.rows["alice"]
+
+
+def test_a_since_release_window_splits_by_queue_and_takes_one_ticket_for_the_default_year(h):
+  d = deps(h, env=HIST)
+  d.ddb.rows["alice"] = {"username": "alice", "last_synced_at": NOW - 9999, "registered_year": 2023}
+  code, _ = sync(h, d, body={"year": 2020, "all": True})
+  assert code == 202
+  assert [(json.loads(m["MessageBody"])["year"], m["QueueUrl"]) for m in d.sqs.sent] == [
+    (2026, "q/sync"), (2025, "q/hist"), (2024, "q/hist"), (2023, "q/hist"),
+  ]  # fmt: skip
+  assert d.ddb.guard["queue"] == {"joined": 1} and d.ddb.rows["alice"]["queue_ticket"] == 1
+
+
+def test_a_new_user_asking_only_for_a_past_year_gets_no_ticket(h):
+  d = deps(h, env=HIST)
+  code, body = sync(h, d, body={"year": 2015})
+  assert code == 202 and d.sqs.sent[0]["QueueUrl"] == "q/hist"
+  assert "queue" not in d.ddb.guard and "queue" not in body["status"]
+
+
+def test_a_queued_past_year_stays_live_while_its_own_queue_has_messages(h):
+  """_running reads the depth of the queue the year is in: a long history backlog keeps a past year
+  queued, and a busy main queue doesn't keep a dead history mark alive."""
+  row = {"username": "alice", "last_synced_at": NOW - 9999, "state_2015": "queued",
+         "sync_requested_at_2015": NOW - 3600}  # an hour: past STUCK_AFTER  # fmt: skip
+  ddb = FakeDDB()
+  ddb.rows["alice"] = dict(row)
+  d = deps(h, ddb, FakeSQS(depths={"q/hist": 40, "q/sync": 0}), env=HIST)
+  assert status(h, d, year=2015)[1]["stage"] == "queued"
+  code, body = sync(h, d, body={"year": 2015})
+  assert code == 200 and body["reason"] == "in_progress" and d.sqs.sent == []
+
+  ddb2 = FakeDDB()
+  ddb2.rows["alice"] = dict(row)
+  d2 = deps(h, ddb2, FakeSQS(depths={"q/hist": 0, "q/sync": 99}), env=HIST)
+  assert status(h, d2, year=2015)[1]["stage"] != "queued"
+  code, _ = sync(h, d2, body={"year": 2015})
+  assert code == 202 and d2.sqs.sent[0]["QueueUrl"] == "q/hist"  # the dead mark is replaced
+
+
+def test_a_past_years_status_shows_no_place_in_the_main_queue(h):
+  ddb = FakeDDB()
+  ddb.rows["alice"] = {"username": "alice", "last_synced_at": NOW - 9999, "queue_ticket": 40,
+                       "state_2015": "queued", "sync_requested_at_2015": NOW - 5}  # fmt: skip
+  ddb.guard["queue"] = {"joined": 45, "started": 33}
+  d = deps(h, ddb, FakeSQS(depth=12), env=HIST)
+  body = status(h, d, year=2015)[1]
+  assert body["stage"] == "queued" and "queue" not in body
+
+
+def test_the_new_user_limit_reads_the_queue_the_year_goes_to(h):
+  busy_main = FakeSQS(depths={"q/sync": 51, "q/hist": 0})
+  assert sync(h, deps(h, sqs=busy_main, env=HIST, max_queue_for_new=50), body={"year": 2015})[0] == 202
+  busy_hist = FakeSQS(depths={"q/sync": 0, "q/hist": 51})
+  d = deps(h, sqs=busy_hist, env=HIST, max_queue_for_new=50)
+  assert sync(h, d, body={"year": 2015}) == (503, {"error": "busy"})
+  assert sync(h, d)[0] == 202  # the default year: the main queue is empty
+
+
+def test_without_the_history_queue_a_past_year_goes_to_the_main_queue(h):
+  """Code deployed before the apply that creates the queue (or a skip_terraform deploy)."""
+  d = deps(h)
+  sync(h, d, body={"year": 2015})
+  assert d.sqs.sent[0]["QueueUrl"] == "q/sync"

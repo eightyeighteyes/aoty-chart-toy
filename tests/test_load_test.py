@@ -1,4 +1,4 @@
-"""The load test's pure parts (tools/load_test.py, AOTY-26)."""
+"""The load test's pure parts (tools/load_test.py, AOTY-26; history and probes AOTY-164)."""
 
 import datetime as dt
 import importlib.util
@@ -92,3 +92,92 @@ def test_the_group_summary_shows_coalescing(lt):
 def test_a_group_summary_with_no_logs_yet_is_zeros(lt):
   s = lt.group_summary({}, {}, {})
   assert (s["group_builds"], s["coalesced_pct"], s["chart_gb_s"]) == (0, 0, 0)
+
+
+# ---- the history queue (AOTY-164) ---------------------------------------------------------------
+
+
+def test_history_users_carry_their_registration_year_and_every_fourth_is_heavy(lt):
+  names = lt.history_names(8, 2004)
+  assert names[:4] == ["loadtest-h2004-0001", "loadtest-h2004-0002", "loadtest-h2004-0003", "loadtest-hx2004-0004"]
+  assert sum(n.startswith("loadtest-hx") for n in names) == 2
+  assert all(USERNAME_RE.match(n) for n in names) and len(set(names)) == 8
+
+
+def test_history_groups_are_full_groups_of_history_users(lt):
+  plan = lt.history_group_plan(2, 2004)
+  assert [(s, o) for s, o, _ in plan] == [("loadtest-hg01", "loadtest-owner-h01"), ("loadtest-hg02", "loadtest-owner-h02")]
+  members = plan[0][2]
+  assert len(members) == 25 and members[0] == "loadtest-h2004-g01-m01" and members[-1] == "loadtest-h2004-g01-m25"
+  assert members[3] == "loadtest-hx2004-g01-m04"  # every fourth heavy, as the users
+  every = [o for _, o, _ in plan] + [m for _, _, ms in plan for m in ms]
+  assert all(n.startswith("loadtest-") and USERNAME_RE.match(n) for n in every)
+  assert all(SLUG_RE.match(s) for s, _, _ in plan)
+  assert not set(every) & set(lt.history_names(30, 2004)) and not set(every) & {o for _, o, _ in lt.group_plan(10, 25)}
+
+
+def test_probes_are_new_names_each_run(lt):
+  a, b = lt.probe_names(3, "12221830"), lt.probe_names(3, "12221915")
+  assert a == ["loadtest-p12221830-01", "loadtest-p12221830-02", "loadtest-p12221830-03"]
+  assert not set(a) & set(b) and all(USERNAME_RE.match(n) for n in a + b)
+  assert not any(n.startswith("loadtest-h") for n in a)  # current-year users: no registration year
+
+
+def test_a_history_run_raises_the_history_limits_and_puts_them_back(lt):
+  plain = SimpleNamespace(history=0, history_groups=0)
+  hist = SimpleNamespace(history=20, history_groups=0)
+  assert lt.raised(plain) == lt.RAISED
+  assert lt.raised(hist) == {**lt.RAISED, "new_history_per_ip_hour": "100000", "max_history_years_per_hour": "100000"}
+  assert lt.restore_plan({"max_history_years_per_hour": "30"}, lt.raised(hist)) == [
+    ("new_users_per_ip_hour", None), ("max_queue_for_new", None),
+    ("new_history_per_ip_hour", None), ("max_history_years_per_hour", "30"),
+  ]  # fmt: skip
+
+
+def test_a_probes_times_come_from_its_polls(lt):
+  samples = [
+    (10, {"stage": "queued"}),
+    (40, {"stage": "queued"}),
+    (70, {"stage": "reading", "finished_at": None}),
+    (100, {"stage": "building", "finished_at": 1}),
+    (130, {"stage": "idle", "finished_at": 1, "chart_built_at": 2}),
+  ]
+  assert lt.probe_times(0, samples) == {"started_s": 70, "finished_s": 100, "charted_s": 130}
+  assert lt.probe_times(0, samples[:2]) == {"started_s": None, "finished_s": None, "charted_s": None}
+  assert lt.probe_times(0, [(5, {"error": "busy"})])["started_s"] is None  # a refusal never started
+
+
+def test_probe_summary_and_the_verdict_against_the_baseline(lt):
+  times = [{"charted_s": s} for s in (60, 90, 120)] + [{"charted_s": None}]
+  s = lt.probe_summary(times)
+  assert s == {"probes": 4, "charted": 3, "p50_s": 90, "max_s": 120}
+  base = {"probes": 5, "charted": 5, "p50_s": 80, "max_s": 100}
+  # The run's slowest probe within the baseline's slowest x 1.25 + 30 s (155 s here).
+  assert lt.probe_verdict(base, s)[0] is True
+  assert lt.probe_verdict(base, {**s, "max_s": 156})[0] is False
+  assert lt.probe_verdict(base, {**s, "charted": 2, "probes": 4})[0] is False  # a probe never charted
+  assert lt.probe_verdict(None, s)[0] is None  # no baseline yet: no verdict
+
+
+def test_the_history_report(lt):
+  t = dt.datetime(2026, 12, 22, 12, 0, tzinfo=dt.UTC)
+  args = SimpleNamespace(history=20, since=2004, history_groups=1, probe=2, baseline=False)
+  probes = {"loadtest-p1-01": {"started_s": 30, "finished_s": 60, "charted_s": 90},
+            "loadtest-p1-02": {"started_s": None, "finished_s": None, "charted_s": None}}  # fmt: skip
+  base = {"probes": 2, "charted": 2, "p50_s": 80, "max_s": 100}
+  text = lt.history_report(args, [(t, 3, 575)], probes, base, {"history": 12, "group_visits": {202: 1}})
+  assert "| Peak history queue depth | 575 |" in text
+  assert "| loadtest-p1-01 | 30 | 60 | 90 |" in text and "| loadtest-p1-02 | - | - | - |" in text
+  assert "baseline" in text and "FAIL" in text  # one probe never charted
+  assert "| 12:00:00 | 3 | 575 |" in text
+
+
+def test_the_flags(lt):
+  assert lt.parse_args([]).users == 300  # as before
+  a = lt.parse_args(["--history", "20", "--since", "2004", "--history-groups", "1", "--probe", "5"])
+  assert (a.users, a.history, a.since, a.history_groups, a.probe, a.baseline) == (0, 20, 2004, 1, 5, False)
+  b = lt.parse_args(["--baseline"])
+  assert b.baseline and b.probe == 5 and b.users == 0
+  for bad in (["--history", "3"], ["--baseline", "--history", "3", "--since", "2004"], ["--since", "1999", "--history", "1"]):
+    with pytest.raises(SystemExit):
+      lt.parse_args(bad)
