@@ -162,9 +162,9 @@ not daily totals from paging scrobbles (the story text was revised to match).
 
 ## MusicBrainz lane (AOTY-19, 2026-11-22)
 
-- **One client per environment**, not globally: the mb Lambda has reserved concurrency 1.
-  Staging, prod and sandbox each have one, and a laptop tool (`tools/mb_parity.py`,
-  `aoty.py`) is another. Run laptop tools while the deployed lanes are idle.
+- **Several clients per environment** (AOTY-154): the mb Lambda's reserved concurrency is `mb_concurrency` (prod 4).
+  Each run is its own container with its own outbound IP and paces 1 req/s itself. A laptop tool (`tools/mb_parity.py`,
+  `aoty.py`) is another client. Run laptop tools while the deployed lanes are idle.
 - **The mb Lambda is the only writer of the `albums` table.** The sync worker reads it; any item,
   a confirmed miss (`year` null) included, counts as resolved until the index build asks for a
   re-check (AOTY-20). The index only skips the year search: the lane still writes the item and
