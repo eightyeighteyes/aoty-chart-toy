@@ -1,5 +1,8 @@
 """Runtime guardrail settings from SSM (lambdas/common/guardrails.py, AOTY-26)."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from common import guardrails as g
@@ -8,12 +11,16 @@ PREFIX = "/kamp-aoty/test/"
 
 
 class FakeSSM:
-  def __init__(self, values=None, fail=False):
+  def __init__(self, values=None, fail=False, fail_call=None):
     self.values, self.fail, self.calls = dict(values or {}), fail, 0
+    self.fail_call = fail_call  # the 1-based call number that fails (a chunk of a read)
+    self.sizes = []
 
   def get_parameters(self, Names):
     self.calls += 1
-    if self.fail:
+    self.sizes.append(len(Names))
+    assert len(Names) <= 10, f"GetParameters takes at most 10 names, got {len(Names)}"
+    if self.fail or self.calls == self.fail_call:
       raise RuntimeError("SSM down")
     return {
       "Parameters": [{"Name": n, "Value": self.values[n.removeprefix(PREFIX)]} for n in Names
@@ -90,12 +97,13 @@ def test_reads_are_cached():
   ssm, clock = FakeSSM(), Clock()
   r = reader(ssm, clock)
   r.get()
+  per_read = ssm.calls
   clock.t += g.TTL_S - 1
   r.get()
-  assert ssm.calls == 1
+  assert ssm.calls == per_read
   clock.t += 2
   r.get()
-  assert ssm.calls == 2
+  assert ssm.calls == 2 * per_read
 
 
 def test_ssm_down_on_a_cold_start_pauses_new_users_and_groups_only():
@@ -113,8 +121,58 @@ def test_group_knobs_parse_and_default():
   assert not s.new_users_paused  # pausing groups pauses nothing else
 
 
-def test_every_name_fits_one_get_parameters_call():
-  assert len(g.NAMES) <= 10  # SSM GetParameters takes at most 10 names: past that, split the read
+def test_the_read_is_split_into_chunks_of_ten():
+  ssm = FakeSSM({"pause_history": "true", "pause_new_users": "true"})
+  s = reader(ssm).get()
+  assert len(g.NAMES) > 10 and sum(ssm.sizes) == len(g.NAMES) and max(ssm.sizes) <= 10
+  assert s.pause_history and s.pause_new_users  # names from both chunks are read
+
+
+def test_history_knobs_parse_and_default():  # AOTY-163
+  s = reader(FakeSSM()).get()
+  assert (s.pause_history, s.max_history_years_per_hour, s.new_history_per_ip_hour) == (False, 30, 3)
+  assert not s.history_paused
+  s = reader(FakeSSM({"pause_history": "true", "max_history_years_per_hour": "5",
+                      "new_history_per_ip_hour": "1"})).get()  # fmt: skip
+  assert (s.max_history_years_per_hour, s.new_history_per_ip_hour, s.history_paused) == (5, 1, True)
+  assert not s.new_users_paused and not s.groups_paused  # pausing history pauses nothing else
+
+
+@pytest.mark.parametrize("name,raw", [("pause_history", "yes"), ("max_history_years_per_hour", "0"),
+                                      ("new_history_per_ip_hour", "x")])  # fmt: skip
+def test_malformed_history_values_are_rejected(name, raw):
+  with pytest.raises(ValueError):
+    g.parse(name, raw)
+
+
+def test_a_failed_second_chunk_on_a_cold_start_pauses_history():
+  s = reader(FakeSSM({"pause_new_users": "false"}, fail_call=2)).get()
+  assert not s.loaded and s.history_paused and s.new_users_paused and s.groups_paused
+
+
+def test_a_failed_second_chunk_later_keeps_all_the_last_good_settings():
+  ssm, clock = FakeSSM({"sync_cooldown_seconds": "3600", "pause_history": "true"}), Clock()
+  r = reader(ssm, clock)
+  first = r.get()
+  calls = ssm.calls
+  ssm.values["sync_cooldown_seconds"] = "60"  # in the first chunk, which succeeds
+  ssm.values["pause_history"] = "false"
+  ssm.fail_call = calls + 2  # the next read's second chunk fails
+  clock.t += g.TTL_S + 1
+  assert r.get() == first  # half a read is no read: nothing from the first chunk is applied
+
+
+def test_a_cold_start_refuses_history():
+  s = reader(FakeSSM(fail=True)).get()
+  assert s.history_paused and not s.pause_history
+
+
+def test_terraform_grants_exactly_the_guardrail_names():
+  """ssm.tf's guardrail_names build the functions' GetParameters grant: a name missing there is
+  refused by IAM in a deployed Lambda, which fails the whole read (the chunk) and keeps old settings."""
+  tf = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "ssm.tf").read_text()
+  block = tf.split("guardrail_names = [")[1].split("]")[0]
+  assert re.findall(r'"([a-z_]+)"', block) == list(g.NAMES)
 
 
 class SecretSSM(FakeSSM):
@@ -159,6 +217,7 @@ def test_ssm_down_later_keeps_the_last_good_settings():
   ssm, clock = FakeSSM({"sync_cooldown_seconds": "3600"}), Clock()
   r = reader(ssm, clock)
   r.get()
+  per_read = ssm.calls
   ssm.fail = True
   clock.t += g.TTL_S + 1
   s = r.get()
@@ -166,4 +225,4 @@ def test_ssm_down_later_keeps_the_last_good_settings():
   ssm.fail = False
   clock.t += 6  # a failed read retries after 5 s, not a full TTL
   r.get()
-  assert ssm.calls == 3
+  assert ssm.calls == 2 * per_read + 1  # the failed read stopped at its first chunk
