@@ -44,6 +44,7 @@ from common import yearfields as yf
 from common.config import (
   current_year,
   default_year,
+  history_years,
   listening_years,  # noqa: F401 (re-exported: api/handler.py; shared with groups, AOTY-160)
   valid_year,
 )
@@ -217,7 +218,8 @@ _STATUS_OUTCOMES = {400: "bad_name", 403: "origin_refused", 404: "unknown_user",
 def sync_outcome(status, body, new=False):
   """One word for how a POST sync ended, for the api's EMF line: queued / new_user, a 200
   reason (cooldown, in_progress, paused), a 503 or 429 error (paused, busy, too_many_new,
-  lastfm_unavailable, queue_unavailable, unavailable), or one of _STATUS_OUTCOMES."""
+  lastfm_unavailable, queue_unavailable, unavailable, history_paused, history_limit: AOTY-163), or one
+  of _STATUS_OUTCOMES."""
   if status == 202:
     return "new_user" if new else "queued"
   if status in _STATUS_OUTCOMES:
@@ -261,7 +263,7 @@ def client_ip(headers, source_ip, trusted):
   return source_ip or ""
 
 
-def ip_limit_key(ip, hour):
+def ip_limit_key(ip, hour, prefix="ip"):
   """The guard table key counting one IP's new names in one hour. IPv6 is grouped by /64, since
   one subscriber usually holds a whole /64. Hashed: the table never stores an address."""
   try:
@@ -269,7 +271,29 @@ def ip_limit_key(ip, hour):
     bucket = str(ipaddress.ip_network(f"{ip}/64", strict=False)) if addr.version == 6 else str(addr)
   except ValueError:
     bucket = ip
-  return f"ip#{hashlib.sha256(bucket.encode()).hexdigest()[:16]}#{hour}"
+  return f"{prefix}#{hashlib.sha256(bucket.encode()).hexdigest()[:16]}#{hour}"
+
+
+def ip_history_key(ip, hour):
+  """The guard table key counting one IP's new names that asked for a past year (AOTY-163)."""
+  return ip_limit_key(ip, hour, prefix="iphist")
+
+
+def history_key(name, hour):
+  """The guard table key holding one user's history years queued this hour (AOTY-163)."""
+  return f"hist#{name_tag(name)}#{hour}"
+
+
+def history_cost(row, years, now):
+  """The history years among `years` this request would spend the user's hourly allowance on
+  (AOTY-163): not the default or current year, not before registration, never synced to the end
+  (no sync_finished_at: settled years cost no Last.fm call), and not queued or running already."""
+  out = []
+  for y in history_years(years, now, row.get("registered_year")):
+    mine = yf.view(row, y)
+    if not mine.get("sync_finished_at") and not _running(mine, now):
+      out.append(y)
+  return out
 
 
 def owner_adds_key(owner, hour):

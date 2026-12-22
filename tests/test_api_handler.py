@@ -1126,7 +1126,7 @@ def a_known_user(ddb, name="alice", registered=2011, **extra):
 def test_pause_history_refuses_a_past_year_and_still_syncs_this_one(h):
   d = deps(h, pause_history=True)
   a_known_user(d.ddb)
-  assert sync(h, d, body={"year": 1994}) == (503, {"error": "history_paused"})
+  assert sync(h, d, body={"year": 2015}) == (503, {"error": "history_paused"})
   assert sync(h, d, body={"year": 2025}) == (503, {"error": "history_paused"})
   assert d.sqs.sent == [] and d.lastfm.calls == 0
   code, body = sync(h, d, body={"year": 2026})
@@ -1143,7 +1143,8 @@ def test_pause_history_refuses_a_whole_since_release_window(h):
 def test_a_cold_container_refuses_history_with_503_and_still_syncs_the_default_year(h):
   d = deps(h, loaded=False)
   a_known_user(d.ddb)
-  assert sync(h, d, body={"year": 1994}) == (503, {"error": "history_paused"})
+  assert sync(h, d, body={"year": 2015}) == (503, {"error": "history_paused"})
+  assert sync(h, d, body={"year": 1994})[0] == 202  # before registration (2011): empty, free
   assert sync(h, d)[0] == 202
 
 
@@ -1175,7 +1176,10 @@ def test_the_retry_after_is_the_rest_of_the_hour(h):
   a_known_user(d.ddb)
   assert sync(h, d, body={"year": 2020})[0] == 202
   later = deps(h, d.ddb, d.sqs, now=NOW + 100, max_history_years_per_hour=1)
-  assert sync(h, later, body={"year": 2019}) == (429, {"error": "history_limit", "retry_after": HOUR_LEFT - 100})
+  assert sync(h, later, body={"year": 2019}) == (
+    429,
+    {"error": "history_limit", "retry_after": HOUR_LEFT - 100},
+  )
   next_hour = deps(h, d.ddb, d.sqs, now=NOW + HOUR_LEFT, max_history_years_per_hour=1)
   assert sync(h, next_hour, body={"year": 2019})[0] == 202
 
