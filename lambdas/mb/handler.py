@@ -627,8 +627,8 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     # answer is also counted in IndexUntrusted.
     index_final_misses=totals["index_final_misses"],
     index_old_trusted=totals["index_old_trusted"],
-    # Every answer no live year search made (AOTY-163), a plain field: AlbumsResolved counts them, so the
-    # live rate is (AlbumsResolved - index_only) / RunSeconds (infra/README.md, "mb-slow").
+    # Every answer no live year search made (AOTY-163), a plain field: mb-slow's numerator counts them, so
+    # the live rate takes them out (infra/README.md, "mb-slow").
     index_only=totals["index_only"],
     # Past years' cold counts left to the release dump (AOTY-141): a plain field.
     tracks_deferred=totals["tracks_deferred"],

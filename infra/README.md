@@ -563,6 +563,21 @@ default.
 | `pause_groups` | `false` | No group creates or member adds (503 `groups_paused`, AOTY-53). Group pages keep serving; renames, deletes, themes, removals, leaving and visit syncs carry on. |
 | `max_groups_per_owner` | `10` | Groups one person may own (409 `too_many_groups`). Soft: counted before a create, so two racing creates can make one more. |
 | `max_group_member_adds_per_hour` | `50` | Distinct names one owner may add per hour, across their groups (429 `too_many_adds`), counted before any Last.fm call. Retrying a name is free. Guard table items `adds#<owner hash>#<hour>`. |
+| `pause_history` | `false` | No history syncs (AOTY-163): a request naming any listening year but the default and current ones is refused whole, before any Last.fm call. Users get 503 `history_paused` ("older years are taking a break right now"); a group visit to a past window answers 200 `history_paused` with nothing queued and no window created. This year's charts carry on. |
+| `max_history_years_per_hour` | `30` | Distinct history years one user may queue per hour (429 `history_limit` with `retry_after`, the seconds to the hour's end). Only years that cost a Last.fm fetch count: never synced to the end, not queued already, not before registration. A request that doesn't fit is refused whole; retrying the same years is free. Guard table items `hist#<name hash>#<hour>`. A group visit refuses that member alone (word `history_limit`). |
+| `new_history_per_ip_hour` | `3` | Distinct new usernames one IP may try per hour with a history request (429 `too_many_new`), checked before `new_users_per_ip_hour`. Guard table items `iphist#<ip hash>#<hour>`. |
+
+The history knobs bound what AOTY-138 found on staging (one member's `1944/all` queued 51k cold
+messages, about 12 h of lane time). A since-release window's in-between years (neither the chart's
+year nor the default or current year) send their albums all to mb-cold, so a history never delays
+other users' top albums in mb-hot; there's no separate history-queue alarm (`mb-hot-age` and
+`chart-backlog` already cover what users wait on). Pause history first in a surge: it keeps every
+page's own year working.
+
+`guardrails.NAMES` (12) is read in chunks of 10 (GetParameters' limit); a failed chunk keeps every
+last good setting. `infra/modules/stack/ssm.tf`'s `guardrail_names` builds the functions'
+`ssm:GetParameters` grant and must list exactly the same names (a test checks): a name missing there
+makes IAM refuse its whole chunk.
 
 A group page's visit (`POST api/groups/<id>/sync`) needs no sign-in and anyone can send it for
 any slug, and slugs are guessable. What bounds the Last.fm calls it can cause is each member's own
@@ -575,8 +590,8 @@ aws ssm delete-parameter --name /kamp-aoty/prod/pause_new_users      # back to t
 ```
 
 A malformed value is ignored (the last good one stays) with an error log and a
-`GuardrailBadValue` metric. An api container that can't read SSM at all treats new users and group
-writes as paused until it can.
+`GuardrailBadValue` metric. An api container that can't read SSM at all treats new users, group
+writes and history as paused until it can.
 
 New members added to a group go through the same new-user checks as visitors: the per-IP limit,
 the new-user pause and `max_queue_for_new` (`member_add` → `check_new_user`). A group's builds are
@@ -795,6 +810,18 @@ forums.
 Under 0.75 albums/s for two hours with at least 50 albums handled (baseline 1.5–2.3 per client; the rate is per client, so a drain after raising `mb_concurrency` can trip it, see the alarm text). Usually
 the same cause as `mb-throttled`. Otherwise look for `MbDeadlineStops` or `IndexErrors` in the mb
 EMF line: a broken index sends every album to live searches (see "Release index").
+
+The alarm's numerator (`AlbumsResolved + AlbumsMissed + AlbumsFailed`) counts index-only answers
+too (trusted hits, AOTY-138's past-year misses and old hits), so a history's cold work can lift the
+rate it sees. The live rate takes them out with the mb line's plain field `index_only` (AOTY-163):
+
+```
+fields AlbumsResolved + AlbumsMissed + AlbumsFailed - index_only as live, RunSeconds
+| filter ispresent(RunSeconds) and ispresent(index_only)
+| stats sum(live) / sum(RunSeconds) as live_per_s by bin(1h)
+```
+
+The alarm and its 0.75 threshold are unchanged.
 
 ### `lastfm-errors`
 

@@ -119,8 +119,6 @@ Notes for the Lambdas, `lambdas/common/` and the `jobs/index/` tasks. Cross-cutt
 - **Only the default year's sync starts a chart build, writes the first-visit wall, or counts as a
   first-sync timing**: there's one chart.json per user until AOTY-119. The cover harvest is bounded to
   the year (`to=`), and skipped for range stores (their covers come from the chart builder).
-- **Not solved here (AOTY-123):** each past year sends its top 150 to mb-hot. A heavy history is
-  hours of lane time (AOTY-115) and can delay other users' hot work until priority lands.
 - `tools/sync_check.py --year 2019 --year-range` checks the new path: the heaviest member's 2019 was
   16 calls, 25,635 plays = 25,635 counted scrobbles (2026-12-18). The tool now counts scrobbles to the
   year's end, not to now.
@@ -391,14 +389,51 @@ Notes:
   trip `auth-failures`. Every auth line carries it, 0 or 1, `api/me` included.
 - **`chart-failures` alarms on `ChartFailures`**: `_guarded` catches each user or group build's
   exception, so the `chart-errors` Lambda alarm never sees one.
-- **GetParameters takes at most 10 names**, and `guardrails.NAMES` has 9 (a test checks). The next
-  knob means splitting the read.
 - **The load test's owners are signed in with cookies minted locally** from sandbox's
   `session_key` (admin credentials, after `sb.guard`). No deployed code gained a fake sign-in.
   `--users 0 --groups 10 --members 25`; the report's coalescing comes from the chart line's fields.
 - New members from a group already went through the new-user checks (`check_new_user`,
   `max_queue_for_new`), and coalescing was AOTY-55's: this story only measures it.
 - Preview: create a group named `too many…` or `paused group…`; add `adds-max1` or `paused-adds1`.
+
+## History guardrails (AOTY-163, 2026-12-22)
+
+Part A of AOTY-123. Runbook and knobs: `infra/README.md`, "Guardrails". User decisions: per IP 3 new
+names an hour asking for a past year, per user 30 history years an hour, `pause_history` refuses a whole
+window, no history-queue alarm, the windows are constants (an hour), not knobs.
+- **History** = any listening year but the default and current ones, not before the user's registration
+  (`config.history_years`: those years are empty and free). **Hot years** = the default and current years
+  plus the chart's own year (`config.hot_years`).
+- **`pause_history`** (and a cold container, `Settings.history_paused`) is checked in `post_sync` after
+  `parse_window`, before `check_new_user` (503 `history_paused`, no Last.fm call), and in `group_sync`
+  after `pause_syncs`, before `_create_window` (200 `{reason: "history_paused"}`: no claim, no members, no
+  window created).
+- **Per IP:** a new name with a history request first counts against `new_history_per_ip_hour` (guard
+  item `iphist#<hash>#<hour>`, 429 `too_many_new`), then the usual per-IP limit. A new user's
+  registration is unknown then, so a pre-registration year counts here (rare: Last.fm started in 2002).
+- **Per user:** `request_sync` → `_spend_history` before any year queues. The years that cost
+  (`api_core.history_cost`: no `sync_finished_at`, not running) join this hour's string set
+  `hist#<name tag>#<hour>`, read consistently; nothing new is free; a request that doesn't fit is refused
+  whole (429 `history_limit`, `retry_after` to the hour's end). The ADD is conditioned on the size just
+  read (`attribute_not_exists` when empty), retried 3 times on a race, then refused. Years are spent
+  even if a later guard (`pause_syncs`, busy) stops the queueing: a retry of them is free.
+  - Group visits hit it per member (word `history_limit`); the claim is kept, as for any refusal.
+  - **A window past 30 unsynced years never fits.** With `registered_year` known it can't happen (2002 on
+    is at most 24 past years), but a member row that lacks it counts back to the window's year. Sync fills
+    `registered_year` on the member's next sync of any year.
+- **Routing:** sync's `_queue_for_mb(…, chart)` sends a store outside the hot years (a since-release
+  window's in-between years) all to mb-cold, top included. `_queue_tracks` is unchanged: its tracks_only
+  re-sends of those stores' top 150 still go hot, at most once per `REQUEUE_AFTER` (follow-up).
+  `chart_core.hot_keys(…, years=)` skips the same stores, so `pending_top` (users and groups) doesn't wait
+  on tops that went cold.
+- **mb:** the plain EMF field `index_only` (answers no live year search made); `mb-slow` unchanged.
+- EMF: the api's sync line gains `history` (0/1) and, on a limit, `wait_s`; outcomes `history_paused`,
+  `history_limit`. A group visit's line has outcome `history_paused`.
+- `guardrails.NAMES` is 12, read in chunks of 10; a failed chunk keeps all the last good settings.
+  `tests/test_guardrails.py` checks `ssm.tf`'s `guardrail_names` equals `NAMES` (it's the IAM grant).
+- Replay: `tests/test_history_routing_e2e.py` (control: the pre-change sync handler sends the in-between
+  year's top to mb-hot). Preview: `serve_shell.py`, `user/history-paused1/1994`, `user/history-max1/1994`,
+  `group/old-years/2020`.
 
 ## Sign-in (AOTY-47, 2026-11-23)
 
