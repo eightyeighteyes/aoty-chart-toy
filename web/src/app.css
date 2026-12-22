@@ -149,7 +149,7 @@ h1 .year {
 /* #1 */
 .hero {
   position: relative; overflow: hidden;
-  display: grid; grid-template-columns: 340px 1fr; gap: 36px; align-items: center;
+  display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 36px; align-items: center;
   padding: 32px; border-radius: 24px; background: var(--panel);
   margin-bottom: 28px;
 }
@@ -184,9 +184,10 @@ h1 .year {
 /* #2-10 */
 ol {
   list-style: none; margin: 0; padding: 0;
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px;
 }
 .card {
+  min-width: 0;
   background: var(--panel); border-radius: 18px; overflow: hidden;
   /* "backwards", not "both": holding the end state keeps each card on its own
      GPU layer after the animation, which is what left a seam behind. */
@@ -203,8 +204,8 @@ ol {
   color: #f4f1ea; text-shadow: 0 4px 24px rgba(0,0,0,.7);
 }
 .meta { padding: 14px 16px 16px; }
-.card .album { font-weight: 600; font-size: 16px; line-height: 1.25; }
-.card .artist { color: var(--muted); font-size: 14px; margin-top: 3px; }
+.card .album { font-weight: 600; font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; }
+.card .artist { color: var(--muted); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
 .stats { color: var(--muted); font-size: 13px; margin-top: 8px; }
 .stats b { color: var(--ink); font-weight: 600; }
 
@@ -229,7 +230,8 @@ ol {
   font-family: var(--font-display); font-weight: var(--display-weight);
   font-size: 32px; letter-spacing: calc(-.02em + var(--display-track)); margin: 0 0 18px; color: var(--muted);
 }
-.more-grid { grid-template-columns: repeat(5, 1fr); gap: 20px 16px; }
+.more-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px 16px; }
+.tile { min-width: 0; }
 .tile .art { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; }
 .tile .noart { border-radius: 10px; }
 .tile-rank {
@@ -237,8 +239,8 @@ ol {
   border-radius: 999px; background: color-mix(in srgb, var(--bg) 82%, transparent);
   font: 600 13px Inter, system-ui, sans-serif; text-align: center;
 }
-.tile .album { font-weight: 600; font-size: 14px; line-height: 1.25; margin-top: 10px; }
-.tile .artist { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.tile .album { font-weight: 600; font-size: 14px; line-height: 1.25; margin-top: 10px; overflow-wrap: anywhere; }
+.tile .artist { color: var(--muted); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
 .tile .stats { font-size: 12px; margin-top: 4px; }
 
 /* Pill switches */
@@ -600,9 +602,9 @@ html.has-aurora .account, html.has-aurora .more h2 {
 .poster[data-view="list"] .view-list { display: grid; }
 
 /* List of cards */
-.list { list-style: none; margin: 0; padding: 0; gap: 12px; grid-template-columns: 1fr; }
+.list { list-style: none; margin: 0; padding: 0; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 .row {
-  display: grid; grid-template-columns: 56px 88px 1fr auto; align-items: center; gap: 20px;
+  display: grid; grid-template-columns: 56px 88px minmax(0, 1fr) auto; align-items: center; gap: 20px;
   background: var(--panel); border-radius: 16px; padding: 12px 20px 12px 12px;
   animation: rise .4s backwards cubic-bezier(.2,.7,.2,1);
   /* Cap the stagger so the last row isn't left waiting two seconds to appear. */
@@ -681,13 +683,13 @@ li:hover > .row { background: color-mix(in srgb, var(--panel) 92%, var(--ink)); 
   .credits { padding: 0 16px 24px; }
   .intro { padding: 36px 16px 48px; }
   .lookup-row button { flex: 1 1 100%; }
-  .hero { grid-template-columns: 1fr; padding: 20px; gap: 20px; }
+  .hero { grid-template-columns: minmax(0, 1fr); padding: 20px; gap: 20px; }
   .crown { font-size: 88px; }
-  ol { grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  ol { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .rank { font-size: 40px; }
-  .list { grid-template-columns: 1fr; }
-  .more-grid { grid-template-columns: repeat(3, 1fr); gap: 16px 10px; }
-  .row { grid-template-columns: 36px 64px 1fr; gap: 12px; padding: 10px; }
+  .list { grid-template-columns: minmax(0, 1fr); }
+  .more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 10px; }
+  .row { grid-template-columns: 36px 64px minmax(0, 1fr); gap: 12px; padding: 10px; }
   .row-rank { font-size: 28px; }
   .row-art { width: 64px; height: 64px; }
   .row .album { font-size: 15px; }
