@@ -655,14 +655,12 @@ Notes:
   - **The key must always be the string `"1"`:** a GSI key of another type fails the whole write.
   - `tests/test_chart_handler.py` reads `tables.tf` so the names can't drift from the handler's
     `PENDING_INDEX` / `PENDING_KEY`.
-  - **The transition migrates itself** (`_migrate_pending`): the first pass in an env with no
-    `meta/pending_gsi.json` Scans once with the old filter, marks each row with a conditional SET
-    (still pending only), then writes the marker. Prod had only legacy `chart_pending` rows, because
-    AOTY-119 wasn't released yet, so a manual backfill would have been a release step to forget.
-  - A row the migration marks that has nothing waiting heals at once: the same pass's `_save_index`
-    removes the mark.
-  - The chart role keeps `dynamodb:Scan` for the migration and for rollbacks; removing it is a
-    follow-up.
+  - **The migration and the chart role's Scan are gone** (AOTY-131, 2026-12-22). `_migrate_pending` marked
+    the rows pending before the GSI (one Scan, then `meta/pending_gsi.json`) in every env that had them;
+    the role's `dynamodb:Scan` on the users table and its `meta/*` S3 grant went with it. A fresh env
+    starts empty and needs no backfill; a row pending before the GSI and not rebuilt heals at its owner's
+    next sync or build. The marker objects stay in the buckets, harmless. Rolling back to code from before
+    AOTY-127 or AOTY-131's parent needs the Scan grant restored first.
 - **Covers are cached per user** (`users/<u>/chart_covers.json`), seeded once from the per-year file.
 - **Track counts for since-release charts:** sync's track check also counts albums dated the request's
   release year (`tracks_only`, year = the album's), so later stores' hot albums get counted.

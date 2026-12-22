@@ -229,19 +229,13 @@ locals {
         resources = [aws_dynamodb_table.groups.arn, "${aws_dynamodb_table.groups.arn}/index/*"]
       },
       {
-        # Scan: only the pending GSI's one-time migration (AOTY-127), and a rollback to older code.
-        actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Scan"]
+        actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         resources = [aws_dynamodb_table.users.arn]
       },
       {
         # The pending pass reads the sparse GSI of users waiting on albums (AOTY-127).
         actions   = ["dynamodb:Query"]
         resources = ["${aws_dynamodb_table.users.arn}/index/*"]
-      },
-      {
-        # The GSI migration's done marker (AOTY-127).
-        actions   = ["s3:GetObject", "s3:PutObject"]
-        resources = ["${aws_s3_bucket.store.arn}/meta/*"]
       },
     ]
     # Fetches kamp.fm over the internet; it touches nothing of the stack's (its SSM read is below).

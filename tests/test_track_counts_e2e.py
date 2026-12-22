@@ -155,15 +155,6 @@ class AWS:
       rows = [r for (p, _), r in sorted(self.groups.items()) if p == v[":pk"]]
     return {"Items": [dynamo.to_item(r) for r in rows]}
 
-  def scan(self, TableName, FilterExpression, ProjectionExpression, ExpressionAttributeValues, **kw):
-    # Only the chart builder's one-time GSI migration Scans (AOTY-127).
-    rows = [
-      r
-      for r in self.users.values()
-      if (r.get("pending_charts") or 0) > 0 or (r.get("chart_pending") or 0) > 0
-    ]
-    return {"Items": [dynamo.to_item({"username": r["username"]}) for r in rows]}
-
   # S3
   def get_object(self, Bucket, Key):
     if (Bucket, Key) not in self.objects:
