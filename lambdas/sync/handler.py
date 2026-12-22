@@ -46,7 +46,7 @@ import sync_core as core
 from common import chartq, emf, lastfm
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
-from common.config import current_year, default_year
+from common.config import current_year, default_year, hot_years
 from common.mbmatch import needs_tracks
 from common.username import USERNAME_RE
 
@@ -331,7 +331,7 @@ def sync_user(msg, context, deps, info=None):
     # A past year's range charts carry no covers either way; its chart builder looks them up.
     _harvest_covers(deps, username, store, year, first_page, now)
   _save_store(deps, username, store)
-  queued = _queue_for_mb(deps, store, now)
+  queued = _queue_for_mb(deps, store, now, chart)
   tracks_sent, marked, _ = _queue_tracks(deps, store, now, chart)
   queued += tracks_sent
   if queued or marked:
@@ -457,14 +457,24 @@ def _harvest_covers(deps, username, store, year, first_page=None, now=None):
 # ---- mb lane --------------------------------------------------------------------------
 
 
-def _queue_for_mb(deps, store, now):
+def _queue_for_mb(deps, store, now, chart=None):
+  """Send the store's unresolved albums to the mb lane: its top HOT_N to mb-hot, the rest to mb-cold.
+
+  AOTY-163: only a store whose year is hot (config.hot_years: the default and current years, plus the
+  year of the chart the request was for) uses mb-hot. Any other store (a since-release window's
+  in-between years) sends everything to mb-cold, so a history never delays other users' top albums;
+  nothing on its chart waits on those years' tops (chart_core.hot_keys skips them too)."""
   candidates = core.mb_candidates(store, now)
   if not candidates:
     return 0
   resolved = _resolved_keys(deps, candidates)
   for k in resolved:
     store["albums"][k]["resolved"] = True
-  hot, cold = core.split_hot_cold(store, [k for k in candidates if k not in resolved])
+  todo = [k for k in candidates if k not in resolved]
+  chart_year = int(chart["year"]) if chart and chart.get("year") else store["year"]
+  hot, cold = core.split_hot_cold(store, todo)
+  if store["year"] not in hot_years(now, chart_year):
+    hot, cold = [], hot + cold  # the top first, then the tail
   # Every message names the store's year: the lane counts tracks for an album dated the year a
   # message names, whatever the year and whichever queue (AOTY-36, AOTY-124), so a past year's tail
   # is counted in the same write that dates it.
