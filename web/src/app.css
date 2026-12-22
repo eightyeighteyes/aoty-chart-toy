@@ -639,6 +639,18 @@ html.has-aurora .account, html.has-aurora .more h2 {
 .credits a:hover, .credits a:focus-visible { color: var(--ink); }
 .credits a:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; border-radius: 3px; }
 
+/* Support link (AOTY-111): Buy Me a Coffee's button colours without its script. The fill is fixed,
+   not --kamp: black on the light themes' --kamp (#4c55b8) is ~3:1, on #7c87da ~6.4:1 everywhere.
+   Specificity beats `.credits a`; hover and focus keep the text black; no halo on black text. */
+.credits .credits-support { margin: 10px 0; }
+.credits a.support-link {
+  display: inline-block; padding: 6px 14px; border: 1px solid #000000; border-radius: 8px;
+  background: #7c87da; color: #000000; font-family: inherit; font-size: 13px; font-weight: 600;
+  line-height: 1.4; text-decoration: none; text-shadow: none;
+}
+.credits a.support-link:hover { color: #000000; filter: brightness(1.08); }
+.credits a.support-link:focus-visible { color: #000000; outline: 2px solid var(--accent-2); outline-offset: 2px; }
+
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
 @media (prefers-reduced-motion: reduce) { .card { animation: none; } }
 

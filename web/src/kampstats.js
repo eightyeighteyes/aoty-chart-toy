@@ -93,6 +93,8 @@
     home_click: {},
     // An album's Last.fm link was followed (AOTY-43): no album, no user, nothing else.
     album_click: {},
+    // The footer's "support kamp" link was followed (AOTY-111): nothing else.
+    support_click: {},
   };
 
   // {type, path, group_id} for a pathname. Anything that isn't a chart is the intro, because
