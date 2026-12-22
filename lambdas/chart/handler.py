@@ -907,7 +907,8 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   The group is the groups table's partition (common/groups.py, AOTY-48). Each member's state for
   the window is groups.window_state (AOTY-160), the rule GET api/groups/<id> counts with: members
   with a listening year whose first sync hasn't finished are waiting, not_found or private ones
-  unavailable. A ready member with no store for the year (a sync that ended in error) waits too.
+  unavailable. A ready member with no store for the window (a sync that ended hidden, now re-syncing)
+  is ranked with no plays, as the api counts them ready (AOTY-168).
 
   chart_built_at is stamped with the chart_requested_at read before the build, not the time it
   ends: a member change made while a 25-member build runs must not count as built.
@@ -958,6 +959,10 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
       hot |= core.hot_keys(mine) if mine else set()  # what sync sent hot, for pending_top (AOTY-141)
     else:
       store = _load_store(deps, member, year)
+    if state == "ready" and store is None:
+      # A finished year with no store (a sync that ended hidden, now re-syncing, AOTY-168): ready to
+      # window_state, so ranked with no plays, as the api counts them. The re-sync's build adds them.
+      store = core.merge_stores([], year)
     if state == "unavailable":
       unavailable += 1
     elif store is None:
