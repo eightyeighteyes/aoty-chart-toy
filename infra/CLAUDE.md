@@ -15,7 +15,7 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
   - The sync queue age limit is 4 h, because `max_queue_for_new` 500 at the load test's ~2.3
     syncs/min is a ~3.6 h line by design.
   - mb throughput counts misses as well as resolved albums, or the daily re-check pass would fire it.
-  - The 503 threshold is 85%, because 45–61% is normal.
+  - The 503 threshold is 85%, because 45–61% is normal for one client and 72–78% was measured at 1–8 clients (2026-12-20).
 - **The DLQ alarms keep their state on missing data.** SQS stops publishing for an untouched queue
   after about 6 h, even with messages in it, and that would otherwise send a false "OK".
 - **API 5xx is counted from the access log**, not API Gateway's 5xx metric. The api's own 503s
