@@ -32,7 +32,7 @@
 
   // The intro's answers (intro.js MESSAGES keys), plus "ok" for a name that leads to a chart.
   const OUTCOMES = ["ok", "empty", "format", "unknown", "private", "lastfm", "busy", "paused", "tooMany",
-                    "throttled", "generic"];
+                    "throttled", "historyPaused", "historyLimit", "generic"];  // history*: AOTY-163
   // The events audit (AOTY-28) against AOTY-38's original list: username_submitted and
   // username_invalid are intro_submit's outcomes; sync_started is the page view (every chart page
   // load requests its sync); sync_completed is first_visit_end; chart_viewed is the page view by
@@ -161,8 +161,15 @@
   // The intro's result (intro.outcome) as an OUTCOMES code.
   function outcomeCode(result, messages) {
     if (result && result.go) return "ok";
-    const key = Object.keys(messages || {}).find(k => messages[k] === (result && result.message));
+    const text = result && result.message;
+    const key = Object.keys(messages || {}).find(k => messages[k] === text || filled(messages[k], text));
     return OUTCOMES.includes(key) ? key : "generic";
+  }
+  // A message with a number filled in for its "{n}" (intro.js historyLimit, AOTY-163): the number is never sent.
+  function filled(template, text) {
+    if (typeof template !== "string" || !template.includes("{n}") || typeof text !== "string") return false;
+    const [head, tail] = template.split("{n}");
+    return text.startsWith(head) && text.endsWith(tail) && /^\d+$/.test(text.slice(head.length, text.length - tail.length));
   }
 
   // A sign-in finished: this browser left for Last.fm (the pending mark) and api/me now names

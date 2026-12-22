@@ -21,6 +21,9 @@
     paused: "we're at capacity right now. come back soon: charts already made still work.",
     tooMany: "that's a lot of new names from here. try again in an hour.",
     throttled: "lots of people are making charts right now. try again in a minute.",
+    // History guardrails (AOTY-163). historyLimit's {n}: minutes, firstvisit.historyMinutes' rule.
+    historyPaused: "older years are taking a break right now. this year's chart still works.",
+    historyLimit: "that's a lot of years for one hour. try again in about {n} min.",
     generic: "something went wrong on our side. try again in a minute.",
   };
 
@@ -58,6 +61,12 @@
     if (status === 503 && body && body.error === "busy") return {message: MESSAGES.busy};
     if (status === 503 && body && body.error === "paused") return {message: MESSAGES.paused};
     if (status === 429 && body && body.error === "too_many_new") return {message: MESSAGES.tooMany};
+    if (status === 503 && body && body.error === "history_paused") return {message: MESSAGES.historyPaused};
+    if (status === 429 && body && body.error === "history_limit") {
+      const s = Number(body.retry_after);
+      const n = s > 0 ? Math.max(1, Math.ceil(s / 60)) : 60;
+      return {message: MESSAGES.historyLimit.replace("{n}", String(n))};
+    }
     // API Gateway's own throttle answers 429 with {"message": "Too Many Requests"}.
     if (status === 429) return {message: MESSAGES.throttled};
     return {message: MESSAGES.generic};

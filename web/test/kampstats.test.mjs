@@ -105,6 +105,8 @@ test("the intro's answers map to outcome codes", () => {
     assert.equal(outcomeCode({message: MESSAGES[key]}, MESSAGES), key);
     assert.ok(EVENTS.intro_submit.outcome.includes(key), key);
   }
+  assert.equal(outcomeCode({message: "that's a lot of years for one hour. try again in about 47 min."}, MESSAGES),
+               "historyLimit");  // AOTY-163: the minutes are filled in, and never sent
   assert.equal(outcomeCode({message: "something new"}, MESSAGES), "generic");
   assert.equal(outcomeCode(null, MESSAGES), "generic");
 });
