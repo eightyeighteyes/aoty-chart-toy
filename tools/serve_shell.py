@@ -23,7 +23,9 @@ It builds the shell (scripts/build_shell.py) for the base path, then serves:
                                         caller* (a minute in line first, AOTY-26) and crowded*
                                         (throttled status polls that recover). late* (a chart
                                         late behind others, AOTY-143) and latecovers* (tiles, then
-                                        the covers swap in place, AOTY-152). Other names only
+                                        the covers swap in place, AOTY-152). history-paused* and
+                                        history-max* (AOTY-163) refuse a past year's POST:
+                                        pause_history, and the per-user hourly limit. Other names only
                                         get a chart if --data has one. window-making*, -none*,
                                         -stalled*, -late* and -hits* answer a since-release window
                                         (user/<name>/2020/all, AOTY-165; see their block below). With
@@ -69,7 +71,7 @@ import api_core  # noqa: E402
 import chart_core  # noqa: E402
 import preview_groups  # noqa: E402  (tools/, beside this script)
 from common import backgrounds, session, themes  # noqa: E402
-from common.config import current_year, default_year  # noqa: E402
+from common.config import current_year, default_year, history_years, listening_years  # noqa: E402
 from common import yearfields as yf  # noqa: E402
 from common.albumkey import album_key, join_key  # noqa: E402
 from scripts import build_shell  # noqa: E402
@@ -102,9 +104,22 @@ FAKE_OUTCOMES = {
 }
 
 
-def fake_outcome(name):
+def fake_outcome(name, body=None, now=None):
   """(status, body) for a special preview name, else None. private-* is a known private profile;
-  capacity* is new users paused (on the intro and on a chart page)."""
+  capacity* is new users paused (on the intro and on a chart page). AOTY-163: history-paused* and
+  history-max* refuse a POST whose body names a history year (pause_history; the per-user hourly limit,
+  with the api's retry_after to the hour's end), and answer this year's like anyone else."""
+  if name.startswith(("history-paused", "history-max")):
+    now = time.time() if now is None else now
+    try:
+      year, all_ = api_core.parse_window((body or {}).get("year"), (body or {}).get("all"), int(now))
+    except api_core.BadYear:
+      return None
+    if not history_years(listening_years(year, all_, int(now)), int(now)):
+      return None
+    if name.startswith("history-paused"):
+      return 503, {"error": "history_paused"}
+    return 429, {"error": "history_limit", "retry_after": (int(now) // 3600 + 1) * 3600 - int(now)}
   if name.startswith("nobody"):
     return FAKE_OUTCOMES["nobody"]
   if name.startswith("capacity"):
@@ -672,7 +687,7 @@ def handler_for(base, out, data, proxy=None):
           window = (year_, all_) if all_ else None
         except api_core.BadYear:
           return self.send(400, b'{"error":"bad year"}', "application/json")
-      special = fake_outcome(name) if action == "sync" and method == "POST" else None
+      special = fake_outcome(name, parsed, now) if action == "sync" and method == "POST" else None
       if special:
         return self.send(special[0], json.dumps(special[1]).encode(), "application/json")
       def status_for(name):

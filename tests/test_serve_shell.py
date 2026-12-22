@@ -142,6 +142,13 @@ def test_history_names_refuse_past_years_like_the_api(ss):  # AOTY-163
     assert ss.fake_outcome("history-max1", body, now) is None
 
 
+def test_the_old_years_group_answers_a_past_window_as_pause_history_would(ss):
+  g = ss.preview_groups.FakeGroups()
+  assert g.visit("old-years", {"year": 2020}) == (200, {"queued": 0, "reason": "history_paused"})
+  assert g.visit("old-years", {"year": 2020, "all": True})[1]["reason"] == "history_paused"
+  assert g.visit("old-years", {})[1]["queued"] == 2  # this year's window carries on
+
+
 def test_the_preview_theme_route_answers_like_the_api(ss, tmp_path):
   import json
 
