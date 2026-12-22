@@ -119,9 +119,45 @@ Notes for the Lambdas, `lambdas/common/` and the `jobs/index/` tasks. Cross-cutt
 - **Only the default year's sync starts a chart build, writes the first-visit wall, or counts as a
   first-sync timing**: there's one chart.json per user until AOTY-119. The cover harvest is bounded to
   the year (`to=`), and skipped for range stores (their covers come from the chart builder).
+- **Past years' syncs have their own queue since AOTY-164** ("History sync queue", below).
 - `tools/sync_check.py --year 2019 --year-range` checks the new path: the heaviest member's 2019 was
   16 calls, 25,635 plays = 25,635 counted scrobbles (2026-12-18). The tool now counts scrobbles to the
   year's end, not to now.
+
+## History sync queue (AOTY-164, 2026-12-22)
+
+AOTY-123 part B (part A, AOTY-163, is the history knobs). SQS FIFO has no priority, so a 25-member
+since-release visit (575 messages, ~15-30 min with 2 workers) held up every new current-year user.
+- **Routing (`common/syncq`):** the default and current years go to `sync.fifo`, every other year to
+  `sync-history.fifo` (`SYNC_HISTORY_QUEUE_URL`). It's part A's `history_years` rule without its
+  registration clip. Kept out of `config.py` so it couldn't conflict with part A's additions there.
+  **Unset URL = everything to the main queue**, so code deployed before the apply works as before.
+- **api:** `_request_year` sends to the year's queue. **History takes no ticket**: `queue_ticket` and the
+  guard's `queue` counters are the main queue's place in line, and a past year's status shows no
+  position. `_queue_depth(deps, url)` is cached per queue. A past year's `_running` (a long wait vs a
+  dead mark) and a new user's `max_queue_for_new` read the history queue's depth. The member-add busy
+  check stays on the main queue (it queues the default year).
+- **sync:** a record's queue comes from its `eventSourceARN`. Its continuation (AOTY-46) and its
+  visibility changes go back there: a receipt handle is only good on its own queue. History records pace
+  Last.fm at `HISTORY_MIN_INTERVAL` 1.0 s, which is put back after the record (warm containers serve both
+  mappings). EMF plain fields `queue` (`sync` | `history`) and `queue_wait_s` (from `SentTimestamp`).
+- **Two syncs per user at once** (FIFO groups are per queue). They write different years' fields;
+  `display_name` and `registered_year` are written with the same values; `preview` and first-sync
+  timing are the default year's only. **A history sync never uses `queue_ticket`.** Before this, it
+  removed the ticket and added `started` while the user's main-queue sync was still waiting, moving the
+  line early. Test: `test_a_history_sync_running_beside_the_users_first_sync_leaves_the_shared_fields_alone`
+  (the 2026 sync runs inside the 2010 sync's Last.fm call; it fails on the code before).
+- **Infra:** `history_concurrency` (2, valid 2-4); sync reserves `sync_concurrency + history_concurrency +
+  1` (5). No new resource types and no `ci_roles.tf` change: the queue names match the deploy roles'
+  `kamp-aoty-<env>-*`, and mapping creates are scoped by function ARN. The mapping's
+  `maximum_concurrency` vs reserved is checked only at apply, so it needs a sandbox deploy before merge.
+- **Load test:** `tools/load_test.py --baseline`, then `--history 20 --since 2004 --history-groups 1
+  --probe 5` (infra/README.md, "Guardrails"). The fake registers `loadtest-h<YYYY>-…` in YYYY, and
+  `loadtest-hx…` hits the row cap above 60 days (15 calls a year).
+- **Harness** (the PR's scratchpad, not in the repo): the real api and sync handlers on an in-memory
+  SQS (FIFO groups, oldest first, 2 workers a mapping, 1.3 s a Last.fm call), with 25 members asking for
+  2004 since release (550 history messages). With two queues the probe's first sync finished at 88 s,
+  backlog or not. Control, one queue: 118 s behind a 5-member backlog and 1,558 s behind 25.
 
 ## Sync worker (AOTY-18, 2026-11-21)
 
@@ -359,7 +395,8 @@ stop through `pause_syncs` at the api, plus disabling the sync mapping as the ha
 - **Queue position** = tickets handed out minus tickets used up or burnt, clamped to the queue
   depth; the page shows only the minimum it has seen (FIFO doesn't order across users).
 - **Sync reserves `sync_concurrency` + 1**, one more than the mapping's `maximum_concurrency`:
-  equal values let a stray direct invoke throttle the mapping into the DLQ.
+  equal values let a stray direct invoke throttle the mapping into the DLQ. Since AOTY-164 it's
+  `sync_concurrency + history_concurrency + 1`, one more than both mappings.
 - Last.fm is also called by the chart builder (covers) and the mb lane (track counts), so
   `sync_concurrency` caps the sync worker's rate only. The fake is wired into all four functions.
 

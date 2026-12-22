@@ -31,6 +31,9 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
 - **Thresholds come from measurements, not "any wait":** the mb lane's normal (1.5–2.3 albums/s per
   client; 45–61% 503s for one client, 72–78% at 1–8) is now only the dashboard's, since `mb-slow` and
   `mb-throttled` went.
+- **The history sync queue (AOTY-164)** has **no age alarm** (AOTY-123's decision 5). The dashboard has
+  its depth and age (AWS/SQS metrics) and a "Syncs by queue" Logs Insights table (`queue`,
+  `queue_wait_s`).
 - **The DLQ alarms keep their state on missing data.** SQS stops publishing for an untouched queue
   after about 6 h, even with messages in it, and that would otherwise send a false "OK".
 - **API 5xx is counted from the access log**, not API Gateway's 5xx metric. The api's own 503s

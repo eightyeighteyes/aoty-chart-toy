@@ -40,7 +40,8 @@ flowchart LR
     guard[("guard table<br/>per-IP and per-owner counts, queue tickets")]
     groupst[("groups table<br/>meta + member items,<br/>by_member, by_owner")]
     albums[("albums table<br/>year, type, tracks per album")]
-    syncq[["sync queue (FIFO,<br/>group = username)"]]
+    syncq[["sync queue (FIFO,<br/>group = username)<br/>default + current year"]]
+    histq[["sync-history queue (FIFO,<br/>group = username)<br/>past years (AOTY-164)"]]
     sync["sync Lambda"]
     hot[["mb-hot queue"]]
     cold[["mb-cold queue"]]
@@ -66,6 +67,7 @@ flowchart LR
   cf -- "/toys/aoty/*" --> siteb
   cf -- "/toys/aoty/api/*<br/>+ x-kamp-origin" --> apigw --> api
   api -- "queue a sync" --> syncq
+  api -- "queue a past year" --> histq
   api -- "cooldown mark,<br/>status read" --> users
   api -- "per-IP limit,<br/>take a ticket" --> guard
   sync -- "use up the ticket,<br/>first-sync time" --> guard
@@ -74,6 +76,7 @@ flowchart LR
   api -- "chart queue: group change" --> chart
   chart -- "members, which groups" --> groupst
   syncq --> sync
+  histq -- "own workers,<br/>1.0 s Last.fm pace" --> sync
   sync --> lastfm
   sync --> storeb
   sync --> users
@@ -120,7 +123,9 @@ Guardrails (AOTY-26, `infra/README.md` "Guardrails"): the sync mapping's `maximu
 (`sync_concurrency`, 2) caps sync spend and its Last.fm rate; SSM knobs pause new users or all
 syncs and set the cooldown and limits without a deploy; the HTTP API throttles GET and POST
 separately; and with `enforce_origin` the api refuses user routes that lack kamp.fm's
-`x-kamp-origin` secret, so the `execute-api` URL can't bypass CloudFront.
+`x-kamp-origin` secret, so the `execute-api` URL can't bypass CloudFront. Past years' syncs have their
+own FIFO queue and mapping (AOTY-164, `history_concurrency`, 2), so a since-release backlog never holds
+up a current-year sync. Disabling that mapping stops history alone.
 
 ## Monitoring (AOTY-27, AOTY-41)
 
