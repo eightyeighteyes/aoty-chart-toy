@@ -852,6 +852,33 @@ def test_pause_syncs_writes_nothing(h):
   assert d.sqs.sent == [] and "sync_requested_at" not in d.ddb.meta("g")
 
 
+def test_pause_history_refuses_a_past_window_whole_and_creates_nothing(h):  # AOTY-163
+  for settings in ({"pause_history": True}, {"loaded": False}):  # a cold container counts as paused
+    d = deps(h, **settings)
+    d.ddb.seed("g", "alice", ["alice", "bob"])
+    known(d.ddb, "alice", "bob")
+    for window in ({"year": 1994}, {"year": 2020, "all": True}):
+      assert call(h, d, "POST", "groups/g/sync", window, user=None) == (
+        200,
+        {"queued": 0, "reason": "history_paused"},
+      )
+    assert d.sqs.sent == [] and d.sqs.chart == []  # no member queued, no window created
+    meta = d.ddb.meta("g")
+    assert "last_claim_at" not in meta and "window_create_at" not in meta
+    assert visit(h, d)[1]["queued"] == 2  # this year's window carries on
+
+
+def test_a_members_history_limit_is_their_word_and_the_claim_is_kept(h):
+  d = deps(h, max_history_years_per_hour=1)
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  d.ddb.guard[f"hist#{api_core.name_tag('bob')}#{NOW // 3600}"] = {"years": {"2001"}}  # bob's hour is used
+  status, body = call(h, d, "POST", "groups/g/sync", {"year": 2020}, user=None)
+  assert status == 200 and body["members"] == {"history_limit": 1, "queued": 1}
+  assert queued_names(d) == ["alice"]
+  assert d.ddb.meta("g")["last_claim_at"] == NOW  # someone was refused, not failed: the claim stands
+
+
 def test_it_works_where_group_writes_are_off_and_with_no_session_keys(h):
   d = deps(h, env={"GROUP_WRITES": "false"}, auth={})
   d.ddb.seed("g", "alice", ["alice"])
