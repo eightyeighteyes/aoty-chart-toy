@@ -68,6 +68,7 @@ import chart_core  # noqa: E402
 import preview_groups  # noqa: E402  (tools/, beside this script)
 from common import backgrounds, session, themes  # noqa: E402
 from common.config import current_year, default_year  # noqa: E402
+from common import yearfields as yf  # noqa: E402
 from common.albumkey import album_key, join_key  # noqa: E402
 from scripts import build_shell  # noqa: E402
 
@@ -441,7 +442,78 @@ def late_covers_chart(started, now, name):
   return chart
 
 
-KAMP = {"prod": "https://kamp.fm/toys/aoty/", "staging": "https://kamp.fm/toys/aoty-staging/"}
+# ---- since-release windows (AOTY-165) -----------------------------------------------------------
+#
+# window-<kind>* answers a window's status (user/<name>/<year>/all), from a users row in the shape the sync
+# worker and chart builder write (per-year fields, all_*_<X>) through the real api_core.window_status, the
+# way the api handler's _window_status does (tests/test_serve_shell.py keeps them equal). Registered 2015,
+# so 2020/all spans 2020..now.
+#   window-making*   the default year reads for WINDOW_READ_S, then every year is done with no chart yet:
+#                    reading, then building ("making your chart")
+#   window-none*     the window's chart is built and has 40 albums, none dated the year: "none"
+#   window-stalled*  built, with 12 of its 40 albums still unchecked: "still checking release years"
+#   window-late*     finished 20 minutes ago, its chart build older than that finish: no totals, "late"
+#   window-hits*     built with 12 hits: the page paints data/users/<name>/<year>/all/chart.json, which
+#                    is served once the pretend sync has started
+WINDOW_KINDS = ("making", "none", "stalled", "late", "hits")
+WINDOW_REGISTERED = 2015
+WINDOW_READ_S = 15
+WINDOW_ALBUMS, WINDOW_UNCHECKED, WINDOW_HITS = 40, 12, 12
+
+
+def window_kind(name):
+  """The since-release kind of a preview name (window-<kind>...), else None."""
+  return next((k for k in WINDOW_KINDS if name.startswith(f"window-{k}")), None)
+
+
+def window_row(kind, name, year, started, now):
+  """The users row for window-<kind>* asked for year/all at `now`, its pretend sync begun at `started`."""
+  s, row = int(started), {"username": name, "registered_year": WINDOW_REGISTERED}
+  default = default_year(now)
+  finished = now - 1200 if kind == "late" else s - 30  # late: past BUILDING_MAX
+  for y in api_core.listening_years(year, True, now, WINDOW_REGISTERED):
+    end = finished
+    if kind == "making" and y == default:
+      end = s + WINDOW_READ_S
+    values = {"state": "done", "sync_requested_at": end - 20, "sync_started_at": end - 10,
+              "last_synced_at": end - 10, "sync_finished_at": end, "progress": {"plays": 1000}}  # fmt: skip
+    if kind == "making" and y == default and now < end:
+      values.update(state="syncing", sync_requested_at=s, sync_started_at=s, last_synced_at=s)
+      values.pop("sync_finished_at")
+    row.update(yf.fields(values, y))
+  if kind == "late":
+    row[f"all_built_at_{year}"] = finished - 300  # a build that read part of the window
+  elif kind != "making":
+    row[f"all_built_at_{year}"] = finished + 20
+    row[f"all_albums_{year}"] = WINDOW_ALBUMS
+    row[f"all_pending_{year}"] = WINDOW_UNCHECKED if kind == "stalled" else 0
+    row[f"all_hits_{year}"] = WINDOW_HITS if kind == "hits" else 0
+  return row
+
+
+def window_status_of(row, year, now):
+  """api_core.window_status over the row, as the api handler's _window_status builds it."""
+  years = api_core.listening_years(year, True, now, row.get("registered_year"))
+  statuses = {y: api_core.status(yf.view(row, y), now, COOLDOWN, charted=False) for y in years}
+  totals = None
+  if row.get(f"all_albums_{year}") is not None:
+    totals = {k: row.get(f"all_{k}_{year}") for k in ("albums", "pending", "hits")}
+  return api_core.window_status(statuses, row.get(f"all_built_at_{year}"), now, totals)
+
+
+def fake_window_status(kind, started, now, name, year):
+  return window_status_of(window_row(kind, name, year, started, int(now)), year, int(now))
+
+
+def window_chart(kind, started, name, year):
+  """window-hits*'s chart for year/all, stamped with the window's build time."""
+  chart = sample_chart(name, n=WINDOW_HITS, year=year)
+  chart["all"] = True
+  chart["generated_at"] = _stamp(int(started) - 10)
+  return chart
+
+
+KAMP = {"prod":"https://kamp.fm/toys/aoty/", "staging": "https://kamp.fm/toys/aoty-staging/"}
 PROXIES = ("prod", "sandbox", "staging")
 
 
@@ -590,10 +662,21 @@ def handler_for(base, out, data, proxy=None):
         signed_in = self.cookies().get(preview_groups.COOKIE)
         return self.send(*fake_style(method, name, parsed, signed_in, data, action))
       now = time.time()
+      window = None  # (year, all) when a window-* name is asked for a since-release window
+      if window_kind(name):
+        asked = parsed if method == "POST" else query
+        try:
+          year_, all_ = api_core.parse_window(asked.get("year"), asked.get("all"), int(now))
+          window = (year_, all_) if all_ else None
+        except api_core.BadYear:
+          return self.send(400, b'{"error":"bad year"}', "application/json")
       special = fake_outcome(name) if action == "sync" and method == "POST" else None
       if special:
         return self.send(special[0], json.dumps(special[1]).encode(), "application/json")
       def status_for(name):
+        wkind = window_kind(name)
+        if wkind and window:
+          return fake_window_status(wkind, syncs[name], now, name, window[0])
         kind = first_visit_kind(name)
         if kind:
           return fake_first_status(kind, syncs[name], now, name)
@@ -605,7 +688,10 @@ def handler_for(base, out, data, proxy=None):
         if fresh:
           syncs[name] = now
         status = status_for(name)
-        if fresh:
+        if fresh and window:
+          body = {"queued": 1, "years": {str(y): "queued" for y in api_core.listening_years(window[0], True, int(now), WINDOW_REGISTERED)},
+                  "status": status}  # fmt: skip
+        elif fresh:
           body = {"queued": True, "status": status}
         else:
           body = {"queued": False, "reason": "in_progress" if status["stage"] != "idle" else "cooldown",
@@ -641,6 +727,18 @@ def handler_for(base, out, data, proxy=None):
       chart = sample_chart(parts[2], year=int(parts[3]) if parts[3].isdigit() else 2026)
       chart["all"] = len(parts) == 6
       self.send(200, json.dumps(chart).encode(), "application/json", "no-cache")
+      return True
+
+    def window_chart_file(self, rest):
+      """window-hits* (AOTY-165): its since-release chart.json, once the pretend sync has started."""
+      parts = rest.split("/")  # data, users, <name>, <year>, all, chart.json
+      if len(parts) != 6 or parts[1] != "users" or parts[4:] != ["all", "chart.json"] or not parts[3].isdigit():
+        return False
+      name = parts[2].lower()
+      if window_kind(name) != "hits":
+        return False
+      chart = window_chart("hits", syncs[name], name, int(parts[3])) if name in syncs else None
+      self.send(*((200, json.dumps(chart).encode()) if chart else (404, b"{}")), "application/json", "no-cache")
       return True
 
     def first_visit_chart(self, rest):
@@ -689,6 +787,8 @@ def handler_for(base, out, data, proxy=None):
         time.sleep(delay)  # ThreadingHTTPServer: only this request waits
         return self.send(200, svg, "image/svg+xml", "no-store")
       if rest.startswith("data/"):
+        if self.window_chart_file(rest):
+          return None
         if self.first_visit_chart(rest):
           return None
         if self.presignup_chart(rest):
