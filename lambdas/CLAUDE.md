@@ -479,7 +479,7 @@ Notes:
   whole seconds, so a read in the same second rebuilds. Sync saves the store before
   `sync_finished_at`. `rename` doesn't copy `chart_read_at`.
 - The page re-reads quietly while `GET api/groups/<id>`'s `syncing` > 0 (`group.syncWatch`: 90 s
-  grace, 15 min cap). No banner: `member_state` keeps re-syncing members ready.
+  grace, 15 min cap). No banner: `groups.window_state` keeps re-syncing members ready (AOTY-160).
 - Preview: any seeded group's first load re-syncs it for 45 s; a reload is the cooldown;
   `paused-crew` is `pause_syncs`.
 
@@ -516,7 +516,7 @@ Notes:
 - **A group chart is (release year X, window)**, built by `group_core` unchanged from each ready member's
   store for X, or (since release) their stores from `max(X, registered_year)` to now merged per member
   (`chart_core.merge_stores`, then dropped). A member is ready for a window once every listening year of it
-  has synced once (`_window_state`); a gone or hidden account is unavailable whatever the year.
+  has finished a sync once (`groups.window_state`, AOTY-160, below); a gone or hidden account is unavailable.
 - **Paths:** `data/groups/<slug>/<X>[/all]/chart.json` + og.html/og.png (`og.group_page(per_year=True)`
   for the canonical URL; card `validKey` takes group years). The default listened chart is also written at
   the legacy `data/groups/<slug>/chart.json` (+og), one card for both, and keeps the meta's own
@@ -548,7 +548,7 @@ Notes:
   - When the plain refusal is `spacing`, `group_sync` reads the rows (`_get_users`, whole rows, reused by
     the visit if it goes ahead) and waives the spacing if `_needs_sync`: a member the visit doesn't skip
     (`_skip_word`: not_found, private, blocked) has a listening year of the window that hasn't synced
-    (`member_state` "waiting", the readiness `GET api/groups/<id>` counts). The **hourly cap and the
+    (`groups.window_state` "waiting", the readiness `GET api/groups/<id>` counts). The **hourly cap and the
     window's own cooldown still hold**, so the bound is 3 windows an hour, no longer 3 spread 20 minutes
     apart; a window with everything in still waits out the spacing.
   - **A refusal says why and for how long:** `{"queued": 0, "reason": "cooldown", "why": "cooldown" |
@@ -558,10 +558,30 @@ Notes:
     (`REFUSAL_RETRY_S`). `retry_after` is a lower bound, since another visit can take the slot first.
   - Replay: `tests/test_api_groups.py::test_the_stranded_window_of_2026_12_22_queues_its_members`
     (positive control: with the waive forced off it fails).
-- `GET api/groups/<id>?year=&all=` answers ready/syncing for that window. It reads each member's fields for every year
-  the window can read, plus `registered_year` (AOTY-137: it read only the default year's, so any other
-  window counted nobody ready). Past `PROJECT_MAX_YEARS` (8) it reads whole rows. The api tests' fake
+- `GET api/groups/<id>?year=&all=` answers ready/waiting/unavailable/syncing for that window. It reads each member's
+  fields for every year the window can read, plus `registered_year` (AOTY-137: it read only the default year's, so any
+  other window counted nobody ready). Past `PROJECT_MAX_YEARS` (8) it reads whole rows. The api tests' fake
   honours projections now, and rejects a path named twice.
+- **One readiness rule (AOTY-160, 2026-12-22).** The page's banner said "14 of 22 still loading" (the api's
+  `total - ready`) while its sub line said "10 of 18" (the chart's `waiting`): the api and the builder judged
+  members differently. Now `common/groups.window_state(row, year, all, now)` is the only rule: `group_get`'s
+  counts, `_needs_sync` (AOTY-158) and `build_group` call it.
+  - It reads only what the api's projection has: each window listening year's `state` and `sync_finished_at`
+    (`config.listening_years`, moved from `api_core`, which re-exports it). Unavailable: any of those years
+    `not_found`/`private`. Ready: every one has finished a sync once. Waiting: otherwise. `last_synced_at` is
+    never read (sync writes it with `sync_finished_at`; serve_shell's mid-sync rows have it alone).
+  - **Behaviour change (decision 1): a member re-syncing a year with no chart of their own stays ready.** The
+    api counted them as loading (`member_state`'s re-sync clause) where a since-release build ranked them.
+  - **A hidden year outside the window no longer makes a member unavailable** there: the builder read every
+    synced year's state, the api only the window's, and both now read the window's (the AOTY-122 "whatever
+    the year" rule narrowed to what both sides can see).
+  - Accepted edge: a year whose sync ended in a terminal error (finished, no store) and is re-syncing is
+    ready to the api but waiting in the builder (no store). Rare.
+  - `GET api/groups/<id>` also answers `waiting` and `unavailable`; the page's "N of M" is waiting of
+    ready + waiting (web/CLAUDE.md, "One loading count").
+  - Replay: `tests/test_group_readiness.py` runs a 21-member load (queued, default year in, history in, a
+    visit re-syncing the current year, settled) through both handlers for 2026, 2023/all and 2024; its
+    positive control patches the old rules back and diverges (history and resync on 2023/all).
 - **A visit creates a window the group hasn't got** (AOTY-136, 2026-12-19). Members' syncs only rebuild
   windows already in the meta's `charts`, so before this a new window was never built (staging: a group's
   2025 page said "making" for good).
