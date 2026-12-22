@@ -172,8 +172,12 @@ def dashboard_metrics():
 
 
 def dashboard_log_fields():
-  """CamelCase fields the dashboard's Logs Insights queries read (sum(X), pct(X, ...), ispresent(X)...)."""
-  return set(re.findall(r"\b(?:sum|pct|max|min|avg|latest|ispresent)\(([A-Z]\w*)", dashboard_text()))
+  """CamelCase fields the dashboard's Logs Insights queries read (sum(X), pct(X, ...), ispresent(X),
+  `fields @timestamp, X`)."""
+  text = dashboard_text()
+  return set(re.findall(r"\b(?:sum|pct|max|min|avg|latest|ispresent)\(([A-Z]\w*)", text)) | set(
+    re.findall(r"fields @timestamp, ([A-Z]\w*)", text)
+  )
 
 
 # ---- tests -----------------------------------------------------------------------------------

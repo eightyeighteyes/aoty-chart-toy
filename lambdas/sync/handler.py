@@ -169,16 +169,16 @@ def _lastfm_calls(deps):
 
 
 def _emit(deps, outcome, info, seconds, calls):
-  """One EMF line per record (AOTY-41). Metrics: SyncsDone, SyncFailures, LastfmCalls; the
-  rest are plain fields (free) for the dashboard's Logs Insights table. No username."""
+  """One EMF line per record (AOTY-41). No alarm reads anything here, so it declares no metric
+  (AOTY-170): SyncsDone, SyncFailures and LastfmCalls are plain fields like the rest, for the
+  dashboard's Logs Insights widgets. No username."""
   emf.emit(
     deps.env.get("AOTY_ENV", ""),
-    {
-      "SyncsDone": (1 if outcome == "done" else 0, "Count"),
-      "SyncFailures": (1 if outcome == "failed" else 0, "Count"),
-      "LastfmCalls": (calls, "Count"),
-    },
+    {},
     clock=deps.clock,
+    SyncsDone=1 if outcome == "done" else 0,
+    SyncFailures=1 if outcome == "failed" else 0,
+    LastfmCalls=calls,
     source="sync",
     outcome=outcome,
     first_sync=bool(info.get("first_sync")),

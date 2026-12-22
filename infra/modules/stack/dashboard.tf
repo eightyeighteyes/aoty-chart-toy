@@ -7,6 +7,11 @@
 # Lambda Throttles for mb and chart are expected (reserved concurrency 1), so they're labelled,
 # not alarmed. API Gateway metrics are per stage: per-route data needs detailed metrics, which
 # are billed, and the routes are only GET, POST and $default.
+#
+# kamp-aoty metric widgets show only names an alarm reads (AOTY-170): every other value is a plain
+# field on its EMF line, drawn here by a Logs Insights widget over the same field, so it bills no
+# metric hours. tests/test_metric_budget.py checks every kamp-aoty metric named here is still emitted
+# and every CamelCase field a query reads is on some line.
 
 locals {
   dashboard_name = "${local.prefix}-dashboard"
@@ -14,13 +19,14 @@ locals {
   env_dim = ["Environment", var.environment]
   fn      = { for k, f in aws_lambda_function.fn : k => f.function_name }
   hidden  = { visible = false }
+  lg      = { for k, g in aws_cloudwatch_log_group.fn : k => g.name }
 
   lastfm_label = var.environment == "sandbox" ? "Last.fm calls (includes the load-test fake)" : "Last.fm calls"
 
   dashboard_widgets = [
     { type = "text", width = 24, height = 1, properties = { markdown = "## MusicBrainz lane (mb)" } },
     {
-      type = "metric", width = 8, height = 6
+      type = "metric", width = 6, height = 6
       properties = {
         title = "Albums answered per second", region = local.region, stat = "Sum", period = 3600, view = "timeSeries"
         metrics = [
@@ -35,7 +41,7 @@ locals {
       }
     },
     {
-      type = "metric", width = 8, height = 6
+      type = "metric", width = 6, height = 6
       properties = {
         title = "MusicBrainz 503 share", region = local.region, stat = "Sum", period = 3600, view = "timeSeries"
         metrics = [
@@ -48,73 +54,82 @@ locals {
       }
     },
     {
-      type = "metric", width = 8, height = 6
+      type = "metric", width = 6, height = 6
       properties = {
         title = "mb queues", region = local.region, period = 300, view = "timeSeries"
         metrics = [
-          ["kamp-aoty", "HotQueueDepth", local.env_dim[0], local.env_dim[1], { stat = "Maximum", label = "mb-hot depth" }],
-          ["kamp-aoty", "ColdQueueDepth", local.env_dim[0], local.env_dim[1], { stat = "Maximum", label = "mb-cold depth" }],
+          ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.main["mb-hot"].name, { stat = "Maximum", label = "mb-hot depth" }],
+          ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.main["mb-cold"].name, { stat = "Maximum", label = "mb-cold depth" }],
           ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.main["mb-hot"].name, { stat = "Maximum", label = "mb-hot oldest (s)", yAxis = "right" }],
           ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.main["mb-cold"].name, { stat = "Maximum", label = "mb-cold oldest (s)", yAxis = "right" }],
-          ["kamp-aoty", "MbDeadlineStops", local.env_dim[0], local.env_dim[1], { stat = "Sum", label = "deadline stops" }],
         ]
+      }
+    },
+    {
+      type = "log", width = 6, height = 6
+      properties = {
+        title  = "mb deadline stops (per 5 min)"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["mb"]}' | filter ispresent(MbRequests) | stats sum(MbDeadlineStops) as deadline_stops by bin(5m)"
       }
     },
 
     { type = "text", width = 24, height = 1, properties = { markdown = "## Release index" } },
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Index age (hours, mb's view)", region = local.region, stat = "Maximum", period = 3600, view = "singleValue"
-        metrics = [
-          ["kamp-aoty", "IndexAgeHours", local.env_dim[0], local.env_dim[1], { label = "absent = no usable index" }],
-        ]
+        title  = "Index age (hours, mb's latest run; blank = no usable index)"
+        region = local.region
+        view   = "table"
+        query  = "SOURCE '${local.lg["mb"]}' | fields @timestamp, IndexAgeHours | filter ispresent(MbRequests) | sort @timestamp desc | limit 1"
       }
     },
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Index use in the mb lane", region = local.region, stat = "Sum", period = 3600, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "IndexHits", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "hit" })],
-          ["kamp-aoty", "IndexUntrusted", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "unt" })],
-          ["kamp-aoty", "IndexMisses", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "mis" })],
-          [{ expression = "100 * hit / (hit + unt + mis)", label = "% trusted hits", id = "rate" }],
-          ["kamp-aoty", "IndexErrors", local.env_dim[0], local.env_dim[1], { label = "index errors", yAxis = "right" }],
-        ]
+        title  = "Index use in the mb lane (per hour)"
+        region = local.region
+        view   = "timeSeries"
+        query = join(" ", [
+          "SOURCE '${local.lg["mb"]}' | filter ispresent(MbRequests)",
+          "| stats 100 * sum(IndexHits) / (sum(IndexHits) + sum(IndexUntrusted) + sum(IndexMisses)) as trusted_hits_pct,",
+          "sum(IndexErrors) as index_errors by bin(1h)",
+        ])
       }
     },
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Index build (daily 06:15 UTC)", region = local.region, period = 86400, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "IndexBuildSeconds", local.env_dim[0], local.env_dim[1], { stat = "Maximum", label = "build seconds" }],
-          ["kamp-aoty", "IndexBuildSkipped", local.env_dim[0], local.env_dim[1], { stat = "Sum", label = "skipped (no new dump)", yAxis = "right" }],
-          ["kamp-aoty", "RechecksQueued", local.env_dim[0], local.env_dim[1], { stat = "Sum", label = "re-checks queued", yAxis = "right" }],
-        ]
+        title  = "Index build (daily 06:15 UTC)"
+        region = local.region
+        view   = "table"
+        query = join(" ", [
+          "SOURCE '${aws_cloudwatch_log_group.index.name}' | filter ispresent(IndexBuildSeconds)",
+          "| stats max(IndexBuildSeconds) as build_seconds, sum(IndexBuildSkipped) as skipped_no_new_dump,",
+          "sum(RechecksQueued) as rechecks_queued by bin(1d) as day",
+          "| sort day desc",
+        ])
       }
     },
 
     { type = "text", width = 24, height = 1, properties = { markdown = "## Charts" } },
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Chart builds", region = local.region, stat = "Sum", period = 300, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "ChartsBuilt", local.env_dim[0], local.env_dim[1], { label = "built" }],
-          ["kamp-aoty", "ChartFailures", local.env_dim[0], local.env_dim[1], { label = "failed" }],
-        ]
+        title  = "Chart builds (per 5 min)"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["chart"]}' | filter ispresent(ChartsBuilt) | stats sum(ChartsBuilt) as built, sum(ChartFailures) as failed by bin(5m)"
       }
     },
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Chart build seconds", region = local.region, period = 300, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "ChartSeconds", local.env_dim[0], local.env_dim[1], { stat = "p50", label = "p50" }],
-          ["kamp-aoty", "ChartSeconds", local.env_dim[0], local.env_dim[1], { stat = "p95", label = "p95" }],
-        ]
+        title  = "Chart build seconds"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["chart"]}' | filter ispresent(ChartSeconds) | stats pct(ChartSeconds, 50) as p50, pct(ChartSeconds, 95) as p95 by bin(5m)"
       }
     },
     {
@@ -147,10 +162,17 @@ locals {
         title = "Sync worker", region = local.region, period = 300, view = "timeSeries"
         metrics = [
           ["AWS/Lambda", "ConcurrentExecutions", "FunctionName", local.fn["sync"], { stat = "Maximum", label = "running (cap: sync_concurrency)" }],
-          ["kamp-aoty", "SyncsDone", local.env_dim[0], local.env_dim[1], { stat = "Sum", label = "syncs done" }],
-          ["kamp-aoty", "SyncFailures", local.env_dim[0], local.env_dim[1], { stat = "Sum", label = "sync failures" }],
           ["AWS/Lambda", "Duration", "FunctionName", local.fn["sync"], { stat = "p95", label = "p95 duration (ms)", yAxis = "right" }],
         ]
+      }
+    },
+    {
+      type = "log", width = 8, height = 6
+      properties = {
+        title  = "Syncs done and failed (per 5 min)"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["sync"]}' | filter source = \"sync\" | stats sum(SyncsDone) as syncs_done, sum(SyncFailures) as sync_failures by bin(5m)"
       }
     },
     {
@@ -279,11 +301,19 @@ locals {
       }
     },
     {
+      type = "log", width = 8, height = 6
+      properties = {
+        title  = "Sync requests (api, per 5 min)"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["api"]}' | filter source = \"api\" and ispresent(SyncRequests) | stats sum(SyncRequests) as sync_requests by bin(5m)"
+      }
+    },
+    {
       type = "metric", width = 8, height = 6
       properties = {
-        title = "Sync requests, server errors, guardrails", region = local.region, stat = "Sum", period = 300, view = "timeSeries"
+        title = "Server errors, guardrails", region = local.region, stat = "Sum", period = 300, view = "timeSeries"
         metrics = concat(
-          [["kamp-aoty", "SyncRequests", local.env_dim[0], local.env_dim[1], { label = "sync requests" }]],
           # Only prod has the filter behind it (api.tf), so only prod gets the line.
           var.alarms == "full" ? [["kamp-aoty", local.api_server_errors_metric, { label = "server errors (not deliberate 503s)" }]] : [],
           [["kamp-aoty", "GuardrailBadValue", local.env_dim[0], local.env_dim[1], { label = "bad guardrail values", yAxis = "right" }]],
@@ -291,12 +321,23 @@ locals {
       }
     },
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 12, height = 6
       properties = {
-        title = "Last.fm", region = local.region, stat = "Sum", period = 60, view = "timeSeries"
+        title  = "${local.lastfm_label} (every function, per minute)"
+        region = local.region
+        view   = "timeSeries"
+        query = join(" ", [
+          "SOURCE '${local.lg["mb"]}' | SOURCE '${local.lg["chart"]}' | SOURCE '${local.lg["sync"]}' | SOURCE '${local.lg["api"]}'",
+          "| filter ispresent(LastfmCalls) | stats sum(LastfmCalls) as lastfm_calls by bin(1m)",
+        ])
+      }
+    },
+    {
+      type = "metric", width = 12, height = 6
+      properties = {
+        title = "Last.fm failed calls (after retries)", region = local.region, stat = "Sum", period = 60, view = "timeSeries"
         metrics = [
-          ["kamp-aoty", "LastfmCalls", local.env_dim[0], local.env_dim[1], { label = local.lastfm_label }],
-          ["kamp-aoty", "LastfmErrors", local.env_dim[0], local.env_dim[1], { label = "failed calls (after retries)", yAxis = "right" }],
+          ["kamp-aoty", "LastfmErrors", local.env_dim[0], local.env_dim[1], { label = "failed calls (after retries)" }],
         ]
       }
     },

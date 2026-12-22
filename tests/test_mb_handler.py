@@ -236,11 +236,11 @@ def test_empty_queues_make_no_musicbrainz_request_and_long_poll_both(h, capsys):
   assert sqs.waits == [h.WAIT_S, h.WAIT_S]  # hot, then cold, each a long poll
   line = emf(capsys)
   assert line["MbRequests"] == 0 and line["Environment"] == "test"
-  names = {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
-  assert names >= {"MbRequests", "MbThrottled", "MbRetryAfterSeconds", "HotQueueDepth", "ColdQueueDepth"}
-  # An empty run (most scheduled starts, AOTY-58) leaves out the throughput metrics, so its few
-  # seconds of polling don't count as slow lane work (the mb-slow alarm divides by RunSeconds).
-  assert not names & {"RunSeconds", "AlbumsPerSecond"}
+  assert line["HotQueueDepth"] == line["ColdQueueDepth"] == 0
+  # An empty run (most scheduled starts, AOTY-58) declares no metric at all (AOTY-170: its zeros were
+  # most of the CloudWatch bill), and leaves out the throughput values, so its few seconds of polling
+  # don't count as slow lane work (the mb-slow alarm divides by RunSeconds).
+  assert "_aws" not in line
   assert "RunSeconds" not in line and "AlbumsPerSecond" not in line
 
 
@@ -252,7 +252,7 @@ def test_a_run_with_only_resolved_messages_still_reports_throughput(h, capsys):
   assert out["already_resolved"] == 1 and deps.mb.calls == []
   line = emf(capsys)
   names = {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
-  assert {"RunSeconds", "AlbumsPerSecond"} <= names and "RunSeconds" in line
+  assert "RunSeconds" in names and "RunSeconds" in line and "AlbumsPerSecond" in line  # the rate: a field
 
 
 def test_resolves_writes_items_and_deletes_messages(h):

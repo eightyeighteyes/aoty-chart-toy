@@ -660,10 +660,10 @@ def test_one_emf_line_per_run(h, world, capsys):
   h.handler({"username": "alice"}, None, Deps(s3, ddb))
   (line,) = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
   assert line["Environment"] == "test"
-  assert {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]} == {
-    "ChartsBuilt", "ChartsSkipped", "ChartFailures", "ChartSeconds", "CoverLookups", "LastfmCalls",
-  }  # fmt: skip
-  assert line["ChartsBuilt"] == 1
+  # One metric, the chart-failures alarm's (AOTY-170); the rest are plain fields under the same names.
+  assert {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]} == {"ChartFailures"}
+  assert line["ChartsBuilt"] == 1 and line["ChartFailures"] == 0
+  assert {"ChartsSkipped", "ChartSeconds", "CoverLookups", "LastfmCalls"} <= set(line)
 
 
 def test_logs_never_name_the_user(h, world, caplog):
