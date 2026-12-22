@@ -2373,3 +2373,43 @@ def test_a_group_delete_still_removes_the_legacy_files(h):
     del ddb.groups[k]
   h.handler({"group": GROUP, "deleted": True}, None, Deps(s3, ddb))
   assert not any(k[1].startswith(f"toys/aoty-test/data/groups/{GROUP}/") for k in s3.objects)
+
+
+# ---- the chart role has no Scan (AOTY-131) ----------------------------------------------------
+
+
+def _chart_role_statements():
+  tf = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf").read_text()
+  block = tf.split("\n    chart = [\n")[1].split("\n    uptime = []")[0]
+  return [s for s in block.split("\n      {\n")[1:]]
+
+
+def test_the_chart_role_cannot_scan_the_users_table_or_touch_meta():
+  """AOTY-131: the one Scan was the pending GSI's migration (AOTY-127), and its marker lived in meta/*."""
+  statements = _chart_role_statements()
+  assert statements  # the parse found the role
+  for s in statements:
+    if "aws_dynamodb_table.users.arn" in s:
+      assert "dynamodb:Scan" not in s
+    assert "/meta/*" not in s
+  assert not any("dynamodb:Scan" in s for s in statements)
+
+
+def test_the_migration_is_gone_from_the_handler(h):
+  source = Path(h.__file__).read_text()
+  assert not hasattr(h, "_migrate_pending") and not hasattr(h, "PENDING_MIGRATED_KEY")
+  assert "meta/pending_gsi" not in source
+
+
+def test_a_pending_pass_works_with_only_query_and_rebuilds_a_pending_row(h, world):
+  s3, ddb = world
+
+  def no_scan(*a, **kw):
+    raise AssertionError("the chart role has no Scan")
+
+  ddb.scan = no_scan
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, Deps(s3, ddb, clock=NOW - 3))
+  assert ddb.users["alice"]["pending_gsi"] == "1"
+  ddb.add_album("B", "Waiting", tracks=4)
+  out = h.handler({"pending": True}, None, Deps(s3, ddb))
+  assert out["built"] == 1 and out["checked"] == 1
