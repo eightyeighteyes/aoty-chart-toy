@@ -327,7 +327,7 @@ def test_the_lane_writes_the_dump_count_with_no_musicbrainz_request(mb_handler):
   aws, deps, _ = world()
   tracks.run(deps)
   NoMB.calls = 0
-  mb_deps = mb_handler.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=NoMB(), lastfm_client=None, env=ENV,
+  mb_deps = mb_handler.Deps(sqs=aws, ddb=aws, mb=NoMB(), lastfm_client=None, env=ENV,
                             clock=lambda: NOW, mono=lambda: 0.0, sleep=lambda s: None)  # fmt: skip
   mb_handler.handler({}, Ctx(), mb_deps)
   tail = aws.item("Tail")

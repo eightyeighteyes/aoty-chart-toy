@@ -155,14 +155,6 @@ locals {
         actions   = ["s3:GetObject"]
         resources = ["${aws_s3_bucket.store.arn}/index/*"]
       },
-      {
-        # Its own ARN is left over from the self-invoke that AOTY-58 removed: Terraform applies before
-        # the code deploys, so the old code still needed it. It goes once that release is in prod.
-        actions = ["lambda:InvokeFunction"]
-        resources = [
-          "arn:aws:lambda:${local.region}:${local.account}:function:${local.prefix}-mb",
-        ]
-      },
     ]
     chart = [
       # Its requests' queue (AOTY-144), which the event source mapping below reads with this role.

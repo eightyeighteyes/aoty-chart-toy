@@ -119,14 +119,6 @@ class FakeDDB:
     return {}
 
 
-class FakeLambda:
-  def __init__(self):
-    self.invokes = []
-
-  def invoke(self, **kw):
-    self.invokes.append(kw)
-
-
 class FakeMB:
   """Every album is a 1999 album unless named in `years` (None = MusicBrainz fails, "" = no match)."""
 
@@ -224,7 +216,7 @@ def world(h, *, ddb=None, years=None, cost=1.0, page_cap=None, s3=None):
   clock = Clock()
   sqs = FakeSQS(page_cap)
   index = h.Index(s3, "store", clock=lambda: NOW) if s3 is not None else None
-  deps = h.Deps(sqs=sqs, ddb=ddb or FakeDDB(), lambda_=FakeLambda(), mb=FakeMB(clock, years, cost),
+  deps = h.Deps(sqs=sqs, ddb=ddb or FakeDDB(), mb=FakeMB(clock, years, cost),
                 lastfm_client=FakeLastfm(), env=ENV, index=index, clock=lambda: NOW, mono=clock,
                 sleep=lambda s: None)  # fmt: skip
   return deps, sqs, clock
@@ -358,9 +350,7 @@ def test_out_of_time_with_work_left_releases_failures_and_never_invokes_itself(h
   assert out["out_of_time"] and out["work_left"]
   # No self-invoke (AOTY-58): a chain of them was stopped by Lambda's recursive loop detection.
   # The schedule starts the next run. The chart builder is still poked for the albums written.
-  assert deps.lambda_.invokes == [] and sqs.charts == [
-    {"pending": True}
-  ]  # through the chart queue (AOTY-144)
+  assert sqs.charts == [{"pending": True}]  # through the chart queue (AOTY-144)
   assert emf(capsys)["work_left"] is True
   # The failed batch was released (visible again now), not left to a 15-minute timeout.
   assert sqs.get_queue_attributes(QueueUrl="q/cold", AttributeNames=[])["Attributes"] == {
@@ -371,7 +361,7 @@ def test_out_of_time_with_work_left_releases_failures_and_never_invokes_itself(h
 def test_out_of_time_with_nothing_left_has_no_work_left(h):
   deps, sqs, clock = world(h)
   out = h.handler({}, Context(clock, 10), deps)
-  assert out["out_of_time"] and not out["work_left"] and deps.lambda_.invokes == []
+  assert out["out_of_time"] and not out["work_left"] and out["chart_pokes"] == 0
   assert sqs.waits == []  # no time to start: nothing received
 
 
@@ -503,12 +493,9 @@ def test_to_dynamo_types(h):
 # ---- chart builder pokes (AOTY-21) ------------------------------------------------------
 
 
-class TimedLambda:
+class PokeLog:
   def __init__(self, clock, fail_chart=False):
     self.clock, self.fail_chart, self.invokes = clock, fail_chart, []
-
-  def invoke(self, **kw):
-    self.invokes.append({**kw, "t": self.clock.t})
 
   def chart_sent(self, kw):
     """A chart queue send (AOTY-144), recorded as a poke with its time."""
@@ -523,8 +510,8 @@ class TimedLambda:
 def chart_world(h, n_albums, cost=10.0, fail_chart=False, ddb=None):
   deps, sqs, clock = world(h, cost=cost, ddb=ddb)
   deps.env = {**ENV, "CHART_QUEUE_URL": "q/chart.fifo"}
-  deps.lambda_ = TimedLambda(clock, fail_chart)
-  sqs.chart_hook = deps.lambda_.chart_sent
+  sqs.pokes = PokeLog(clock, fail_chart)
+  sqs.chart_hook = sqs.pokes.chart_sent
   for i in range(n_albums):
     sqs.send("q/cold", msg(f"P{i:03}"))
   return deps, sqs, clock
@@ -533,7 +520,7 @@ def chart_world(h, n_albums, cost=10.0, fail_chart=False, ddb=None):
 def test_charts_are_poked_after_the_first_batch_then_at_most_once_a_minute(h, capsys):
   deps, sqs, clock = chart_world(h, 200)  # 10 batches, ~20 s each
   out = h.handler({}, Context(clock, 900), deps)
-  pokes = deps.lambda_.charts()
+  pokes = sqs.pokes.charts()
   assert out["batches"] == 10 and out["written"] == 200
   assert json.loads(pokes[0]["Payload"]) == {"pending": True}  # through the chart queue (AOTY-144)
   assert pokes[0]["t"] <= 2 * 10.0 + 1  # right after the first batch's searches
@@ -548,11 +535,11 @@ def test_nothing_written_means_no_chart_poke(h):
   ddb = FakeDDB()
   deps, sqs, clock = chart_world(h, 5, ddb=ddb)
   h.handler({}, Context(clock, 900), deps)  # writes the 5
-  deps.lambda_.invokes.clear()
+  sqs.pokes.invokes.clear()
   for i in range(5):
     sqs.send("q/cold", msg(f"P{i:03}"))  # already resolved now
   out = h.handler({}, Context(clock, 900), deps)
-  assert out["already_resolved"] == 5 and deps.lambda_.charts() == []
+  assert out["already_resolved"] == 5 and sqs.pokes.charts() == []
 
 
 def test_a_failed_chart_poke_doesnt_fail_the_run(h):
@@ -566,7 +553,7 @@ def test_without_a_chart_function_nothing_is_poked(h):
   deps, sqs, clock = world(h)
   sqs.send("q/cold", msg("Solo"))
   out = h.handler({}, Context(clock, 900), deps)
-  assert out["written"] == 1 and deps.lambda_.invokes == []
+  assert out["written"] == 1 and out["chart_pokes"] == 0
 
 
 # ---- no invoke grant, no Lambda client (AOTY-167) ------------------------------------------------
