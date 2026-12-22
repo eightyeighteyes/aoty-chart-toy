@@ -24,7 +24,9 @@ It builds the shell (scripts/build_shell.py) for the base path, then serves:
                                         (throttled status polls that recover). late* (a chart
                                         late behind others, AOTY-143) and latecovers* (tiles, then
                                         the covers swap in place, AOTY-152). Other names only
-                                        get a chart if --data has one. With
+                                        get a chart if --data has one. window-making*, -none*,
+                                        -stalled*, -late* and -hits* answer a since-release window
+                                        (user/<name>/2020/all, AOTY-165; see their block below). With
                                         --proxy, api/ and data/ go to that env instead: kamp.fm
                                         for staging and prod; for sandbox, its execute-api URL
                                         and its site bucket (it has no CloudFront path).

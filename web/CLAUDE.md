@@ -80,7 +80,14 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   (`lambdas/CLAUDE.md`, "A window's album totals"), null until a build newer than every year's sync, so
   "none" means nothing in the whole window is dated X, and null reads "late". `scrobbles` is the window's
   sum (the "we read N plays" line); there's no `so_far`, so a window's panel has no so-far line.
-  `firstVisitEnd` didn't change. `serve_shell.py` fakes single-year statuses only, so it doesn't show this.
+  `firstVisitEnd` didn't change.
+  Preview (AOTY-165): `serve_shell.py --sample alice`, then `user/<name>/2020/all` with a `window-` name. Each builds a
+  users row (`all_albums_<X>`, `all_pending_<X>`, `all_hits_<X>`, `all_built_at_<X>`, per-year `finished_at`) and answers
+  through the real `api_core.window_status` (`tests/test_serve_shell.py` keeps it equal to the api handler's):
+  `window-making1` (the default year reads 15 s, then building: "making your chart"), `window-none1` (built, 40
+  albums, no hits: "no 2020 albums here yet"), `window-stalled1` (12 of 40 unchecked: "still checking release
+  years"), `window-late1` (build older than the last finish, no totals: "making your chart", taking longer),
+  `window-hits1` (12 hits: the chart paints once the sync starts).
 - **Never send people away to come back** (user, 2026-11-25: "they'll never come back"; AOTY-79).
   The queue line says "stay put: it starts the moment you're up." "stalled" isn't a real
   end: its panel says "this page will catch up on its own", and the page keeps polling every 30 s
