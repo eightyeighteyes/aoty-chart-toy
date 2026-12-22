@@ -1187,7 +1187,9 @@ def sqs_record(msg, arn, receives=1, sent_s=None):
 def test_a_history_continuation_goes_back_to_the_history_queue(h, monkeypatch):
   env = Env(h, make_world(5), env=HENV)
   monkeypatch.setattr(h, "sync_user", _partial(weeks=1))
-  h.handler({"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([])))
+  h.handler(
+    {"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([]))
+  )
   h.handler({"Records": [sqs_record({"username": "alice"}, MAIN_ARN)]}, None, env.deps(FakeLastfm([])))
   assert [s["QueueUrl"] for s in env.sqs.singles] == ["q/hist", "q/sync"]
   assert all(s["MessageGroupId"] == "alice" for s in env.sqs.singles)
@@ -1196,14 +1198,21 @@ def test_a_history_continuation_goes_back_to_the_history_queue(h, monkeypatch):
 def test_a_history_records_visibility_is_changed_on_the_history_queue(h, monkeypatch):
   env = Env(h, make_world(5), env=HENV)
   monkeypatch.setattr(h, "sync_user", _partial(weeks=0))  # no progress: re-received at once
-  h.handler({"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([])))
+  h.handler(
+    {"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([]))
+  )
 
   def boom(msg, ctx, deps, info=None):
     raise RuntimeError("down")
 
   monkeypatch.setattr(h, "sync_user", boom)  # a failure: retried after retry_delay
-  h.handler({"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([])))
-  assert [(v["QueueUrl"], v["VisibilityTimeout"]) for v in env.sqs.visibility] == [("q/hist", 0), ("q/hist", 60)]
+  h.handler(
+    {"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([]))
+  )
+  assert [(v["QueueUrl"], v["VisibilityTimeout"]) for v in env.sqs.visibility] == [
+    ("q/hist", 0),
+    ("q/hist", 60),
+  ]
 
 
 class PacedLastfm(FakeLastfm):

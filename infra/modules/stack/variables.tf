@@ -112,6 +112,21 @@ variable "mb_concurrency" {
   }
 }
 
+variable "history_concurrency" {
+  description = <<-EOT
+    Past years' syncs that run at once (AOTY-164): the history queue mapping's maximum_concurrency.
+    History records pace 1.0 s/call, so 2 workers add at most 2 req/s to sync's 4: about 3 a second in
+    practice (calls take ~1.3 s, AOTY-115), 6 at most. Sync reserves sync_concurrency +
+    history_concurrency + 1. AWS's floor is 2.
+  EOT
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.history_concurrency >= 2 && var.history_concurrency <= 4
+    error_message = "history_concurrency must be 2-4 (2 is the SQS mapping's minimum; more would crowd Last.fm)."
+  }
+}
+
 variable "api_throttle_burst" {
   description = "Burst across the HTTP API's default route (health, and anything not below)"
   type        = number

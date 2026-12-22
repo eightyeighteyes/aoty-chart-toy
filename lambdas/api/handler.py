@@ -32,7 +32,9 @@ POST sync, in order:
      real names cost ~50 Last.fm calls each and would starve users already here.
   4. A conditional UpdateItem marks the row queued and stamps sync_requested_at. Losing the
      condition means another request just queued it: 200 in_progress.
-  5. SendMessage to the sync FIFO (group = username). If it fails, step 4 is undone and the
+  5. SendMessage to the year's sync FIFO (group = username): past years go to the history queue
+     (common/syncq, AOTY-164), which hands out no queue ticket and whose own depth decides a past
+     year's busy check and queued stage. If it fails, step 4 is undone and the
      answer is 503, so the cooldown never starts for a sync that wasn't sent. A crash between 4
      and 5 leaves the row queued until api_core.STUCK_AFTER, then a POST queues again.
 The update comes before the send because the sync worker may start before a late update would
@@ -78,7 +80,7 @@ from pathlib import Path
 import api_core as core
 import groups_store
 
-from common import backgrounds, chartq, dynamo, emf, guardrails, lastfm, session, themes
+from common import backgrounds, chartq, dynamo, emf, guardrails, lastfm, session, syncq, themes
 from common import groups as grp
 from common import yearfields as yf
 from common.config import current_year, default_year
@@ -126,7 +128,8 @@ class Deps:
     self.origin_secrets = origin_secrets or (lambda: ())
     # {name: value} of AUTH_SECRETS that exist (sign-in, AOTY-47); none means sign-in is down (503).
     self.auth_secrets = auth_secrets or (lambda: {})
-    self.depth_cache = self.counters_cache = None  # (expires, value): _queue_depth, _queue_counters
+    self.depth_cache = {}  # queue URL -> (expires, depth): _queue_depth
+    self.counters_cache = None  # (expires, value): _queue_counters
 
   @property
   def lastfm(self):
@@ -308,14 +311,17 @@ def _cooldown(deps):
   return deps.settings().sync_cooldown_seconds
 
 
-def _status(deps, row, now, cooldown, charted=True):
-  """core.status, with the queue's depth and counters read only for a queued row. row: one year's
-  view (common/yearfields.view)."""
+def _status(deps, row, now, cooldown, year, charted=True):
+  """core.status, with the year's queue's depth and counters read only for a queued row. row: one
+  year's view (common/yearfields.view). A past year waits in the history queue (AOTY-164), which hands
+  out no tickets: its row's queue_ticket is the main queue's, so it shows no place in line."""
   if row.get("state") != "queued":
     return core.status(row, now, cooldown, charted=charted)
-  counters = _queue_counters(deps) if row.get("queue_ticket") is not None else None
+  url = syncq.url_for(deps.env, year, now)
+  ticketed = url == deps.env["SYNC_QUEUE_URL"] and row.get("queue_ticket") is not None
+  counters = _queue_counters(deps) if ticketed else None
   concurrency = int(deps.env.get("SYNC_CONCURRENCY") or 2)
-  return core.status(row, now, cooldown, _queue_depth(deps), counters, concurrency, charted=charted)
+  return core.status(row, now, cooldown, _queue_depth(deps, url), counters, concurrency, charted=charted)
 
 
 def get_status(deps, name, event=None):
@@ -354,7 +360,7 @@ def _year_status(deps, row, year, now, cooldown, charted=True):
   """One year's status, from its own fields (common/yearfields). Its listened chart is built after
   its sync (AOTY-119); within a since-release window the chart is the window's, so charted=False
   and window_status decides "building"."""
-  return _status(deps, yf.view(row, year), now, cooldown, charted=charted)
+  return _status(deps, yf.view(row, year), now, cooldown, year, charted=charted)
 
 
 def post_sync(deps, name, headers, ip, trusted=False, info=None, event=None):
@@ -471,7 +477,8 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
       break  # the queue or a guard said no: the rest wouldn't fare better
     queued = bool(body.get("queued"))
     words[year] = "queued" if queued else body.get("reason", "in_progress")
-    ticketed = ticketed and not queued
+    # The ticket is the main queue's: a past year queued on the history queue doesn't use it (AOTY-164).
+    ticketed = ticketed and not (queued and not syncq.is_history(year, now))
     display = None  # stored with the first mark
   out = {"queued": any(w == "queued" for w in words.values()), "years": words}
   if lean:
@@ -532,12 +539,15 @@ def _request_year(deps, name, row, display, now, info, lean, year, ticketed, cha
   chart the request is for ({"year", "all"}), carried to sync and on to the chart builder (AOTY-119)."""
   cooldown, settings = _cooldown(deps), deps.settings()
   mine = yf.view(row, year)  # this year's fields (common/yearfields)
+  # The year's own queue (AOTY-164): past years wait in the history queue, which hands out no tickets.
+  url = syncq.url_for(deps.env, year, now)
+  ticketed = ticketed and url == deps.env["SYNC_QUEUE_URL"]
 
   def status_of(r):
     return None if lean else _year_status(deps, r, year, now, cooldown)
 
-  # A queued row needs the queue's depth to tell a long wait from a dead mark (api_core._running).
-  depth = _queue_depth(deps) if mine.get("state") == "queued" else None
+  # A queued row needs its queue's depth to tell a long wait from a dead mark (api_core._running).
+  depth = _queue_depth(deps, url) if mine.get("state") == "queued" else None
   decision = core.decide_sync(mine, now, cooldown, depth)
   if decision != "queue":
     return 200, {"queued": False, "reason": decision, "status": status_of(row)}
@@ -549,7 +559,7 @@ def _request_year(deps, name, row, display, now, info, lean, year, ticketed, cha
     return 503, {"error": "paused"}
   if settings.pause_syncs:  # an existing user: their chart still serves; the banner stays quiet
     return 200, {"queued": False, "reason": "paused", "status": status_of(row)}
-  if new and _queue_depth(deps) > settings.max_queue_for_new:
+  if new and _queue_depth(deps, url) > settings.max_queue_for_new:
     return 503, {"error": "busy"}
 
   previous = {"state": mine.get("state"), "sync_requested_at": mine.get("sync_requested_at"),
@@ -566,7 +576,7 @@ def _request_year(deps, name, row, display, now, info, lean, year, ticketed, cha
     return 200, {"queued": False, "reason": "in_progress", "status": status_of(_get_user(deps, name))}
   try:
     deps.sqs.send_message(
-      QueueUrl=deps.env["SYNC_QUEUE_URL"],
+      QueueUrl=url,
       # The year always rides along: a message queued on Jan 31 and run on Feb 1 still syncs the
       # year it was asked for (AOTY-116's turnover).
       MessageBody=json.dumps({"username": name, "year": year, **({"chart": chart} if chart else {})}),
@@ -580,7 +590,7 @@ def _request_year(deps, name, row, display, now, info, lean, year, ticketed, cha
              | ({"queue_ticket": previous["queue_ticket"]} if ticketed else {}))  # fmt: skip
     _burn_tickets(deps, ticket)
     return 503, {"error": "queue_unavailable"}
-  log.info("sync queued for %s, year %s", _tag(name), year)
+  log.info("sync queued for %s, year %s (%s)", _tag(name), year, syncq.name_of(deps.env, url))
   # A stale mark being replaced held a ticket no sync will use up: burn it, or everyone behind
   # it would read one place further back for good.
   if ticketed:
@@ -1644,18 +1654,20 @@ def _log_header_shape(headers, trusted):
 DEPTH_TTL_S = 10  # status polls from a crowd of queued pages would otherwise each call SQS
 
 
-def _queue_depth(deps):
+def _queue_depth(deps, url=None):
+  """A sync queue's waiting messages (the main queue when url is None), cached per queue."""
+  url = url or deps.env["SYNC_QUEUE_URL"]
   now = deps.clock()
-  if deps.depth_cache and now < deps.depth_cache[0]:
-    return deps.depth_cache[1]
+  cached = deps.depth_cache.get(url)
+  if cached and now < cached[0]:
+    return cached[1]
   try:
-    out = deps.sqs.get_queue_attributes(QueueUrl=deps.env["SYNC_QUEUE_URL"],
-                                        AttributeNames=["ApproximateNumberOfMessages"])  # fmt: skip
+    out = deps.sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["ApproximateNumberOfMessages"])
     depth = int(out["Attributes"]["ApproximateNumberOfMessages"])
   except Exception:
-    log.exception("could not read the sync queue depth")
+    log.exception("could not read the %s queue depth", syncq.name_of(deps.env, url))
     return 0
-  deps.depth_cache = (now + DEPTH_TTL_S, depth)
+  deps.depth_cache[url] = (now + DEPTH_TTL_S, depth)
   return depth
 
 

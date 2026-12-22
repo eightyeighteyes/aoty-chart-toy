@@ -1,4 +1,8 @@
 # sync: FIFO, message group = username, so one user never has two syncs running at once.
+# sync-history (AOTY-164): the same for past years (lambdas/common/syncq.py), with its own mapping and
+# workers (functions.tf), so a since-release backlog never holds up a current-year sync. FIFO has no
+# priority; a second queue is the only way to let newer work past older. A user can have one sync on
+# each queue at once.
 # mb-hot / mb-cold: albums users are waiting on vs the long tail; the mb Lambda polls them
 # itself (hot first), so they have no event source mapping. The sync queue's mapping is in
 # functions.tf (AOTY-18). Their visibility is the mb function's timeout: a received batch is
@@ -9,6 +13,10 @@ locals {
     sync = {
       fifo = true
       # AWS guidance for an SQS event source: 6 x the function timeout.
+      visibility = 6 * local.functions.sync.timeout
+    }
+    sync-history = {
+      fifo       = true
       visibility = 6 * local.functions.sync.timeout
     }
     mb-hot = {

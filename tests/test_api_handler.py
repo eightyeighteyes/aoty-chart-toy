@@ -1269,7 +1269,11 @@ def test_a_past_year_goes_to_the_history_queue_without_a_ticket(h):
   assert code == 202 and body["queued"] is True
   (msg,) = d.sqs.sent
   assert msg["QueueUrl"] == "q/hist" and msg["MessageGroupId"] == "alice"
-  assert json.loads(msg["MessageBody"]) == {"username": "alice", "year": 2015, "chart": {"year": 2015, "all": False}}
+  assert json.loads(msg["MessageBody"]) == {
+    "username": "alice",
+    "year": 2015,
+    "chart": {"year": 2015, "all": False},
+  }
   # The main queue's place in line isn't touched: no ticket taken, none on the row.
   assert "queue" not in d.ddb.guard and "queue_ticket" not in d.ddb.rows["alice"]
 

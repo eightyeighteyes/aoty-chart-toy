@@ -18,6 +18,8 @@
 #   calls (about 6 h), even with messages in it, and that mustn't read as "resolved".
 # - uptime-silent counts UptimeFailures' samples: every run writes it (0 when fine), so fewer than one
 #   an hour, three hours running, means the schedule or the function stopped (AOTY-171: one uptime metric).
+# - The history sync queue (AOTY-164) has no age alarm (AOTY-123's decision): a long history backlog is
+#   expected and holds up no one else.
 # - The api's own 503s (busy, paused) are deliberate, so API Gateway's 5xx metric isn't used: a
 #   metric filter on the access log counts 5xx that aren't the api's 503 (api.tf).
 
