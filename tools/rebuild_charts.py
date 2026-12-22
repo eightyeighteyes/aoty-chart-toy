@@ -86,7 +86,7 @@ def main():
     return 0
 
   url = queue_url(args.env)
-  # A user's every indexed chart (AOTY-119: each year and window, plus the legacy path); with --year,
+  # A user's every indexed chart (AOTY-119: each year and window); with --year,
   # that year's listened chart only. A group's the same way (AOTY-122: the meta's chart index).
   user_event = {"year": args.year} if args.year else {"rebuild": "all"}
   group_event = {"chart": {"year": args.year}} if args.year else {"rebuild": "all"}
