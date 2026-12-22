@@ -309,8 +309,8 @@ def test_get_is_public_and_counts_ready_members(h):
   status, body = call(h, d, "GET", "groups/the-server", user=None, ctype=None)
   assert status == 200
   assert body == {"id": "the-server", "name": "The Server", "owner": "alice",
-                  "members": ["alice", "bob", "carol", "dave"], "ready": 2, "total": 4,
-                  "syncing": 1, "complete": []}  # fmt: skip
+                  "members": ["alice", "bob", "carol", "dave"], "ready": 2, "waiting": 1, "unavailable": 1,
+                  "total": 4, "syncing": 1, "complete": []}  # fmt: skip
   assert call(h, d, "GET", "groups/nope", user=None)[0] == 404
   assert call(h, d, "GET", "groups/..%2Fusers", user=None)[0] == 404
 
@@ -1546,16 +1546,27 @@ def test_a_window_past_the_projection_cap_reads_whole_rows(h):
   assert call(h, d, "GET", f"groups/g?year={first}&all=1", user=None)[1]["ready"] == 1
 
 
-def test_a_member_resyncing_a_year_only_a_group_built_reads_as_waiting(h):
-  """Today's rule, pinned (a follow-up may change it): queued again, with a finished sync before but no
-  chart_built_at of their own for the year, member_state says waiting, and the status says syncing."""
+def test_a_member_resyncing_a_year_only_a_group_built_stays_ready(h):
+  """AOTY-160 (decision 1): queued again, with a finished sync before but no chart_built_at of their own
+  for the year, the member stays ready, as the chart builder ranks them; the status still says syncing,
+  so the page keeps looking. Until AOTY-160 the api counted them as loading and the chart didn't."""
   d = deps(h)
   d.ddb.seed("g", "alice", ["alice"])
   known(d.ddb, "alice")
   _done(d.ddb.rows["alice"], 2020)
   d.ddb.rows["alice"] |= {"state_2020": "queued", "sync_requested_at_2020": NOW - 5}
   out = call(h, d, "GET", "groups/g?year=2020", user=None)[1]
-  assert (out["ready"], out["syncing"]) == (0, 1)
+  assert (out["ready"], out["waiting"], out["unavailable"], out["syncing"]) == (1, 0, 0, 1)
+
+
+def test_group_status_counts_waiting_and_unavailable_members(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob", "carol", "dave"])
+  known(d.ddb, "alice", "bob")
+  d.ddb.rows["bob"] |= {"state": "private"}
+  d.ddb.rows["carol"] = {"username": "carol", "state": "syncing", "sync_requested_at": NOW - 5}
+  out = call(h, d, "GET", "groups/g", user=None)[1]  # dave has no row: waiting
+  assert (out["ready"], out["waiting"], out["unavailable"], out["total"]) == (1, 2, 1, 4)
 
 
 def test_group_status_lists_finished_windows_never_stale_ones(h):

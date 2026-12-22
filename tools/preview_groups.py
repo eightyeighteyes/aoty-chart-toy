@@ -219,8 +219,10 @@ class FakeGroups:
     members = sorted(g["members"], key=str.casefold)
     now = self.clock()
     syncing = len(members) if now < g.get("resync_until", 0) else 0
+    ready = len(self._ready(g, now))  # no unavailable members here: the rest are waiting (AOTY-160)
     return 200, {"id": slug, "name": g["name"], "owner": g["owner"], "members": members,
-                 "ready": len(self._ready(g, now)), "total": len(members), "syncing": syncing,
+                 "ready": ready, "waiting": len(members) - ready, "unavailable": 0, "total": len(members),
+                 "syncing": syncing,
                  **({"theme": g["theme"]} if g.get("theme", themes.DEFAULT) != themes.DEFAULT else {}),
                  **({"background": g["background"]} if backgrounds.engine(g.get("background")) else {})}  # fmt: skip
 

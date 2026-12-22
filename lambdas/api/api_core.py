@@ -38,7 +38,12 @@ from urllib.parse import parse_qsl, unquote, urlencode
 
 from common import backgrounds, themes
 from common import yearfields as yf
-from common.config import current_year, default_year, valid_year
+from common.config import (
+  current_year,
+  default_year,
+  listening_years,  # noqa: F401 (re-exported: api/handler.py; shared with groups, AOTY-160)
+  valid_year,
+)
 from common.lastfm import TOKEN_CODES
 from common.username import USERNAME_RE  # noqa: F401 (re-exported: api/handler.py, tools/preview_groups.py)
 
@@ -467,21 +472,6 @@ def parse_window(year, all_, now):
     raise BadYear(year)
   flag = all_ in (True, 1, "1", "true")
   return year, flag and year < current_year(now)  # the current year's two windows are the same
-
-
-def listening_years(year, all_, now, registered_year=None):
-  """The listening years a chart of year needs, in the order their syncs are queued.
-
-  Listened that year: [year]. Since release: year..now, never before the user's registration (when
-  known; until then sync makes those years empty itself). The default year goes first, so a page's
-  own year never waits behind a history; then the rest, newest first.
-  """
-  if not all_:
-    return [year]
-  first = max(year, registered_year or year)
-  years = list(range(current_year(now), first - 1, -1)) or [year]
-  default = default_year(now)
-  return sorted(years, key=lambda y: (y != default, -y))
 
 
 _SLOWEST = {"queued": 0, "reading": 1, "building": 2, "error": 3, "dating": 4, "idle": 5}

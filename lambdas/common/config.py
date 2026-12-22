@@ -30,6 +30,22 @@ def valid_year(year, now):
   return isinstance(year, int) and not isinstance(year, bool) and FIRST_YEAR <= year <= current_year(now)
 
 
+def listening_years(year, all_, now, registered_year=None):
+  """The listening years a chart of year needs, in the order their syncs are queued (AOTY-117).
+
+  Listened that year: [year]. Since release: year..now, never before the user's registration (when
+  known; until then sync makes those years empty itself). The default year goes first, so a page's
+  own year never waits behind a history; then the rest, newest first. The api queues syncs in this
+  order, and groups.window_state (AOTY-160) judges a member on these years.
+  """
+  if not all_:
+    return [year]
+  first = max(year, registered_year or year)
+  years = list(range(current_year(now), first - 1, -1)) or [year]
+  default = default_year(now)
+  return sorted(years, key=lambda y: (y != default, -y))
+
+
 # The product name, undecided (AOTY-23): a plain description, not a brand. The page's copy is
 # scripts/build_shell.py NAME (tests/test_build_shell.py keeps them equal); the chart builder's
 # link preview titles use this one (AOTY-85).

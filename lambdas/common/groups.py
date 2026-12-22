@@ -27,6 +27,9 @@ import json
 import re
 import unicodedata
 
+from common import yearfields as yf
+from common.config import listening_years
+
 MAX_MEMBERS = 25
 NAME_MAX = 60
 SLUG_MAX = 50
@@ -96,18 +99,24 @@ def split_items(items):
   return meta, sorted(members, key=str.casefold)
 
 
-def member_state(row):
-  """ready, waiting or unavailable, for one member's users row (the chart builder's rule, so the
-  api's ready count agrees with the chart). A re-sync of a member who already has a chart keeps
-  them ready; a first sync still running is waiting."""
-  state = row.get("state")
-  if state in UNAVAILABLE:
+def window_state(row, year, all_, now):
+  """ready, waiting or unavailable: one member's state for a group window (year, all_), from their whole
+  users row or the api's projection of it (AOTY-160). The one rule: GET api/groups/<id>'s counts, the
+  api's _needs_sync (AOTY-158) and the chart builder all call it, so the page's banner and sub line agree.
+
+  It reads only what both sides have: the state and sync_finished_at of each listening year the window
+  reads (config.listening_years, from the member's registered_year), nothing outside them.
+    unavailable  any of those years' syncs found the account gone or hidden (not_found, private)
+    ready        every one of them has finished a sync at least once; a re-sync keeps them ready
+    waiting      otherwise: a first sync of some year not finished yet
+  A member re-syncing a year they have no chart of their own for is ready (it was waiting to the api
+  until AOTY-160; the builder already ranked them). last_synced_at is never read: sync writes it with
+  sync_finished_at, and tools/serve_shell.py's mid-sync rows have it alone.
+  """
+  views = [yf.view(row, y) for y in listening_years(year, all_, now, row.get("registered_year"))]
+  if any(v.get("state") in UNAVAILABLE for v in views):
     return "unavailable"
-  if not row.get("sync_finished_at"):
-    return "waiting"
-  if state in ACTIVE and not row.get("chart_built_at"):
-    return "waiting"
-  return "ready"
+  return "ready" if all(v.get("sync_finished_at") for v in views) else "waiting"
 
 
 # ---- a group visit's sync claims (AOTY-122) -------------------------------------------------------

@@ -1,8 +1,11 @@
 """The groups table's pure rules (lambdas/common/groups.py, AOTY-48)."""
 
+import calendar
+
 import pytest
 
 from common import groups
+from common import yearfields as yf
 
 
 @pytest.mark.parametrize(
@@ -57,17 +60,40 @@ def test_split_items():
   assert groups.split_items([]) == (None, [])
 
 
+NOW = calendar.timegm((2026, 12, 22, 12, 0, 0))  # default and current year 2026
+
+
+def _years(row, *years, **fields):
+  for y in years:
+    row.update(yf.fields(fields, y))
+  return row
+
+
 @pytest.mark.parametrize(
   ("row", "state"),
   [
     ({}, "waiting"),  # never synced
     ({"state": "syncing"}, "waiting"),
-    ({"state": "syncing", "sync_finished_at": 1}, "waiting"),  # first chart not built yet
-    ({"state": "syncing", "sync_finished_at": 1, "chart_built_at": 2}, "ready"),  # a re-sync
+    ({"state": "syncing", "last_synced_at": 1}, "waiting"),  # serve_shell's mid-sync row: not finished
+    ({"state": "syncing", "sync_finished_at": 1}, "ready"),  # a re-sync, no chart of their own (AOTY-160)
+    ({"state": "queued", "sync_finished_at": 1, "chart_built_at": 2}, "ready"),  # a re-sync
     ({"state": "done", "sync_finished_at": 1}, "ready"),
     ({"state": "private", "sync_finished_at": 1}, "unavailable"),
     ({"state": "not_found"}, "unavailable"),
   ],
 )
-def test_member_state(row, state):
-  assert groups.member_state(row) == state
+def test_window_state_listened(row, state):
+  assert groups.window_state(row, 2026, False, NOW) == state
+
+
+def test_window_state_since_release_reads_each_listening_year_and_nothing_else():
+  done = {"state": "done", "sync_finished_at": 1}
+  row = _years({"registered_year": 2015}, 2023, 2024, 2025, 2026, **done)
+  assert groups.window_state(row, 2023, True, NOW) == "ready"
+  assert groups.window_state(_years(dict(row), 2024, sync_finished_at=None), 2023, True, NOW) == "waiting"
+  # a year before the window (2019) or before registration is never read: not even a hidden one
+  assert groups.window_state(_years(dict(row), 2019, state="private"), 2023, True, NOW) == "ready"
+  assert groups.window_state(_years(dict(row), 2024, state="private"), 2023, True, NOW) == "unavailable"
+  late = _years({"registered_year": 2025}, 2025, 2026, **done)
+  assert groups.window_state(late, 2023, True, NOW) == "ready"  # 2023 and 2024 predate their account
+  assert groups.window_state(late, 2024, False, NOW) == "waiting"  # but a listened window reads its year

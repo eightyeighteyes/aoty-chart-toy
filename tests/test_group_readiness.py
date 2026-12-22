@@ -108,7 +108,9 @@ def chart_counts(chart, rows, year, all_):
     for y in YEARS:
       if yf.view(row, y).get("sync_finished_at"):  # sync saves the store before sync_finished_at
         s3.put_store({("A", "X"): 3}, username=m, year=y)
-  out = chart.handler({"group": "g", "chart": {"year": year, "all": all_}}, None, tch.Deps(s3, ddb, clock=NOW))
+  out = chart.handler(
+    {"group": "g", "chart": {"year": year, "all": all_}}, None, tch.Deps(s3, ddb, clock=NOW)
+  )
   assert out["built"] == 1
   return s3.json(("site", f"toys/aoty-test/data/groups/g/{year}/{'all/' if all_ else ''}chart.json"))
 
@@ -130,6 +132,65 @@ def divergences(api, chart):
 
 def test_the_api_and_the_builder_count_every_window_the_same_at_every_step(api, chart):
   assert divergences(api, chart) == []
+
+
+# ---- the positive control: the rules as they were before AOTY-160 -----------------------------------
+
+
+def old_member_state(view):
+  state = view.get("state")
+  if state in grp.UNAVAILABLE:
+    return "unavailable"
+  if not view.get("sync_finished_at"):
+    return "waiting"
+  if state in grp.ACTIVE and not view.get("chart_built_at"):
+    return "waiting"  # the re-sync clause
+  return "ready"
+
+
+def old_api_rule(row, year, all_, now):
+  """group_get's: ready when every window year's member_state is ready (unavailable counted as not ready)."""
+  states = [
+    old_member_state(yf.view(row, y))
+    for y in grp.listening_years(year, all_, now, row.get("registered_year"))
+  ]
+  if "unavailable" in states:
+    return "unavailable"
+  return "ready" if all(s == "ready" for s in states) else "waiting"
+
+
+def old_builder_rule(row, year, all_, now):
+  """build_group's: member_state for a listened chart; _window_state (any synced year's state, then each
+  listening year's last_synced_at) for since release."""
+  if not all_:
+    return old_member_state(yf.view(row, year))
+  if {yf.view(row, y).get("state") for y in yf.synced_years(row)} & grp.UNAVAILABLE:
+    return "unavailable"
+  years = range(max(year, row.get("registered_year") or year), 2027)
+  return "ready" if all(yf.view(row, y).get("last_synced_at") for y in years) else "waiting"
+
+
+class OldGroups:
+  """common.groups with window_state swapped for one side's old rule (both handlers share the module)."""
+
+  def __init__(self, rule):
+    self.window_state = rule
+
+  def __getattr__(self, name):
+    return getattr(grp, name)
+
+
+def test_the_positive_control_the_old_rules_diverge(api, chart, monkeypatch):
+  monkeypatch.setattr(api, "grp", OldGroups(old_api_rule))
+  monkeypatch.setattr(chart, "grp", OldGroups(old_builder_rule))
+  found = divergences(api, chart)
+  semantic = [
+    (step, year, all_) for step, year, all_, got, want in found if (got[0], got[3]) != (want[0], want[3])
+  ]
+  # hidden in 2019 only: the old builder read every synced year, the api only the window's
+  assert ("history", 2023, True) in semantic
+  # a visit re-syncing the current year: the old api's re-sync clause dropped group-only members
+  assert ("resync", 2023, True) in semantic and ("resyncing", 2023, True) in semantic
 
 
 def test_the_counts_say_what_the_page_shows(api, chart):
