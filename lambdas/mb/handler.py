@@ -128,9 +128,9 @@ def _error_code(e):
 class Deps:
   """Everything a run touches, so tests can pass fakes. from_env() builds the real ones."""
 
-  def __init__(self, *, sqs, ddb, lambda_, mb, lastfm_client, env, index=None, clock=time.time,
+  def __init__(self, *, sqs, ddb, mb, lastfm_client, env, index=None, clock=time.time,
                mono=time.monotonic, sleep=time.sleep):  # fmt: skip
-    self.sqs, self.ddb, self.lambda_, self.mb, self.lastfm = sqs, ddb, lambda_, mb, lastfm_client
+    self.sqs, self.ddb, self.mb, self.lastfm = sqs, ddb, mb, lastfm_client
     self.env, self.index, self.clock, self.mono, self.sleep = env, index, clock, mono, sleep
 
   @classmethod
@@ -147,7 +147,6 @@ class Deps:
     return cls(
       sqs=boto3.client("sqs"),
       ddb=boto3.client("dynamodb"),
-      lambda_=boto3.client("lambda"),
       mb=musicbrainz.Client(musicbrainz.user_agent(UA_VERSION, contact)),
       lastfm_client=lastfm.Client(key),
       env=env,

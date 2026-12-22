@@ -342,7 +342,7 @@ def run_line(handlers, aws):
   before = chart_of(aws)
 
   clock = Clock()
-  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
                       clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
   aws.take("mb")
   mb_h.handler({}, Context(clock), mb_deps)
@@ -361,7 +361,7 @@ def dump_answer(handlers, aws, i, tracks=10, at=NOW):
     "artist_key": a, "title_key": t, "artist": artist, "album": album, "mbid": "",
     "dump_tracks": {"rg_mbid": f"rg-{i}", "tracks": tracks, "type": "Album"}})}])  # fmt: skip
   clock = Clock()
-  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
                       clock=lambda: at, mono=clock, sleep=lambda s: None)  # fmt: skip
   aws.take("mb")
   mb_h.handler({}, Context(clock), mb_deps)
@@ -459,7 +459,7 @@ def test_a_group_chart_of_the_year_fills_in_when_its_counts_land(handlers):
   assert before["pending_top"] == 1 and before["pending"] == 2  # 3 in the top, 180 in the tail
 
   clock = Clock()
-  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
                       clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
   aws.take("mb")
   mb_h.handler({}, Context(clock), mb_deps)
@@ -514,7 +514,7 @@ def test_a_group_visit_to_a_new_window_gets_its_chart(handlers):
   meta, _ = api_h.groups_store.load(api_deps, "crew")
   assert api_h._create_window(api_deps, "crew", meta, YEAR, False, NOW + 120) is False
   clock = Clock()
-  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
                       clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
   aws.take("mb")
   mb_h.handler({}, Context(clock), mb_deps)

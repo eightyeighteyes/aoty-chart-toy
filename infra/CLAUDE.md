@@ -50,7 +50,8 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
   destination); `chart-fifo-dlq.fifo` + `dlq-chart` is the only chart DLQ. `CHART_FUNCTION` and the
   `lambda:InvokeFunction` grants on chart (api, sync, mb) went with AOTY-149, after v1.14.0 was in prod
   (prod's apply runs before its code upload, so they had to outlive AOTY-144's release). The api's `Deps`
-  has no Lambda client. `test_the_async_chart_path_is_retired` guards it.
+  has no Lambda client. `test_the_async_chart_path_is_retired` guards it. mb's role lost its last invoke
+  grant (the AOTY-58 self-ARN) and `Deps.lambda_` with AOTY-167; sync's invoke of mb stays.
 - **Lambda's `AsyncEventAge` is in milliseconds**, unlike SQS ages (seconds). AOTY-41 found the
   `chart-event-age` threshold written as 1800, meaning 1.8 s. That alarm went with AOTY-144; mb's
   async metrics still use milliseconds.
