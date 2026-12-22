@@ -569,6 +569,33 @@ def test_without_a_chart_function_nothing_is_poked(h):
   assert out["written"] == 1 and deps.lambda_.invokes == []
 
 
+# ---- no invoke grant, no Lambda client (AOTY-167) ------------------------------------------------
+
+
+def _role_block(text, name, after):
+  """The statements of one function's role in functions.tf: from `name = [` to the next role `after`."""
+  return text.split(f"\n    {name} = [")[1].split(f"\n    {after} = [")[0]
+
+
+def test_the_mb_role_has_no_invoke_grant_while_syncs_still_grants_mb(h):
+  fn = (Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf").read_text()
+  sync, mb = _role_block(fn, "sync", "mb"), _role_block(fn, "mb", "chart")
+  # Positive control: the same slicing finds sync's poke grant and, for chart, card's, so an empty or
+  # mis-sliced block can't make the mb assertion pass.
+  assert "lambda:InvokeFunction" in sync and 'function:${local.prefix}-mb"' in sync
+  chart = fn.split("\n    chart = [")[1].split("\n    ]\n")[0]
+  assert "lambda:InvokeFunction" in chart and 'function:${local.prefix}-card"' in chart
+  assert "sqs:SendMessage" in mb and "dynamodb:BatchWriteItem" in mb  # it is the mb block
+  assert "lambda:InvokeFunction" not in mb, "mb invokes nothing (AOTY-58 removed its self-invoke)"
+
+
+def test_mb_deps_has_no_lambda_client(h):
+  with pytest.raises(TypeError):
+    h.Deps(sqs=None, ddb=None, lambda_=None, mb=None, lastfm_client=None, env={})
+  deps = h.Deps(sqs=None, ddb=None, mb=None, lastfm_client=None, env={})
+  assert not hasattr(deps, "lambda_")
+
+
 # ---- track counts for any year (AOTY-36) -------------------------------------------------------
 
 
