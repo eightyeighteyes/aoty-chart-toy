@@ -596,3 +596,14 @@ def test_a_late_chart_is_watched_not_called_a_failure(tmp_path):
     "fv.LATE_MAX_MS" in first
     and "if (Date.now() < lateUntil) { schedule(fv.CHECKING_SLOW_MS); return true; }" in first
   )
+
+
+def test_a_page_with_no_chart_keeps_its_remembered_theme(tmp_path):
+  # AOTY-157: with no chart the stored theme is unknown, not the default. themeForPage must repaint the
+  # remembered one and must not write the default over it, or a light page flashes dark on every reload
+  # while its chart is made.
+  js = (bs.SRC / "app.js").read_text()
+  fn = _fn(js, "themeForPage")
+  unknown = fn[fn.index("if (unknown)") : fn.index("themePick.setSaved(chart &&")]
+  assert "themePick.setSaved(null)" in unknown and "themePick.recall(target)" in unknown
+  assert "remember(" not in unknown
