@@ -485,6 +485,17 @@ def test_an_old_untrusted_hit_is_used_for_a_past_year():
   assert (out.stats["index_old_trusted"], out.stats["index_untrusted"]) == (1, 1)
 
 
+def test_index_only_counts_the_answers_no_live_search_made():
+  """AOTY-163: AlbumsResolved includes index-only answers, so the lane's live rate is
+  (AlbumsResolved - index_only) / RunSeconds. Trusted hits, final misses and old hits count; a live
+  search (even one the index's untrusted hit then answers) doesn't."""
+  assert past(FakeMB(), lambda a: None, {2019}).stats["index_only"] == 1  # a final miss
+  assert past(FakeMB(), lambda a: hit("2015", trusted=False, type_="EP"), {2019}).stats["index_only"] == 1
+  assert past(FakeMB(), lambda a: hit("2019"), {2019}).stats["index_only"] == 1  # a trusted hit
+  assert past(FakeMB(), lambda a: None, {2026}).stats["index_only"] == 0  # searched live
+  assert resolve([msg("Artist", "X")], FakeMB()).stats["index_only"] == 0  # no index at all
+
+
 def test_an_untrusted_hit_newer_than_any_year_played_or_too_recent_goes_live():
   for hit_year, years in (("2022", {2019, 2021}), ("2025", {2025})):  # played before it; under 2 years old
     mb = FakeMB()
