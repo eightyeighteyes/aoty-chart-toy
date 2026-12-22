@@ -135,6 +135,14 @@
   $("home-link").addEventListener("click", homeClick);
   $("home-link").addEventListener("auxclick", homeClick);
 
+  // The footer's "support kamp" link (AOTY-111), counted with no params, middle-click included.
+  const supportClick = e => {
+    if (e.type === "auxclick" && e.button !== 1) return;
+    track("event", "support_click");
+  };
+  $("support-link").addEventListener("click", supportClick);
+  $("support-link").addEventListener("auxclick", supportClick);
+
   function cover(a, cls) {
     if (a.art) return `<img class="${cls}" src="${esc(a.art)}" alt="" loading="lazy" `
         + `data-fallbacks="${esc(a.fallbacks.join(" "))}" data-artist="${esc(a.artist)}">`;

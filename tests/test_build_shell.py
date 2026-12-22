@@ -368,6 +368,25 @@ def test_one_footer_on_every_page_with_the_credits(tmp_path):
   assert {"https://www.last.fm/", "https://musicbrainz.org/", "https://coverartarchive.org/"} <= in_footer
 
 
+def test_the_footer_links_to_support_kamp_without_third_party_code(tmp_path):
+  # AOTY-111: a plain link, not Buy Me a Coffee's script, font or iframe.
+  bs.build(BASE, out=tmp_path / "web")
+  html = (tmp_path / "web" / "index.html").read_text()
+  p = _Links()
+  p.feed(html)
+  in_footer = {href for href, tags, _ in p.links if "footer" in tags}
+  assert "https://www.buymeacoffee.com/88eyes" in in_footer
+  tag = re.search(r'<a [^>]*href="https://www\.buymeacoffee\.com/88eyes"[^>]*>', html).group(0)
+  assert 'target="_blank"' in tag and 'id="support-link"' in tag
+  rel = re.search(r'rel="([^"]*)"', tag).group(1).split()
+  assert "noopener" in rel and "noreferrer" in rel
+  assert "support kamp" in html
+  for third_party in ("cdnjs.cloudflare.com", "fonts.googleapis.com/css?family=Cookie", "bmc-button"):
+    assert third_party not in html
+  assert not re.search(r"<script[^>]+src=[^>]*buymeacoffee", html)
+  bs.check_csp(html)
+
+
 class _Mains(HTMLParser):
   """Each <main>'s attributes, and the id of the main each <h1> sits in."""
 

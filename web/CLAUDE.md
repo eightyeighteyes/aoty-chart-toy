@@ -21,6 +21,15 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   - Last.fm's API terms (read 2026-11-23): no Last.fm logo or marks without written approval
     (7.1), and its brand-guidelines page is a 404, so the credit is text. Open questions on
     artwork, commercial use and publicity are AOTY-44; album links to Last.fm are AOTY-43.
+- **Support link** (AOTY-111): "💿 support kamp" in the credits footer, a plain `<a id="support-link">` to
+  `buymeacoffee.com/88eyes` (new tab, `noopener noreferrer`, `referrerpolicy="no-referrer"`), on every page.
+  - It borrows Buy Me a Coffee's button look (black outline and text, fill `#7c87da`) but none of its
+    widget: no script (the CSP allows none), no font, no iframe.
+  - **The fill is fixed, never `--kamp`**: black on a light theme's `--kamp` (#4c55b8) is ~3:1.
+    `web/test/support_link.test.mjs` checks 4.5:1 on every theme.
+  - `.credits a.support-link` outranks `.credits a`; hover and focus restate the text colour, and
+    `text-shadow: none` keeps the aurora's halo off black text.
+  - Counted as `support_click` (no params; click and middle-click).
 - Voice: lowercase, short, warm; explain waits plainly; never snarky about taste; no hype.
   - **No "gen AI" flourishes** (user, AOTY-113, 2026-11-30). "your 2026, pressed to wax", "the albums
     you actually lived with, pressed into a chart" and "charts are pressing right now" were cut. The
