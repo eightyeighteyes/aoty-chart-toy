@@ -1776,7 +1776,8 @@ def test_each_run_starts_with_an_empty_cache(h):
   s3, ddb = group_world()
   h.handler({"group": GROUP}, None, Deps(s3, ddb))
   h.handler({"group": GROUP}, None, Deps(s3, ddb))
-  assert ddb.requested.count(key("A", "Shared")) == 2  # once per run, never carried over
+  # Once per run: each Deps is a new container, which keeps nothing from another (AOTY-169).
+  assert ddb.requested.count(key("A", "Shared")) == 2
 
 
 def test_a_run_that_raises_still_drops_its_cache(h, monkeypatch):
@@ -1812,6 +1813,113 @@ def test_an_item_landing_mid_run_is_left_pending_and_the_pending_pass_heals_it(h
   assert out["groups_pending_built"] >= 1
   assert key("N", "New") not in s3.json(SECOND_PENDING)["keys"]
   assert "New" in [a["album"] for a in s3.json(SECOND_CHART)["albums"]]
+
+
+# ---- settled items kept across runs in a warm container (AOTY-169) -----------------------------------
+#
+# One Deps is one container: production's handler keeps its Deps in a module global.
+
+
+def group_albums(s3, loc=GROUP_CHART):
+  return [a["album"] for a in s3.json(loc)["albums"]]
+
+
+def test_a_second_run_in_the_same_container_reads_no_settled_item_again(h, capsys):
+  s3, ddb = group_world()
+  deps = Deps(s3, ddb)
+  h.handler({"group": GROUP}, None, deps)
+  ddb.requested.clear()
+  out = h.handler({"group": GROUP}, None, deps)
+  assert out["built"] == 1 and ddb.requested == []  # main read both again
+  assert out["items_fetched"] == 0 and out.get("items_kept") == 2
+  assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]).get("items_kept") == 2
+  assert deps.item_cache is None  # the run's own cache is still dropped (AOTY-150)
+
+
+def test_a_key_the_lanes_poke_names_is_read_again(h):
+  # A re-check moves "Mine" to 2025. The lane's poke names the key: the builder evicts it, and the
+  # next build reads the new year. An unnamed settled key is still kept.
+  s3, ddb = group_world()
+  deps = Deps(s3, ddb)
+  h.handler({"group": GROUP}, None, deps)
+  assert "Mine" in group_albums(s3)
+  ddb.albums[key("B", "Mine")]["year"] = 2025
+  out = h.handler({"pending": True, "keys": [key("B", "Mine")]}, None, deps)
+  assert out.get("items_evicted") == 1
+  ddb.requested.clear()
+  h.handler({"group": GROUP}, None, deps)
+  assert ddb.requested == [key("B", "Mine")]
+  assert "Mine" not in group_albums(s3)
+
+
+def test_a_flush_poke_reads_everything_again(h):
+  s3, ddb = group_world()
+  deps = Deps(s3, ddb)
+  h.handler({"group": GROUP}, None, deps)
+  h.handler({"pending": True, "flush": True}, None, deps)
+  ddb.requested.clear()
+  h.handler({"group": GROUP}, None, deps)
+  assert sorted(ddb.requested) == sorted([key("A", "Shared"), key("B", "Mine")])
+
+
+def test_an_item_kept_longer_than_the_ttl_is_read_again(h):
+  s3, ddb = group_world()
+  deps = Deps(s3, ddb)
+  h.handler({"group": GROUP}, None, deps)
+  ddb.albums[key("B", "Mine")]["year"] = 2025  # a change no poke named (a lost poke)
+  ttl = getattr(h, "ITEM_TTL_S", 3600)
+  deps.clock = lambda: NOW + ttl - 1
+  ddb.requested.clear()
+  h.handler({"group": GROUP}, None, deps)
+  assert ddb.requested == [] and "Mine" in group_albums(s3)  # within the TTL: kept
+  deps.clock = lambda: NOW + ttl + 1
+  h.handler({"group": GROUP}, None, deps)
+  assert sorted(ddb.requested) == sorted([key("A", "Shared"), key("B", "Mine")])
+  assert "Mine" not in group_albums(s3)
+
+
+def test_undated_and_counting_keys_are_read_by_every_run_and_land(h):
+  # Only settled items are kept: a key with no item, and a dated item still waiting on its count, are
+  # what the pending pass waits on, so every run reads them again, even a keyless scheduled poke.
+  s3, ddb = FakeS3(), FakeDDB()
+  s3.put_store({("A", "Known"): 9, ("B", "Waiting"): 4, ("C", "Counting"): 6})
+  ddb.add_album("A", "Known")
+  ddb.add_album("C", "Counting")
+  del ddb.albums[key("C", "Counting")]["tracks"]
+  ddb.users["alice"] = {"username": "alice"}
+  deps = Deps(s3, ddb)
+  h.handler({"username": "alice", "requested_at": NOW - 5}, None, deps)
+  assert s3.json(PENDING)["keys"] == [key("B", "Waiting")]
+  assert s3.json(PENDING)["tracks"] == [key("C", "Counting")]
+  ddb.add_album("B", "Waiting")
+  ddb.albums[key("C", "Counting")]["tracks"] = 8
+  deps.clock = lambda: NOW + 60
+  ddb.requested.clear()
+  out = h.handler({"pending": True}, None, deps)
+  assert out["built"] == 1
+  assert key("A", "Known") not in ddb.requested  # settled: kept
+  assert {key("B", "Waiting"), key("C", "Counting")} <= set(ddb.requested)
+  chart = s3.json(CHART)
+  assert {"Known", "Waiting", "Counting"} <= {a["album"] for a in chart["albums"]}
+  assert s3.json(PENDING)["keys"] == [] and s3.json(PENDING)["tracks"] == []
+
+
+def test_a_cold_container_reads_everything(h):
+  s3, ddb = group_world()
+  h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  ddb.requested.clear()
+  out = h.handler({"group": GROUP}, None, Deps(s3, ddb))
+  assert (
+    sorted(ddb.requested) == sorted([key("A", "Shared"), key("B", "Mine")]) and out.get("items_kept", 0) == 0
+  )
+
+
+def test_the_kept_items_are_capped_oldest_first(h, monkeypatch):
+  monkeypatch.setattr(h, "KEPT_MAX", 1, raising=False)
+  s3, ddb = group_world()
+  deps = Deps(s3, ddb)
+  h.handler({"group": GROUP}, None, deps)
+  assert list(getattr(deps, "kept_items", {})) == [key("B", "Mine")]  # read after "Shared"
 
 
 def test_the_chart_builder_has_a_scheduled_pending_pass(h):
