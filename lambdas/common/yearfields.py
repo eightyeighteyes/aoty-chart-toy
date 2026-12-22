@@ -51,7 +51,7 @@ def view(row, year):
   """The row as one year sees it: the account's fields, plus that year's under their plain names.
 
   Other years' fields are left out, so code written for one sync (api_core.stage, decide_sync,
-  status, groups.member_state) reads the year it's given and nothing else.
+  status, groups.window_state) reads the year it's given and nothing else.
   """
   out = {k: v for k, v in row.items() if not _is_year_field(k)}
   for name in YEAR_FIELDS:

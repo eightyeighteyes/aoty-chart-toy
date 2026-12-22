@@ -861,13 +861,14 @@ def _skip_word(row, now):
 
 def _needs_sync(rows, members, year, all_, now):
   """True when a visit to this window would have someone to sync (AOTY-158): a member the visit doesn't
-  skip who has a listening year of the window that hasn't synced yet. The same readiness `group_get`
-  counts, so the page's "N of M still loading" and this agree."""
+  skip who has a listening year of the window that hasn't synced yet. The same rule `group_get` counts and
+  the chart builder ranks by (groups.window_state, AOTY-160), so the page's "N of M still loading" and this
+  agree."""
   for m in members:
     row = rows.get(m) or {"username": m}
     if _skip_word(row, now):
       continue
-    if any(grp.member_state(v) == "waiting" for v in _window_views(row, year, all_, now)):
+    if grp.window_state(row, year, all_, now) == "waiting":
       return True
   return False
 
@@ -881,15 +882,17 @@ def group_get(deps, slug, year=None, all_=False):
   # Every year the window can read, before each member's registration floor (AOTY-137): their own
   # years are a subset, worked out per row below.
   rows = _get_users(deps, members, years=core.listening_years(year, all_, now, None))
-  # A member is ready for (year, all) when every listening year the window reads is (AOTY-122), and
-  # syncing while any of them is queued or running (AOTY-55), so the page knows to look again.
-  ready = syncing = 0
+  # Each member's state for the window is the chart builder's own rule (groups.window_state, AOTY-160):
+  # ready, waiting or unavailable, so the page's "N of M still loading" (waiting of ready + waiting) is the
+  # chart's. syncing: any of their window's years queued or running (AOTY-55), so the page looks again.
+  counts = {"ready": 0, "waiting": 0, "unavailable": 0}
+  syncing = 0
   for m in members:
-    views = _window_views(rows.get(m, {}), year, all_, now)
-    ready += all(grp.member_state(v) == "ready" for v in views)
-    syncing += any(core.decide_sync(v, now, 0) == "in_progress" for v in views)
+    row = rows.get(m, {})
+    counts[grp.window_state(row, year, all_, now)] += 1
+    syncing += any(core.decide_sync(v, now, 0) == "in_progress" for v in _window_views(row, year, all_, now))
   out = {"id": slug, "name": meta.get("name", ""), "owner": meta.get("owner"), "members": members,
-         "ready": ready, "total": len(members), "syncing": syncing}  # fmt: skip
+         **counts, "total": len(members), "syncing": syncing}  # fmt: skip
   # The group's finished charts (AOTY-142): a still-checking page offers one. Its index entries' ready,
   # set at build time; never a stale one.
   out["complete"] = sorted(
@@ -1317,7 +1320,7 @@ def _get_user(deps, name):
   return _from_item(out.get("Item") or {})
 
 
-# What groups.member_state and decide_sync read, as the default year's attributes (AOTY-117).
+# What groups.window_state and decide_sync read, as the default year's attributes (AOTY-117).
 _BATCH_YEAR_FIELDS = ("state", "sync_finished_at", "chart_built_at", "sync_requested_at", "sync_started_at")
 RETRIES = 4
 
@@ -1329,7 +1332,7 @@ PROJECT_MAX_YEARS = 8
 
 
 def _get_users(deps, names, full=False, years=None):
-  """{name: row} for the users rows that exist, with the fields groups.member_state and decide_sync
+  """{name: row} for the users rows that exist, with the fields groups.window_state and decide_sync
   read for each of `years` (default: the default year), plus registered_year (whole rows when full,
   for request_sync, or past PROJECT_MAX_YEARS years). BatchGetItem (at most 25 names, under its 100),
   retrying unprocessed keys. Eventually consistent: a group visit's rows may be a moment old, and

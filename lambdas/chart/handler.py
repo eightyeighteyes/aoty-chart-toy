@@ -892,17 +892,6 @@ def _rebuild_pending_group(deps, group_id, totals, context=None):
       _bump(totals, "groups_pending_built")
 
 
-def _window_state(row, year, now):
-  """A member's state for a since-release group chart (AOTY-122): unavailable when any year's sync
-  found the account gone or hidden; ready once every listening year from max(year, registration)
-  to now has synced at least once; waiting otherwise."""
-  states = {yf.view(row, y).get("state") for y in yf.synced_years(row)}
-  if states & {"not_found", "private"}:
-    return "unavailable"
-  years = _listening_years(row, year, now)
-  return "ready" if all(yf.view(row, y).get("last_synced_at") for y in years) else "waiting"
-
-
 def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, totals=None, all_=False):
   """One group chart, (year, all) (AOTY-122), from its ready members' plays (group_core). False for
   no such group, or when the chart already covers requested_at, or (for a member's build)
@@ -915,9 +904,10 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   second already has the member's plays. A visit that syncs 25 members then costs a few group
   builds, not 25. A build that started in the same second may have read the old store: it rebuilds.
 
-  The group is the groups table's partition (common/groups.py, AOTY-48). Members whose sync
-  hasn't finished are counted as waiting; not_found or private ones as unavailable
-  (groups.member_state, which the api's ready count shares).
+  The group is the groups table's partition (common/groups.py, AOTY-48). Each member's state for
+  the window is groups.window_state (AOTY-160), the rule GET api/groups/<id> counts with: members
+  with a listening year whose first sync hasn't finished are waiting, not_found or private ones
+  unavailable. A ready member with no store for the year (a sync that ended in error) waits too.
 
   chart_built_at is stamped with the chart_requested_at read before the build, not the time it
   ends: a member change made while a 25-member build runs must not count as built.
@@ -957,7 +947,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     if not USERNAME_RE.match(member):
       continue
     row = _get_user(deps, member)
-    state = _window_state(row, year, now) if all_ else grp.member_state(yf.view(row, year))
+    state = grp.window_state(row, year, all_, now)
     if row.get("earliest_year") is not None:
       floors.append(row["earliest_year"])  # the group's floor is its members' (AOTY-116)
     if state != "ready":

@@ -126,7 +126,11 @@ h1 .year {
   opacity: 0; transition: opacity .25s;
 }
 .banner.show { opacity: 1; }
-.banner #banner-msg { color: var(--ink); font-weight: 500; }
+.banner #banner-msg, .banner #banner-shown { color: var(--ink); font-weight: 500; }
+/* In line (AOTY-160): #banner-shown shows this poll's place; the live region still speaks, unseen. */
+.banner #banner-msg.quiet {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
 @media (prefers-reduced-motion: reduce) { .banner { transition: none; } }
 /* A repaint after a sync keeps everything still. */
 .no-anim .card, .no-anim .row { animation: none; }

@@ -121,25 +121,36 @@
 
   // While watching the chart after an edit. watch = {since: ms, before: generated_at of the
   // chart on screen when the edit was made, or null}; group = GET api/groups/<id> ({ready,
-  // total}) or null; chart = the latest chart.json or null. Returns {state, line}:
+  // waiting, unavailable, total}) when this refresh fetched it, else null; chart = the latest
+  // chart.json or null; count = group.loadingCount(chart, group), the refresh's one count, which the
+  // sub line shows too (AOTY-160; worked out the same way here when not given). Returns {state, line}:
   //   rebuilding  the builder hasn't written a newer chart yet
-  //   loading     it has, but members' first syncs are still running
+  //   loading     it has, but members' first syncs are still running ("" while the api says
+  //               everyone's in and the chart hasn't caught up: keep watching, say nothing)
   //   done        everyone's in: stop watching
   //   timeout     stop watching quietly (the regular refresh carries on)
-  function rebuild(watch, group, chart, now) {
+  function rebuild(watch, group, chart, now, count) {
     const age = now - watch.since;
     const rebuilt = !!chart && chart.generated_at !== watch.before;
-    const total = group ? group.total : 0;
-    const left = group ? Math.max(0, group.total - group.ready) : 0;
     if (!rebuilt) {
       return age > REBUILD_FOR_MS ? {state: "timeout", line: ""} : {state: "rebuilding", line: "rebuilding the chart…"};
     }
-    if (left > 0 || (chart.waiting || 0) > 0) {
+    const c = count || countOf(chart, group);
+    if (c.waiting > 0 || (chart.waiting || 0) > 0) {
       if (age > LOADING_FOR_MS) return {state: "timeout", line: ""};
-      const n = left || chart.waiting;
-      return {state: "loading", line: `${n} of ${total || n} still loading`};
+      return {state: "loading", line: c.waiting > 0 ? `${c.waiting} of ${c.of} still loading` : ""};
     }
     return {state: "done", line: ""};
+  }
+
+  // group.js's loadingCount, for a caller that passes no count: the api's waiting of ready + waiting when
+  // it has them, else the chart's.
+  function countOf(chart, group) {
+    if (group && Number.isFinite(group.waiting) && Number.isFinite(group.ready)) {
+      return {waiting: group.waiting, of: group.ready + group.waiting};
+    }
+    const waiting = chart.waiting || 0;
+    return {waiting, of: chart.members.length + waiting};
   }
 
   // What the remove dialog says: an owner removing themselves keeps the group.

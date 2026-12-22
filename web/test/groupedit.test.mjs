@@ -87,21 +87,28 @@ test("only the owner edits, member or not", () => {
 
 test("a rebuild is watched until the chart is newer and everyone's in", () => {
   const watch = {since: 0, before: "2026-11-24T10:00:00Z"};
-  const old = {generated_at: "2026-11-24T10:00:00Z", waiting: 0};
-  const fresh = {generated_at: "2026-11-24T10:01:00Z", waiting: 0};
-  assert.deepEqual(rebuild(watch, {ready: 3, total: 3}, old, 5000), {state: "rebuilding", line: "rebuilding the chart…"});
-  assert.deepEqual(rebuild(watch, {ready: 3, total: 3}, null, 5000).state, "rebuilding");
-  assert.deepEqual(rebuild(watch, {ready: 2, total: 4}, fresh, 5000), {state: "loading", line: "2 of 4 still loading"});
-  assert.deepEqual(rebuild(watch, {ready: 4, total: 4}, {...fresh, waiting: 1}, 5000).state, "loading");
-  assert.deepEqual(rebuild(watch, {ready: 4, total: 4}, fresh, 5000), {state: "done", line: ""});
+  const old = {generated_at: "2026-11-24T10:00:00Z", members: ["a", "b", "c"], waiting: 0};
+  const fresh = {generated_at: "2026-11-24T10:01:00Z", members: ["a", "b", "c"], waiting: 0};
+  const info = (ready, waiting, unavailable = 0) => ({ready, waiting, unavailable, total: ready + waiting + unavailable});
+  assert.deepEqual(rebuild(watch, info(3, 0), old, 5000), {state: "rebuilding", line: "rebuilding the chart…"});
+  assert.deepEqual(rebuild(watch, info(3, 0), null, 5000).state, "rebuilding");
+  // M is ready + waiting: an unavailable member is never "still loading" (AOTY-160)
+  assert.deepEqual(rebuild(watch, info(2, 2, 1), fresh, 5000), {state: "loading", line: "2 of 4 still loading"});
+  assert.deepEqual(rebuild(watch, info(4, 0), {...fresh, waiting: 1}, 5000), {state: "loading", line: ""});
+  assert.deepEqual(rebuild(watch, null, {...fresh, waiting: 1}, 5000), {state: "loading", line: "1 of 4 still loading"});
+  assert.deepEqual(rebuild(watch, info(4, 0), fresh, 5000), {state: "done", line: ""});
+  // an api answer from before AOTY-160 (no waiting): the chart's count
+  assert.deepEqual(rebuild(watch, {ready: 2, total: 4}, fresh, 5000), {state: "done", line: ""});
 });
 
 test("a first chart counts as rebuilt, and watching ends quietly", () => {
   const watch = {since: 0, before: null};
-  assert.equal(rebuild(watch, {ready: 1, total: 1}, {generated_at: "x"}, 1).state, "done");
-  assert.equal(rebuild(watch, {ready: 1, total: 1}, null, ge.REBUILD_FOR_MS + 1).state, "timeout");
-  assert.equal(rebuild(watch, {ready: 0, total: 1}, {generated_at: "x"}, ge.REBUILD_FOR_MS + 1).state, "loading");
-  assert.equal(rebuild(watch, {ready: 0, total: 1}, {generated_at: "x"}, ge.LOADING_FOR_MS + 1).state, "timeout");
+  const chart = {generated_at: "x", members: ["a"], waiting: 0};
+  const loading = {generated_at: "x", members: [], waiting: 1};
+  assert.equal(rebuild(watch, {ready: 1, waiting: 0, total: 1}, chart, 1).state, "done");
+  assert.equal(rebuild(watch, {ready: 1, waiting: 0, total: 1}, null, ge.REBUILD_FOR_MS + 1).state, "timeout");
+  assert.equal(rebuild(watch, {ready: 0, waiting: 1, total: 1}, loading, ge.REBUILD_FOR_MS + 1).state, "loading");
+  assert.equal(rebuild(watch, {ready: 0, waiting: 1, total: 1}, loading, ge.LOADING_FOR_MS + 1).state, "timeout");
 });
 
 test("an owner removing themselves is told they keep the group", () => {

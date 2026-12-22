@@ -112,7 +112,8 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
 - **One poller per group page**, with a generation counter checked after every await. A rename
   moves the slug, and a stale loop for the old id would paint "there's no group here".
 - **A rebuilt chart isn't a ready one:** after an edit, the banner follows `GET api/groups/<id>`
-  (`ready`/`total`) and the chart's `waiting`, not only `generated_at` (`groupedit.rebuild`).
+  and the chart's `waiting`, not only `generated_at` (`groupedit.rebuild`). Its count is the sub line's
+  since AOTY-160 (below, "One loading count").
 - **Refusals are mapped by the body's `error` first:** a 404 is both "unknown user" and "no such
   group". Ownership is `group.owner`, not membership: an owner who removed themselves still owns it.
 - Live regions: only the banner speaks on its own; the rest answer the visitor's own action
@@ -1092,6 +1093,27 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
 - The timer is checked against `groupGen`, cleared with the window (`showWindow`), and a retry that falls due
   in a hidden tab waits for `visibilitychange`. `test_build_shell` has the wiring guard.
 - Not handled here: `paused` (pause_syncs) carries no wait, so it changes nothing, as before.
+
+## One loading count, one caller number (AOTY-160, 2026-12-22)
+
+- **The group banner and the sub line show the same "N of M still loading" on every refresh.** They used to
+  read different sources and rules (the api's `total - ready` against the chart's `waiting`: "14 of 22" beside
+  "10 of 18"). The backend now has one rule (`lambdas/CLAUDE.md`, "One readiness rule").
+  - `group.loadingCount(chart, info)` → `{waiting, of}`: `info` is `GET api/groups/<id>`'s answer **when this
+    refresh fetched it** (`groupLive` in app.js; null otherwise), else the chart's. **M = ready + waiting**, as
+    `loadingLine` always had it: unavailable members (gone, hidden) are in neither. An answer with no numeric
+    `waiting` (an api from before) uses the chart's.
+  - `loadingLine(chart, wait, count)` and `groupedit.rebuild(watch, info, chart, now, count)` take that count.
+    When the api says nobody's waiting but the chart still has `waiting` > 0, the sub line says nothing and
+    the edit watch keeps going (line "") until the chart catches up.
+  - `groupLive` is set in `refreshGroup` before anything paints, and cleared by `showWindow` and a rename.
+    AOTY-158's `stranded = current.waiting > 0` is unchanged. `test_build_shell` has the wiring guard.
+- **The caller number is one number** on the request line, the banner and the tab title, on every poll
+  (`firstvisit.callerBanner`, `tabTitle` now formats `#1,234` like the request line). The banner's visible
+  words are `#banner-shown` (`aria-hidden`); `#banner-msg` stays the one live region and keeps makeQueue's
+  once-a-minute text, visually hidden (`.quiet`) while in line. `say(msg, detail, shown)`.
+- Not changed: a year switched in place starts a new `makeQueue`, so its number can go up.
+- Preview: `serve_shell.py`, `group/full-house/2020/all` while it loads; `caller*` for the queue.
 
 ## Page — design decisions
 

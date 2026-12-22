@@ -270,7 +270,8 @@
   // page's one (AOTY-24), so the offer appears quietly.
   function pendingSpan(chart) {
     const wait = visitWait ? grp.waitLine(visitWait, Date.now()) : "";  // a refused visit's turn (AOTY-158)
-    const loading = chart.kind === "group" ? [grp.loadingLine(chart, wait)].filter(Boolean) : [];
+    // The refresh's one count (AOTY-160): the same N of M the banner's rebuild line shows.
+    const loading = chart.kind === "group" ? [grp.loadingLine(chart, wait, loadingNow(chart))].filter(Boolean) : [];
     const span = document.createElement("span");
     span.className = "pending";
     if (nudge && chart.pending_top > 0) {
@@ -1181,11 +1182,17 @@
 
   // The banner: #banner-msg is the page's one polite live region and changes only with the
   // stage; the counts beside it change on every poll and are hidden from screen readers.
-  function say(msg, detail = "") {
-    const box = $("banner"), live = $("banner-msg");
+  // shown (AOTY-160): words to show instead of msg, hidden from screen readers, while msg keeps speaking
+  // visually hidden. In line, msg is the place announced at most once a minute and shown is this poll's,
+  // the number the request line and the tab title carry.
+  function say(msg, detail = "", shown = "") {
+    const box = $("banner"), live = $("banner-msg"), seen = $("banner-shown");
     if (live.textContent !== msg) live.textContent = msg;
+    live.classList.toggle("quiet", !!shown);
+    seen.textContent = shown;
+    seen.hidden = !shown;
     $("banner-detail").textContent = detail;
-    box.classList.toggle("show", !!msg);
+    box.classList.toggle("show", !!(msg || shown));
   }
 
   // wait_abandoned (AOTY-28): the stage a first visit was still waiting in when the page went away,
@@ -1291,8 +1298,9 @@
       if (s.stage === "idle") { gaveUp(); stop(""); return true; }
       waitingStage = s.stage;
       const {live, detail, percent} = progress(s);
-      // In line, the banner carries the place (announced at most once a minute); after, progress.
-      if (position) say(place.live, ""); else say(live, detail);
+      // In line, the banner shows this poll's place, the request line's and the title's (AOTY-160), and
+      // announces it at most once a minute; after, progress.
+      if (position) say(place.live, "", fv.callerBanner(position)); else say(live, detail);
       document.title = fv.tabTitle(baseTitle, position, percent);
       delay = fv.queuedPollMs(s) ?? Math.min(Math.round(delay * 1.5), POLL_MAX_MS);
       schedule(delay);
@@ -1509,6 +1517,11 @@
   // tab was hidden. All three are per window: showWindow clears them with the generation.
   let visitWait = null, visitTimer = null, visitDue = null;
   let createW = null;  // grp.createWatch's state after this visit asked for the window's chart (AOTY-136)
+  // GET api/groups/<id>'s answer when the latest refresh fetched it, else null (AOTY-160): the banner and the
+  // sub line both show loadingNow's "N of M still loading", the api's then, else the chart's waiting. Cleared
+  // with the window (showWindow) and a rename, so a count never outlives the window it was read for.
+  let groupLive = null;
+  const loadingNow = chart => grp.loadingCount(chart, groupLive);
   // A group page's own clock for the still-checking offer (AOTY-142): it polls while pending anyway, so it
   // only needs when the top started being checked, and reads the group's finished windows at most every
   // CHECKING_SLOW_MS (a 25-member read; never folded into the 60 s loop).
@@ -1603,6 +1616,7 @@
     const info = needInfo ? await loadGroupInfo(id) : groupInfo;
     if (gen !== groupGen) return;
     if (info !== undefined) groupInfo = info;
+    groupLive = needInfo && info ? info : null;  // this refresh's count source, before anything paints
     if (groupInfo === null && !current) {
       clearBackground();  // AOTY-96
       state("there's no group here", "check the link you were given.", false);
@@ -1632,7 +1646,7 @@
     showGroupTools(first);
     let next = null;
     if (watch) {
-      const r = ge.rebuild(watch, groupInfo, chart || null, Date.now());
+      const r = ge.rebuild(watch, groupLive, chart || null, Date.now(), chart ? loadingNow(chart) : null);
       if (r.state === "done" || r.state === "timeout") { watch = null; say(""); } else { say(r.line); next = GROUP_WATCH_MS; }
     }
     if (next === null && chart && (chart.waiting || chart.pending)) next = GROUP_REFRESH_MS;
@@ -2046,6 +2060,7 @@
       clearTimeout(visitTimer);  // a refused visit's retry belongs to the window it was for (AOTY-158)
       visitWait = visitDue = null;
       watch = null;
+      groupLive = null;  // the old window's members' count (AOTY-160)
       refreshGroup().then(() => { if (groupInfo !== null) visitSync(); });
     } else {
       heading(h1.dataset.name, w.year, h1.dataset.user || undefined);
@@ -2903,6 +2918,7 @@
       if (moved) {
         // The group moved: the old id's chart is deleted, so nothing may read it again.
         groupGen++;
+        groupLive = null;  // read for the old id (AOTY-160)
         groupId = out.id;
         // The theme moved with it (the meta carries it): follow it, keeping a pick not yet saved.
         themePick.followRename(out.id);
