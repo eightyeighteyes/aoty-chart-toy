@@ -1554,6 +1554,34 @@ def test_a_member_resyncing_a_year_only_a_group_built_stays_ready(h):
   assert (out["ready"], out["waiting"], out["unavailable"], out["syncing"]) == (1, 0, 0, 1)
 
 
+def test_a_visit_skips_the_members_the_status_calls_unavailable_for_the_window(h):
+  """AOTY-166: bob is hidden in 2026 only. The 2025 window reads 2025 alone, so the count says ready and the
+  visit syncs him; hidden in 2025 itself, both say unavailable. _skip_word used to read every year."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  _done(d.ddb.rows["alice"], 2025)
+  _done(d.ddb.rows["bob"], 2025)
+  d.ddb.rows["bob"]["state"] = "private"  # the default year (2026): outside the 2025 window
+  status = call(h, d, "GET", "groups/g?year=2025", user=None)[1]
+  assert (status["ready"], status["unavailable"]) == (2, 0)
+  body = _visit_window(h, d, 2025)[1]
+  assert body["members"].get("private", 0) == 0
+  assert queued_names(d) == ["alice", "bob"]
+
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  _done(d.ddb.rows["alice"], 2025)
+  _done(d.ddb.rows["bob"], 2025)
+  d.ddb.rows["bob"]["state_2025"] = "private"
+  status = call(h, d, "GET", "groups/g?year=2025", user=None)[1]
+  assert (status["ready"], status["unavailable"]) == (1, 1)
+  body = _visit_window(h, d, 2025)[1]
+  assert body["members"].get("private") == 1
+  assert queued_names(d) == ["alice"]
+
+
 def test_group_status_counts_waiting_and_unavailable_members(h):
   d = deps(h)
   d.ddb.seed("g", "alice", ["alice", "bob", "carol", "dave"])

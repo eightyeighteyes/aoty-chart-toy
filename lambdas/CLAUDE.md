@@ -547,7 +547,7 @@ Notes:
     the chart from the 8 members already in).
   - When the plain refusal is `spacing`, `group_sync` reads the rows (`_get_users`, whole rows, reused by
     the visit if it goes ahead) and waives the spacing if `_needs_sync`: a member the visit doesn't skip
-    (`_skip_word`: not_found, private, blocked) has a listening year of the window that hasn't synced
+    (`_skip_word`: not_found, private in the window's years, blocked) has a listening year of the window that hasn't synced
     (`groups.window_state` "waiting", the readiness `GET api/groups/<id>` counts). The **hourly cap and the
     window's own cooldown still hold**, so the bound is 3 windows an hour, no longer 3 spread 20 minutes
     apart; a window with everything in still waits out the spacing.
@@ -575,6 +575,12 @@ Notes:
   - **A hidden year outside the window no longer makes a member unavailable** there: the builder read every
     synced year's state, the api only the window's, and both now read the window's (the AOTY-122 "whatever
     the year" rule narrowed to what both sides can see).
+  - **The visit's skip reads the same years (AOTY-166).** `_skip_word(row, year, all, now)` judges
+    not_found/private by the window's listening years, the rule `window_state` calls unavailable, so a visit
+    skips exactly the members the page counts unavailable; `blocked` (opted out of group adds) is its only
+    extra. It used to read every synced year plus the default's, so a member hidden only outside the window
+    was ready to the count yet skipped. Now that member is synced for this window (a lean sync that re-finds
+    their state). Test: `test_a_visit_skips_the_members_the_status_calls_unavailable_for_the_window`.
   - **A ready member with no store for the window ranks with no plays (AOTY-168).** A sync that ended hidden
     (`not_found`/`private`) writes `sync_finished_at` and saves no store. Re-syncing, that year is ready to
     `window_state`, so `build_group` gives the member an empty store (`merge_stores([], year)`) rather
