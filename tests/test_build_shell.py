@@ -240,6 +240,17 @@ def test_the_make_your_own_form_sits_under_the_chart_before_the_groups_prompt(tm
   assert js.count("bindLookup(") == 4  # the definition, the intro's, the error states', and this one
 
 
+def test_every_chart_fetch_names_a_year():
+  # AOTY-126: the builder no longer writes the yearless data/users/<u>/chart.json or
+  # data/groups/<slug>/chart.json, so the page must never fall back to them.
+  js = (bs.SRC / "app.js").read_text()
+  fetches = re.findall(r"fetch\(`\$\{BASE\}data/(?:users|groups)/[^`]*`", js)
+  assert len(fetches) == 2, fetches  # loadChart and loadGroup
+  for f in fetches:
+    assert "${windowPath(w)}/chart.json" in f, f
+  assert not re.search(r"data/(?:users|groups)/\$\{[^}]+\}/chart\.json", js)
+
+
 def test_app_js_never_needs_the_analytics_script():
   # An ad blocker can drop kampstats.js: app.js falls back to a no-op, never a TypeError.
   js = (bs.SRC / "app.js").read_text()

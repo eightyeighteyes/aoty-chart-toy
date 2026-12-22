@@ -1,7 +1,7 @@
 // The user page (AOTY-21), ported from M0's build_page.py PAGE_SCRIPT.
 //
 // kamp.fm serves this shell for every path under the base (AOTY-15), so routing happens here:
-//   <base>user/<name>   fetch <base>data/users/<lowercased name>/chart.json and render it
+//   <base>user/<name>   fetch <base>data/users/<lowercased name>/<year>[/all]/chart.json and render it
 //   anything else       a username box (AOTY-23 replaces it with the intro page)
 // The CSP allows no inline script and no inline handlers, so everything lives in this file
 // and the cover fallback is an event listener, not an onerror attribute.
@@ -606,14 +606,10 @@
   }
 
   // The user's chart.json for the route's year and window (AOTY-119's paths): the chart, null when
-  // there's none yet (404), or throws. The default year's listened chart falls back to the legacy
-  // data/users/<u>/chart.json, which charts built before AOTY-119 have until rebuild_charts runs.
+  // there's none yet (404), or throws. Every chart has a year in its path (AOTY-126).
   async function loadChart(lower) {
     const w = routeWindow();
-    let res = await fetch(`${BASE}data/users/${lower}${windowPath(w)}/chart.json`, {cache: "no-cache"});
-    if (res.status === 404 && !w.all && w.year === YEAR) {
-      res = await fetch(`${BASE}data/users/${lower}/chart.json`, {cache: "no-cache"});
-    }
+    const res = await fetch(`${BASE}data/users/${lower}${windowPath(w)}/chart.json`, {cache: "no-cache"});
     if (res.status === 404) return null;
     const chart = res.ok ? await res.json() : null;
     if (!chart || chart.version !== CHART_VERSION || chart.username !== lower) throw new Error("bad chart");
@@ -1457,8 +1453,7 @@
 
   // ---- group pages (AOTY-51) ---------------------------------------------------------------
   //   <base>group/<id>/<year>[/all]   fetch <base>data/groups/<id>/<year>[/all]/chart.json
-  //   (lambdas/chart/group_core.py; AOTY-122), the default listened chart falling back to the
-  //   legacy <base>data/groups/<id>/chart.json for charts built before it.
+  //   (lambdas/chart/group_core.py; AOTY-122). Every chart has a year in its path (AOTY-126).
   // Everyone's rankings come from the chart; picking a member re-ranks in group.js and is kept
   // in ?user= (replaceState, matched in any casing, unknown = everyone), as in M0.
 
@@ -1504,10 +1499,9 @@
 
   async function loadGroup(id) {
     const w = routeWindow();
-    let res = await fetch(`${BASE}data/groups/${id}${windowPath(w)}/chart.json`, {cache: "no-cache"});
-    const missing = r => r.status === 404 || r.status === 403;  // S3 behind CloudFront answers 403 for a missing key
-    if (missing(res) && !isPastPage()) res = await fetch(`${BASE}data/groups/${id}/chart.json`, {cache: "no-cache"});
-    if (missing(res)) return null;
+    const res = await fetch(`${BASE}data/groups/${id}${windowPath(w)}/chart.json`, {cache: "no-cache"});
+    // S3 behind CloudFront answers 403 for a missing key
+    if (res.status === 404 || res.status === 403) return null;
     const chart = res.ok ? await res.json() : null;
     if (!grp.valid(chart, id)) throw new Error("bad chart");
     return chart;

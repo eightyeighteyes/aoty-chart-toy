@@ -34,7 +34,7 @@ flowchart LR
   subgraph aws["AWS, one stack per environment"]
     apigw["HTTP API"]
     api["api Lambda"]
-    siteb[("site bucket<br/>shell, data/users/*/chart.json")]
+    siteb[("site bucket<br/>shell, data/users/*/&lt;year&gt;/chart.json")]
     storeb[("store bucket<br/>users/*/YEAR/weeks.json.gz")]
     users[("users table<br/>sync state, progress")]
     guard[("guard table<br/>per-IP and per-owner counts, queue tickets")]
@@ -177,7 +177,7 @@ sequenceDiagram
   V->>CF: GET /toys/aoty/user/Alice
   CF->>S3: static shell (every page path serves index.html)
   S3-->>V: HTML, then hashed CSS and JS
-  V->>CF: GET data/users/alice/chart.json (lowercased)
+  V->>CF: GET data/users/alice/2026/chart.json (lowercased; the route's year and window)
   CF->>S3: chart.json
   alt chart exists (return visit)
     S3-->>V: 200: paint the chart, URL rewritten to Last.fm's casing
@@ -285,7 +285,7 @@ sequenceDiagram
   API-)CB: {"group", "requested_at"} (via the chart queue)
   API-->>O: 201 {member, sync: queued | cooldown | in_progress | paused | not_queued}
   CB->>G: meta + members (consistent): chart_built_at covers requested_at? skip
-  CB->>S3: data/groups/<id>/chart.json, then its og.html (link preview, AOTY-85)
+  CB->>S3: data/groups/<id>/<year>/chart.json, then its og.html (link preview, AOTY-85)
   CB->>G: chart_built_at = the chart_requested_at it read first
   O->>API: DELETE api/groups/<id>
   API->>G: one transaction: meta (owner, count unchanged) and every member item
@@ -445,9 +445,9 @@ and the next day's run starts over.
 | `guard` table | api (`ip#` new-name sets, `adds#` per-owner member-add sets (AOTY-53), the `queue` item's `joined` and burnt `started`), sync (`started`, `first_syncs`, `first_sync_seconds`) | api (limit, queue position, wait) |
 | `users` table | api (`queued`, `sync_requested_at`, `queue_ticket`, `not_found` rows with `expires_at`, the owner's `theme` and `theme_set_at` (AOTY-65), `background` (a new user's random start, then the owner's) and `background_set_at` (AOTY-96)), sync (state, progress, `preview`, `sync_finished_at`, `display_name`; removes `queue_ticket`), chart builder (`chart_built_at`, `chart_pending`, `chart_plays`, `chart_albums`, `chart_hits`; removes `preview` once a chart ranks anything); api's `block_group_adds` (AOTY-49, `PUT me/settings`, which may create the row) | api (status, cooldown, a group's ready count, blocked adds), chart builder |
 | `groups` table (AOTY-48) | api (meta and member items, in transactions; a visit's `sync_requested_at`; the owner's `theme` and `theme_set_at` on meta, AOTY-76; `background` and `background_set_at`, random at create, AOTY-96), chart builder (`chart_built_at`, `chart_read_at` only), `tools/beta_group.py` | api (reads, `by_owner`, `by_member` for AOTY-49's memberships), chart builder (members, `by_member`) |
-| site bucket `data/users/*/chart.json` | chart builder (builds, and theme and background restyles) | browsers, through CloudFront; chart builder (a restyle reads it, AOTY-65) |
-| site bucket `data/groups/*/chart.json` | chart builder (writes, deletes, and theme and background restyles) | browsers, through CloudFront; chart builder (a restyle reads it, AOTY-76) |
-| site bucket `data/users/*/og.html`, `data/groups/*/og.html` (AOTY-85) | chart builder (every build; a group's delete) | link-preview bots, through CloudFront: kamp-site's shell function sends them there |
+| site bucket `data/users/*/<year>[/all]/chart.json` (no yearless copy since AOTY-126) | chart builder (builds, and theme and background restyles) | browsers, through CloudFront; chart builder (a restyle reads it, AOTY-65); uptime |
+| site bucket `data/groups/*/<year>[/all]/chart.json` | chart builder (writes, deletes, and theme and background restyles) | browsers, through CloudFront; chart builder (a restyle reads it, AOTY-76) |
+| site bucket `data/users/*/[<year>[/all]/]og.html`, `data/groups/*/…/og.html` (AOTY-85) | chart builder (every build; a group's delete); the yearless one is the default chart's | link-preview bots, through CloudFront: kamp-site's shell function sends them there (a bare path to the yearless one) |
 | site bucket `data/users/*/og.png`, `data/groups/*/og.png` (AOTY-91) | card Lambda (when the chart builder asks); chart builder (a group's delete) | link-preview bots, through og.html's `og:image` |
 | site bucket `index.html`, `assets/*` | CD (`scripts/build_shell.py`) | browsers, through CloudFront |
 | mb-hot / mb-cold | sync; index build (re-checks, mb-cold only); track counts job (`dump_tracks`, mb-cold only) | mb lane |
@@ -495,7 +495,7 @@ sequenceDiagram
   end
   CB->>ST: weeks.json.gz
   CB->>AT: BatchGet every played album
-  CB->>S3: data/users/u/chart.json (Cache-Control no-cache)
+  CB->>S3: data/users/u/<year>[/all]/chart.json (Cache-Control no-cache)
   CB->>CARD: invoke (RequestResponse) {chart, key}: card Lambda draws the #1 share card (AOTY-91)
   CARD->>S3: data/users/u/og.png
   CARD-->>CB: {ok, key} (or a reason: then og.html keeps the bare cover)
@@ -529,7 +529,7 @@ sequenceDiagram
   API->>U: SET theme, theme_set_at (only if the row exists)
   API-)CB: {"username": u, "restyle": true} (via the chart queue)
   CB->>U: theme, chart_built_at (the row, never the event)
-  CB->>S3: get data/users/u/chart.json
+  CB->>S3: get data/users/u/<year>[/all]/chart.json (each indexed chart)
   CB->>S3: put it back with "theme" (Cache-Control no-cache)
   V->>S3: chart.json (through CloudFront)
   V->>V: paint it in the owner's theme ("album of the year": colours from the #1 cover, read in the browser)
@@ -541,7 +541,7 @@ applies comes from the owner as free text.
 
 A group's theme (AOTY-76) takes the same path with `POST api/groups/<id>/theme`: the owner check
 (`group.owner`) and the write are one conditional update on the group's meta item, and the chart
-Lambda's `{"group": id, "restyle": true}` copies the meta's theme into `data/groups/<id>/chart.json`.
+Lambda's `{"group": id, "restyle": true}` copies the meta's theme into each `data/groups/<id>/<year>[/all]/chart.json`.
 A rename copies the meta, theme included; a theme saved during a rename cancels its transaction,
 which retries with the new value.
 

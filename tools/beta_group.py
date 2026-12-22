@@ -35,6 +35,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "lambdas"))
 
 from common import groups as grp  # noqa: E402
+from common.config import default_year  # noqa: E402
 
 REGION = "us-east-1"
 BASES = {"prod": "/toys/aoty/", "staging": "/toys/aoty-staging/", "sandbox": "/toys/aoty-sandbox/"}
@@ -176,7 +177,8 @@ def build(args):
 
 
 def show(args):
-  key = f"{BASES[args.env].lstrip('/')}data/groups/{args.id}/chart.json"
+  # The default year's listened chart: there's no yearless chart.json since AOTY-126.
+  key = f"{BASES[args.env].lstrip('/')}data/groups/{args.id}/{default_year(time.time())}/chart.json"
   out = subprocess.run(
     ["aws", "s3", "cp", f"s3://kamp-aoty-{args.env}-site/{key}", "-", "--region", REGION],
     check=True, capture_output=True, text=True,

@@ -103,7 +103,7 @@ def test_latecovers_paints_tiles_then_the_same_chart_with_covers_while_idle(ss):
 
 
 def test_the_returning_preview_still_walks_its_stages(ss, tmp_path):
-  chart = tmp_path / "alice" / "chart.json"
+  chart = tmp_path / "alice" / "2026" / "chart.json"  # the default year's (AOTY-126: no yearless path)
   seen = [ss.fake_status(T0, T0 + e, chart)["stage"] for e in range(15)]
   assert seen[0] == "queued" and "reading" in seen and "building" in seen and seen[-1] == "idle"
   assert ss.fake_status(T0, T0 + 10, chart)["new_plays"] == 42
@@ -131,15 +131,20 @@ def test_refusal_names_answer_like_the_api(ss):
 def test_the_preview_theme_route_answers_like_the_api(ss, tmp_path):
   import json
 
-  f = tmp_path / "users" / "alice" / "chart.json"
-  f.parent.mkdir(parents=True)
-  f.write_text(json.dumps(ss.sample_chart("alice")))
+  # The per-year charts the page reads (AOTY-126): a restyle reaches every one, as the builder's does.
+  f = tmp_path / "users" / "alice" / "2026" / "chart.json"
+  past = tmp_path / "users" / "alice" / "2020" / "all" / "chart.json"
+  for p in (f, past):
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps(ss.sample_chart("alice")))
 
   def theme(method, name, body, signed_in):
     return ss.fake_style(method, name, body, signed_in, tmp_path, "theme")
 
   ok = theme("POST", "alice", {"theme": "beach-house"}, "alice")
   assert ok[0] == 200 and json.loads(f.read_text())["theme"] == "beach-house"
+  assert json.loads(past.read_text())["theme"] == "beach-house"
+  assert not (tmp_path / "users" / "alice" / "chart.json").exists()
   theme("POST", "alice", {"theme": "poster"}, "alice")
   assert "theme" not in json.loads(f.read_text())
   assert theme("POST", "alice", {"theme": "kamp"}, None)[0] == 401
@@ -153,7 +158,7 @@ def test_the_preview_background_route_answers_like_the_api(ss, tmp_path):
   # AOTY-96: the sample starts with borealis, as a new page does; none takes it away.
   import json
 
-  f = tmp_path / "users" / "alice" / "chart.json"
+  f = tmp_path / "users" / "alice" / "2026" / "chart.json"
   f.parent.mkdir(parents=True)
   f.write_text(json.dumps(ss.sample_chart("alice")))
   assert json.loads(f.read_text())["background"] == "borealis"

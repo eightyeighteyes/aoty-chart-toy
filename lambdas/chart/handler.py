@@ -33,7 +33,8 @@ Requests:
 A build:
   1. Loads s3://$STORE_BUCKET/users/<u>/<year>/weeks.json.gz (no store: nothing to build).
   2. BatchGets the albums items for every key the user played this year.
-  3. Writes s3://$SITE_BUCKET/$SITE_PREFIX/data/users/<u>/chart.json with Cache-Control no-cache,
+  3. Writes s3://$SITE_BUCKET/$SITE_PREFIX/data/users/<u>/<year>[/all]/chart.json with Cache-Control
+     no-cache (no yearless copy since AOTY-126),
      and users/<u>/<year>/chart_pending.json (the keys still pending) in the store bucket.
   4. Sets chart_built_at and chart_pending on the users row, then writes the link preview.
   5. Looks up album.getInfo covers for shown albums whose scrobbles carried none (cached in
@@ -193,8 +194,7 @@ def handler(event, context, deps=None):
 
 def _dispatch(deps, event, totals, context):
   """One chart request's work. Never emits: that's once per run."""
-  # An event's year, or the default year (AOTY-116). Until charts have per-year paths (AOTY-119)
-  # there's one chart per user or group, and it's the default year's.
+  # An event's year, or the default year (AOTY-116).
   year = int(event.get("year") or default_year(int(deps.clock())))
   if event.get("group"):
     group_id = str(event["group"])
@@ -283,8 +283,8 @@ def _guarded(deps, username, totals, fn):
 # through now, summed). Candidates are albums dated X either way. Each has its own path,
 # data/users/<u>/<X>[/all]/chart.json, with og.html and og.png beside it, and an entry in the user's
 # index, users/<u>/charts.json: {year, all, built_at, read_at (ms), pending, stale?, card_stale?}.
-# The default year's listened chart is also written at the legacy data/users/<u>/chart.json until
-# the page (AOTY-118) and kamp-site (AOTY-121) move to the per-year paths.
+# The legacy data/users/<u>/chart.json is gone (AOTY-126). The default year's listened chart still
+# gets the legacy og.html and og.png, because kamp-site's bot rewrite of a bare user/<name> reads them.
 
 TIME_MARGIN_MS = 60_000  # leave this much of the Lambda's time when starting another build
 _DRAW = object()  # _put_preview's "draw a card" (rather than one already drawn, or None)
@@ -580,7 +580,7 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, 
     chart["covers_pending"] = True
   is_default = chart_id == (default_year(now), False)
   new = chart_id not in index
-  _put_user_chart(deps, username, chart_id, chart, is_default)
+  _put_user_chart(deps, username, chart_id, chart)
   # The pending pass rebuilds when an undated key gets an item, or a counting key a count (AOTY-124):
   # at once for a "top" one, later for the cold tail (AOTY-139). Top: undated and counting keys among
   # the chart's top keys (what sync sent to mb-hot), as pending_top counts them (AOTY-141).
@@ -627,7 +627,7 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, 
     # refetches when the stamp passes its chart's generated_at (whole seconds).
     now2 = max(int(deps.clock()), now + 1)
     chart, _ = assemble(now2)
-    _put_user_chart(deps, username, chart_id, chart, is_default)  # the object before the status
+    _put_user_chart(deps, username, chart_id, chart)  # the object before the status
     if all_:
       _update_user(deps, username, {f"all_built_at_{year}": now2})
     else:
@@ -641,21 +641,18 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, 
   return True
 
 
-def _put_user_chart(deps, username, chart_id, chart, is_default):
-  """chart.json at the chart's path, and for the default chart the legacy path too, until the page and
-  kamp-site use the per-year ones."""
+def _put_user_chart(deps, username, chart_id, chart):
+  """chart.json at the chart's path. There's no yearless copy since AOTY-126: nothing reads it."""
   prefix, (year, all_) = deps.env.get("SITE_PREFIX", ""), chart_id
   _put_json(
     deps, deps.env["SITE_BUCKET"], chart_key(prefix, username, year, all_), chart, CacheControl="no-cache"
   )
-  if is_default:
-    _put_json(deps, deps.env["SITE_BUCKET"], chart_key(prefix, username), chart, CacheControl="no-cache")
 
 
 def _put_user_previews(deps, username, chart_id, chart, is_default, totals, card=_DRAW):
   """The chart's og.html (and the default chart's legacy one). One card serves both of the default
-  chart's pages: it's drawn at the legacy og.png, which kamp-site's bots already read. card=None
-  writes the bare cover without drawing."""
+  chart's pages: it's drawn at the legacy og.png. The legacy og.html stays (AOTY-126) while
+  kamp-site's bare user/<name> bot rewrite reads it. card=None writes the bare cover without drawing."""
   prefix, (year, all_) = deps.env.get("SITE_PREFIX", ""), chart_id
   if is_default:
     card = _put_preview(deps, og_key(prefix, username), og.user_page, chart, totals, card)
@@ -670,25 +667,21 @@ def _user_page(per_year):
 
 def restyle(deps, username, context=None):
   """Copy the users row's theme (AOTY-65) and background (AOTY-96) into every published chart of
-  the user (AOTY-119), and the legacy path. False when nothing changed.
+  the user (AOTY-119). False when nothing changed.
 
   They come from the row, never the event: requests repeat and can arrive out of order, so a late
   one for an older pick must not undo a newer one. Nothing is rebuilt. A chart's preview card is
   redrawn only for a new theme (it's in the theme's colours, AOTY-91; a background is never drawn
-  on it), while time allows; the rest are marked card_stale for the pending pass."""
+  on it), while time allows; the rest are marked card_stale for the pending pass. The default chart's
+  card is always drawn, at the legacy og.png, and serves its per-year page and the legacy og.html
+  that kamp-site's bare-path bots still read (AOTY-126: there's no legacy chart.json to restyle)."""
   row = _get_user(deps, username)
   index = _load_index(deps, username, row)
   if not index:
     return False
   prefix, changed = deps.env.get("SITE_PREFIX", ""), False
-  # The legacy path first: the default chart's one card is drawn there and serves its per-year page.
-  default, legacy_card = (default_year(int(deps.clock())), False), _DRAW
-  legacy = _restyle_published(deps, chart_key(prefix, username), row.get("theme"), row.get("background"))
-  if legacy is not None:
-    changed = True
-    if legacy[1]:
-      legacy_card = _put_preview(deps, og_key(prefix, username), og.user_page, legacy[0])
-  for chart_id in sorted(index):
+  default = (default_year(int(deps.clock())), False)
+  for chart_id in sorted(index, key=lambda c: (c != default, c)):  # the default chart first
     restyled = _restyle_published(deps, chart_key(prefix, username, *chart_id), row.get("theme"),
                                   row.get("background"))  # fmt: skip
     if restyled is None:
@@ -697,9 +690,10 @@ def restyle(deps, username, context=None):
     chart, theme_changed = restyled
     if not theme_changed:
       continue
-    card = legacy_card if chart_id == default else _DRAW
-    if card is not _DRAW or _time_left(context):
-      _put_preview(deps, og_key(prefix, username, *chart_id), _user_page(per_year=True), chart, None, card)
+    if chart_id == default:
+      _put_user_previews(deps, username, chart_id, chart, True, None)
+    elif _time_left(context):
+      _put_preview(deps, og_key(prefix, username, *chart_id), _user_page(per_year=True), chart)
     else:
       index[chart_id]["card_stale"] = True
   if changed:
@@ -747,19 +741,23 @@ def restyle_group(deps, group_id):
     return False
   prefix = deps.env.get("SITE_PREFIX", "")
   per_year = lambda c, o, b, card=None: og.group_page(c, o, b, card, per_year=True)  # noqa: E731
-  # The legacy path, then every indexed chart (AOTY-122). A group has a handful of charts, and each
-  # restyle is a read, a write and maybe a card, so they all go in one run.
-  done = False
-  windows = [(None, False, og.group_page)] + [(y, a, per_year) for (y, a) in sorted(_group_index(meta))]
-  for y, a, page in windows:
+  # Every indexed chart (AOTY-122), and the default one whatever the index says. A group has a handful
+  # of charts, and each restyle is a read, a write and maybe a card, so they all go in one run.
+  done, default = False, (default_year(int(deps.clock())), False)
+  for y, a in sorted(set(_group_index(meta)) | {default}):
     restyled = _restyle_published(
       deps, group_chart_key(prefix, group_id, y, a), meta.get("theme"), meta.get("background")
     )
     if restyled is None:
       continue
     chart, theme_changed = restyled
-    if theme_changed:
-      _put_preview(deps, group_og_key(prefix, group_id, y, a), page, chart)  # the card is in the theme
+    if theme_changed and (y, a) == default:
+      # The card is in the theme. The default chart's one card is drawn at the legacy og.png and serves
+      # the legacy og.html too, which kamp-site's bare-path bots still read (AOTY-126).
+      card = _put_preview(deps, group_og_key(prefix, group_id), og.group_page, chart)
+      _put_preview(deps, group_og_key(prefix, group_id, y, a), per_year, chart, None, card)
+    elif theme_changed:
+      _put_preview(deps, group_og_key(prefix, group_id, y, a), per_year, chart)
     done = True
   if done:
     log.info("group %s restyled", group_id)
@@ -989,10 +987,9 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     chart,
     CacheControl="no-cache",
   )
-  if is_default:  # the legacy path too, with its one card serving both pages (AOTY-119's rule)
-    _put_json(
-      deps, deps.env["SITE_BUCKET"], group_chart_key(prefix, group_id), chart, CacheControl="no-cache"
-    )
+  if is_default:
+    # The legacy og.html too, with its one card serving both pages (AOTY-119's rule): kamp-site's bare
+    # group/<slug> bot rewrite still reads it. No legacy chart.json since AOTY-126.
     card = _put_preview(deps, group_og_key(prefix, group_id), og.group_page, chart)
     _put_preview(deps, group_og_key(prefix, group_id, year, all_), per_year, chart, None, card)
     _stamp_group(deps, group_id, meta.get("chart_requested_at"), read_at)
@@ -1134,13 +1131,13 @@ def _window(year, all_):
 
 def chart_key(site_prefix, username, year=None, all_=False):
   """A user chart's path (AOTY-119): data/users/<u>/<year>[/all]/chart.json; with no year, the legacy
-  data/users/<u>/chart.json."""
+  data/users/<u>/chart.json, which nothing writes since AOTY-126."""
   return f"{site_prefix}data/users/{username}/{_window(year, all_)}chart.json"
 
 
 def group_chart_key(site_prefix, group_id, year=None, all_=False):
   """A group chart's path (AOTY-122): data/groups/<slug>/<year>[/all]/chart.json; with no year, the
-  legacy data/groups/<slug>/chart.json."""
+  legacy data/groups/<slug>/chart.json, which only a delete touches since AOTY-126."""
   return f"{site_prefix}data/groups/{group_id}/{_window(year, all_)}chart.json"
 
 

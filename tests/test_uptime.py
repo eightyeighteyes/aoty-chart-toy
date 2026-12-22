@@ -27,12 +27,13 @@ CHART = json.dumps({"version": 1, "rankings": {"track": [], "album": []}}).encod
 
 def test_urls_include_chart_only_with_a_user(mods):
   core, _ = mods
-  assert core.urls("https://kamp.fm/", BASE, None) == {
+  assert core.urls("https://kamp.fm/", BASE, None, 2026) == {
     "shell": "https://kamp.fm/toys/aoty-staging/",
     "health": "https://kamp.fm/toys/aoty-staging/api/health",
   }
-  assert core.urls("https://kamp.fm", BASE, "alice")["chart"] == (
-    "https://kamp.fm/toys/aoty-staging/data/users/alice/chart.json"
+  # The per-year path (AOTY-126): the legacy yearless chart.json is no longer written.
+  assert core.urls("https://kamp.fm", BASE, "alice", 2026)["chart"] == (
+    "https://kamp.fm/toys/aoty-staging/data/users/alice/2026/chart.json"
   )
 
 
@@ -57,7 +58,12 @@ def test_judge(mods, check, status, body, expected):
   assert core.judge(check, BASE, status, body) == expected
 
 
-def _deps(handler, answers, user="alice"):
+DEC_2026 = 1797724800.0  # 2026-12-20 00:00 UTC: the default year is 2026
+JAN_2027 = 1798934400.0  # 2027-01-03 00:00 UTC: still 2026 (the default turns over on Feb 1)
+FEB_2027 = 1801612800.0  # 2027-02-03 00:00 UTC: the default year is 2027
+
+
+def _deps(handler, answers, user="alice", now=DEC_2026):
   fetched = []
 
   def fetch(url):
@@ -68,7 +74,7 @@ def _deps(handler, answers, user="alice"):
     raise AssertionError(url)
 
   env = {"BASE_PATH": BASE, "AOTY_ENV": "staging"}
-  return handler.Deps(env=env, fetch=fetch, user=lambda: user, clock=lambda: 1.0), fetched
+  return handler.Deps(env=env, fetch=fetch, user=lambda: user, clock=lambda: now), fetched
 
 
 def _emf(capsys):
@@ -87,6 +93,43 @@ def test_all_up_emits_zero_failures(mods, capsys):
   assert out["failures"] == 0 and len(fetched) == 3
   line = _emf(capsys)
   assert (line["UptimeChecks"], line["UptimeFailures"], line["Environment"]) == (1, 0, "staging")
+
+
+def test_the_chart_check_reads_the_default_years_chart(mods, capsys):
+  _, handler = mods
+  for now, year in ((DEC_2026, 2026), (JAN_2027, 2026)):
+    deps, fetched = _deps(handler, GOOD, now=now)
+    assert handler.handler({}, None, deps)["failures"] == 0
+    assert [u for u in fetched if u.endswith("chart.json")] == [
+      f"https://kamp.fm/toys/aoty-staging/data/users/alice/{year}/chart.json"
+    ]
+
+
+@pytest.mark.parametrize("missing", [404, 403])
+def test_a_missing_default_year_falls_back_to_the_year_before(mods, capsys, missing):
+  # After Feb 1 the uptime user's new year has no chart until they sync it; last year's is settled.
+  _, handler = mods
+  answers = {"/2027/chart.json": (missing, b""), **GOOD}
+  deps, fetched = _deps(handler, answers, now=FEB_2027)
+  out = handler.handler({}, None, deps)
+  assert out["failures"] == 0 and out["results"]["chart"] is None
+  assert [u.rsplit("/users/", 1)[1] for u in fetched if u.endswith("chart.json")] == [
+    "alice/2027/chart.json",
+    "alice/2026/chart.json",
+  ]
+
+
+def test_a_broken_default_year_chart_does_not_fall_back(mods, capsys):
+  _, handler = mods
+  deps, fetched = _deps(handler, {**GOOD, "chart.json": (200, b"{}")}, now=FEB_2027)
+  assert handler.handler({}, None, deps)["results"]["chart"] == "no rankings"
+  assert sum(u.endswith("chart.json") for u in fetched) == 1
+
+
+def test_both_years_missing_fails_with_the_fallbacks_status(mods, capsys):
+  _, handler = mods
+  deps, _ = _deps(handler, {**GOOD, "chart.json": (404, b"")}, now=FEB_2027)
+  assert handler.handler({}, None, deps)["results"]["chart"] == "status 404"
 
 
 def test_failed_checks_are_counted_and_the_user_is_never_logged(mods, capsys, caplog):

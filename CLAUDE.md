@@ -164,9 +164,9 @@ There's no `TARGET_YEAR` any more (M0's `aoty.py`/`build_page.py` keep their own
 - **Nothing static names a year:** the shell's description and og tags are year-free (bots read
   them, and nothing deploys on Jan 1), the intro headline's year is filled from `year.introYear`,
   and `og-default.png` is year-free. `tools/serve_shell.py --now YYYY-MM-DD` previews another day.
-- **Until AOTY-119, there's one chart per user or group, at a path with no year.** Released alone,
-  the first sync after 2027-02-01 would replace each 2026 chart with an empty 2027 one. Don't ship
-  this to prod without AOTY-119 before then.
+- **Every chart has a year in its path** (`<id>/<year>[/all]/chart.json`, AOTY-119/122). The yearless
+  chart.json is gone (AOTY-126); only the default chart's legacy og.html and og.png are still written,
+  for kamp-site's bare-path bot rewrite. `tools/delete_legacy_charts.py` tidies the old files.
 
 ## MusicBrainz — hard-won lessons
 

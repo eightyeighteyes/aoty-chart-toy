@@ -32,7 +32,7 @@ Every resource is named `kamp-aoty-<env>-*` and tagged `Project=kamp-aoty`, `Env
 | mb lane (AOTY-19) | The mb Lambda has **reserved concurrency 1**: the one MusicBrainz client per environment. Async invoke config: max event age 1 h, no error retries (throttled starts are retried by Lambda anyway). `kamp-aoty-<env>-mb-backstop` is an EventBridge Scheduler schedule, every 5 minutes, that invokes it through the `…-mb-schedule` role. It's how a backlog's next run starts, because the lane never invokes itself (AOTY-58: a self-invoke chain hit Lambda's recursive loop detection). With both queues empty a run makes no MusicBrainz request (about 288 such runs a day, a few seconds each). |
 | Release index build (AOTY-20) | `kamp-aoty-<env>-index` ECS cluster (FARGATE_SPOT only) and task definition: 1 vCPU / 4 GB, x86_64 (Spot runs no ARM64), AWS's public `lambda/python:3.13` image pinned by digest, fetching its code from `s3://<store>/code/index.zip`. Runs in the default VPC's public subnets with a public IP and the default security group: no NAT. `…-index-daily` schedule at 06:15 UTC (off in sandbox) runs the exact revision Terraform made, through the `…-index-schedule` role. Logs in `/ecs/kamp-aoty-<env>-index`. See "Release index" below. |
 | DLQs | One per queue, 14-day retention, `maxReceiveCount` 5, redrive allowed only from its source. |
-| Chart builder (AOTY-21) | The chart Lambda has **reserved concurrency 1**, so builds never overlap and an older read can't overwrite a newer chart. Started from the chart queue (`kamp-aoty-<env>-chart.fifo`, AOTY-144), whose requests come from sync (`{"username", "requested_at"}`), mb (`{"pending": true}`), the api (`{"group", ...}`, AOTY-48) and the 10-minute pending schedule. It has no async invoke config since AOTY-145. See "Chart queue". Writes `<prefix>data/users/<u>/chart.json` (`Cache-Control: no-cache`) to the site bucket and `users/<u>/<year>/chart_pending.json` to the store. See "Charts" below. |
+| Chart builder (AOTY-21) | The chart Lambda has **reserved concurrency 1**, so builds never overlap and an older read can't overwrite a newer chart. Started from the chart queue (`kamp-aoty-<env>-chart.fifo`, AOTY-144), whose requests come from sync (`{"username", "requested_at"}`), mb (`{"pending": true}`), the api (`{"group", ...}`, AOTY-48) and the 10-minute pending schedule. It has no async invoke config since AOTY-145. See "Chart queue". Writes `<prefix>data/users/<u>/<year>[/all]/chart.json` (`Cache-Control: no-cache`; no yearless copy since AOTY-126) to the site bucket and `users/<u>/<year>/chart_pending.json` to the store. See "Charts" below. |
 | Uptime check (AOTY-27) | The `uptime` Lambda (60 s, 128 MB), started hourly by the `kamp-aoty-<env>-uptime` schedule (off in sandbox, which isn't on kamp.fm) through the `…-uptime-schedule` role. Fetches `kamp.fm<base>`, `<base>api/health` and the chart of the user in SSM `uptime_user`; EMF `UptimeChecks` / `UptimeFailures`. |
 | Alarms (AOTY-27) | CloudWatch alarms to the global `kamp-aoty-alerts` topic; see "Alarms". In prod, a metric filter on the API access log counts `ApiServerErrors-prod`. |
 | `api`, `sync`, `mb`, `chart`, `uptime` Lambdas | python3.13 / arm64. Created from a placeholder (which raises on SQS events, so it never deletes queue messages); CD deploys the real code. Roles at `/kamp-aoty/<env>/`, each with the env's permissions boundary. |
@@ -241,7 +241,9 @@ forecast passes $40. It isn't scoped to the `Project` tag, because kamp-site sha
 and a cost allocation tag only counts spend from the day it was activated.
 
 The uptime check's chart user, per env (a user with a chart; a String, so no username is in
-the repo; without it the chart check is skipped):
+the repo; without it the chart check is skipped). It reads that user's default-year chart,
+`data/users/<u>/<year>/chart.json`, and the year before when that's missing (after Feb 1, until the
+user syncs the new year; AOTY-126):
 
 ```sh
 aws ssm put-parameter --type String --name /kamp-aoty/prod/uptime_user --value '<username>' --overwrite
@@ -406,7 +408,7 @@ metrics, because each metric name costs about $0.30/month per env: query them in
 ## Charts (AOTY-21)
 
 After each sync the worker starts the chart Lambda, which writes
-`<prefix>data/users/<u>/chart.json`: the top 100 By Play (album plays, AOTY-63), covers with fallbacks
+`<prefix>data/users/<u>/<year>[/all]/chart.json`: the top 100 By Play (album plays, AOTY-63), covers with fallbacks
 (the scrobbles' Last.fm image or else `album.getInfo`'s, its other sizes, then the Cover Art
 Archive), and how many of the user's albums the mb lane hasn't answered yet. The getInfo
 answers are cached in the store's `users/<u>/<year>/chart_covers.json`. While any are pending, the mb lane's pokes rebuild the chart as they
@@ -419,8 +421,16 @@ queue (or use `tools/rebuild_charts.py`). Each send needs its own deduplication 
 aws sqs send-message --queue-url "$(aws sqs get-queue-url --queue-name kamp-aoty-staging-chart.fifo --query QueueUrl --output text)" \
   --message-group-id charts --message-deduplication-id "by-hand-$(date +%s)" \
   --message-body '{"username": "alice"}'
-aws s3 cp s3://kamp-aoty-staging-site/toys/aoty-staging/data/users/alice/chart.json -
+aws s3 cp s3://kamp-aoty-staging-site/toys/aoty-staging/data/users/alice/2026/chart.json -
 ```
+
+**Legacy files (AOTY-126).** Nothing writes or reads the yearless `data/users/<u>/chart.json` and
+`data/groups/<slug>/chart.json` any more. The default chart's legacy `og.html` and `og.png` are still
+written, because kamp-site's bot rewrite of a bare `user/<name>` or `group/<slug>` reads them. To
+delete the leftover chart.json files (harmless, so it's tidying): `tools/delete_legacy_charts.py
+--env <env>` (a dry run: check it reports 0 orphans), then again with `--yes` (prod asks for the env
+name typed back). An orphan (no `<default year>/chart.json` beside it) is kept: run
+`tools/rebuild_charts.py --env <env>` first. `--og` waits for kamp-site to stop reading the og files.
 
 Each run logs one EMF line: `ChartsBuilt`, `ChartsSkipped`, `ChartFailures`, `ChartSeconds`,
 `CoverLookups`, `LastfmCalls`, and the field `og_failed`.
@@ -444,7 +454,7 @@ failures count in the chart builder's `card_failed` field and the prod `card-err
 - Draw one by hand (the chart's own JSON in, og.png out):
 
   ```sh
-  aws s3 cp s3://kamp-aoty-staging-site/toys/aoty-staging/data/users/alice/chart.json /tmp/chart.json
+  aws s3 cp s3://kamp-aoty-staging-site/toys/aoty-staging/data/users/alice/2026/chart.json /tmp/chart.json
   jq -n --slurpfile c /tmp/chart.json '{chart: $c[0], key: "toys/aoty-staging/data/users/alice/og.png"}' > /tmp/event.json
   aws lambda invoke --function-name kamp-aoty-staging-card --cli-binary-format raw-in-base64-out \
     --payload file:///tmp/event.json /dev/stdout
@@ -463,14 +473,14 @@ they answer 503 `writes_off` and the page hides the picker.
 **Group themes (AOTY-76):** a group's owner saves with `POST api/groups/<id>/theme`, which sets
 `theme` and `theme_set_at` on the group's meta item (owner check in the same conditional update).
 The api then sends `{"group": "<id>", "restyle": true}`, which copies the meta's theme into
-`<prefix>data/groups/<id>/chart.json` without a build. The chart role reads `data/groups/*` for
+`<prefix>data/groups/<id>/<year>[/all]/chart.json` without a build. The chart role reads `data/groups/*` for
 this. Group restyles have no `chart_built_at` gate: a missing chart reads as AccessDenied (no
 ListBucket), which the restyle treats as nothing to do. Group builds carry the theme too, and a
 rename moves it with the meta. To restyle by hand, send the same payload. With `group_writes` off
 the route answers 503 `groups_unavailable`.
 
 **Group charts (AOTY-50):** the chart Lambda takes `{"group": "<id>", "requested_at"?}` and
-writes `<prefix>data/groups/<id>/chart.json` with M0's rules (`lambdas/chart/group_core.py`),
+writes `<prefix>data/groups/<id>/<year>[/all]/chart.json` with M0's rules (`lambdas/chart/group_core.py`),
 from the groups table (see "Groups"). After each member's own chart build it rebuilds their
 groups, so the group chart fills in as syncs finish. Members still on their first sync count as
 `waiting`; not_found and private ones as `unavailable`. `{"group": "<id>", "deleted": true}`
@@ -526,7 +536,7 @@ fake API: a 12 s pretend sync, and special names for the intro's errors (`nobody
 `throttled`) and for first visits (`newbie*`, the whole first-chart flow in about 40 s;
 `nothing*`, no albums from the year; `caller*`, a minute in line first; `crowded*`, throttled
 status polls that recover). To preview a real one, copy its
-`chart.json` to `data/shell_preview/users/<u>/chart.json` first, or use
+`chart.json` to `data/shell_preview/users/<u>/<year>/chart.json` first, or use
 `--proxy sandbox|staging|prod` for that environment's real API and data (real syncs).
 
 ## Guardrails (AOTY-26)
