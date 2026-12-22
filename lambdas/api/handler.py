@@ -852,11 +852,12 @@ def _window_views(row, year, all_, now):
   return [yf.view(row, y) for y in core.listening_years(year, all_, now, row.get("registered_year"))]
 
 
-def _skip_word(row, now):
-  """Why a group visit leaves this member alone (AOTY-60), or None. Last.fm doesn't know them or their
-  listening is hidden (any year's sync that found them so counts: it's the account's, not the year's), or
-  they opted out of group adds (AOTY-49). Their own page visit still syncs them."""
-  terminal = {s for s in (yf.view(row, y).get("state") for y in yf.synced_years(row) | {default_year(now)})}
+def _skip_word(row, year, all_, now):
+  """Why a group visit for (year, all_) leaves this member alone (AOTY-60), or None. Last.fm doesn't know
+  them or their listening is hidden, judged as groups.window_state does (AOTY-166): by the window's own
+  listening years, not_found/private (groups.UNAVAILABLE), so the visit skips exactly who the page counts
+  unavailable. Or they opted out of group adds (AOTY-49). Their own page visit still syncs them."""
+  terminal = {v.get("state") for v in _window_views(row, year, all_, now)}
   skip = next((s for s in ("not_found", "private") if s in terminal), None)
   return skip or ("blocked" if row.get("block_group_adds") else None)
 
@@ -868,7 +869,7 @@ def _needs_sync(rows, members, year, all_, now):
   agree."""
   for m in members:
     row = rows.get(m) or {"username": m}
-    if _skip_word(row, now):
+    if _skip_word(row, year, all_, now):
       continue
     if grp.window_state(row, year, all_, now) == "waiting":
       return True
@@ -979,7 +980,7 @@ def group_sync(deps, slug, info, year=None, all_=False):
   words = []
   for name in members:
     row = rows.get(name) or {"username": name}
-    skip = _skip_word(row, now)
+    skip = _skip_word(row, year, all_, now)
     if skip:
       words.append(skip)
       continue
