@@ -463,7 +463,9 @@ def test_a_window_reports_its_own_chart_totals_once_built_after_every_year():
   out = core.window_status(_window_years(), built_at=60, now=70, totals=totals)
   assert out["albums"] == {"checked": 100, "total": 120, "hits": 5}
   assert out["stage"] == "idle" and out["chart_built_at"] == 60
-  none = core.window_status(_window_years(), built_at=60, now=70, totals={"albums": 9, "pending": 0, "hits": 0})
+  none = core.window_status(
+    _window_years(), built_at=60, now=70, totals={"albums": 9, "pending": 0, "hits": 0}
+  )
   assert none["albums"] == {"checked": 9, "total": 9, "hits": 0}  # the page's "none": it's true here
 
 

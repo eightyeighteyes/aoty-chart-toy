@@ -1034,6 +1034,22 @@ def test_post_and_get_agree_on_a_since_release_windows_stage_when_its_chart_is_b
   assert post["chart_built_at"] == NOW - 10
 
 
+def test_a_windows_status_carries_its_own_charts_album_totals_in_get_and_post(h):
+  # AOTY-146: 2026 (the slowest) has a listened chart with nothing dated 2025; the window's chart has 2.
+  d = deps(h)
+  d.ddb.rows["alice"] = {
+    **_SINCE_RELEASE_ROW, "chart_albums": 30, "chart_pending": 0, "chart_hits": 0,
+    "all_built_at_2025": NOW - 10, "all_albums_2025": 40, "all_pending_2025": 4, "all_hits_2025": 2,
+  }  # fmt: skip
+  post, get, _ = _same_window_status(h, d, year=2025, all=1)
+  assert get["albums"] == {"checked": 36, "total": 40, "hits": 2}
+  assert post == get
+  # A row built before AOTY-146 has no window totals: none, never 2026's.
+  for k in ("all_albums_2025", "all_pending_2025", "all_hits_2025"):
+    del d.ddb.rows["alice"][k]
+  assert status(h, d, year=2025, all=1)[1]["albums"] == {"checked": None, "total": None, "hits": None}
+
+
 def test_post_and_get_agree_on_a_since_release_windows_stage_when_its_chart_is_not_built(h):
   d = deps(h)
   d.ddb.rows["alice"] = dict(_SINCE_RELEASE_ROW)

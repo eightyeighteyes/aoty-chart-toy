@@ -1280,6 +1280,20 @@ def test_listened_and_since_release_charts_count_the_right_years(h):
   assert ddb.users["alice"]["pending_charts"] == 0 and ddb.users["alice"]["all_built_at_2020"] == NOW
 
 
+def test_a_since_release_chart_writes_the_windows_own_album_totals(h):
+  # AOTY-146: the window status reads the window chart's totals, never a listened year's. Merged 2020..2026
+  # stores: three albums, one dated 2020 (B "Now" is 2026's), C undated (pending).
+  s3, ddb = history_world()
+  s3.put_store({("A", "X"): 4, ("C", "Unknown"): 3}, year=2020)
+  h.handler({"username": "alice", "year": 2020, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  row = ddb.users["alice"]
+  assert (row["all_albums_2020"], row["all_hits_2020"]) == (3, 1)
+  index = json.loads(s3.objects[("store", "users/alice/charts.json")])
+  entry = next(c for c in index["charts"] if (c["year"], c["all"]) == (2020, True))
+  assert row["all_pending_2020"] == entry["pending"] >= 1
+  assert "chart_albums_2020" not in row and "chart_albums" not in row  # no listened field touched
+
+
 def test_a_sync_of_a_year_rebuilds_the_charts_that_read_it_and_never_creates_others(h):
   s3, ddb = history_world()
   for chart in ({"year": 2020}, {"year": 2020, "all": True}):

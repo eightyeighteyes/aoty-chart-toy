@@ -596,8 +596,12 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, 
   ready = not chart.get("pending_top") and not chart.get("waiting_years") and bool(ranked)
   # The row before the previews, so the first paint never waits on the card Lambda (AOTY-152).
   if all_:
-    # The window's status reads this (api_core.window_status): building until it's newer.
-    _update_user(deps, username, {f"all_built_at_{year}": now, f"all_ready_{year}": ready})
+    # The window's status reads these (api_core.window_status): building until it's newer, and the
+    # window's own album totals (AOTY-146), as the listened chart_albums/_pending/_hits below.
+    _update_user(deps, username, {
+      f"all_built_at_{year}": now, f"all_ready_{year}": ready, f"all_albums_{year}": len(plays),
+      f"all_pending_{year}": pending, f"all_hits_{year}": core.year_hits(plays, items, year),
+    })  # fmt: skip
   else:
     # The status API (AOTY-22) reads these: new plays = sync's total - chart_plays (the same sum),
     # albums checked = chart_albums - chart_pending, hits = this year's albums found so far.

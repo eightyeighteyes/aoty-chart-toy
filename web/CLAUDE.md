@@ -75,6 +75,11 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   past the sync). Past 6 h, or with no finished sync, `gaveUp` is honest. No server change: a 6 h
   `building` would hide "ready to see your chart?" for members synced only by group visits.
   Preview: `serve_shell.py`, `user/late1`.
+- **Since-release windows carry their own totals** (AOTY-146): `albums` is the window chart's
+  (`lambdas/CLAUDE.md`, "A window's album totals"), null until a build newer than every year's sync, so
+  "none" means nothing in the whole window is dated X, and null reads "late". `scrobbles` is the window's
+  sum (the "we read N plays" line); there's no `so_far`, so a window's panel has no so-far line.
+  `firstVisitEnd` didn't change. `serve_shell.py` fakes single-year statuses only, so it doesn't show this.
 - **Never send people away to come back** (user, 2026-11-25: "they'll never come back"; AOTY-79).
   The queue line says "stay put: it starts the moment you're up." "stalled" isn't a real
   end: its panel says "this page will catch up on its own", and the page keeps polling every 30 s
