@@ -8,11 +8,11 @@
 #   calls (about 6 h), even with messages in it, and that mustn't read as "resolved".
 # - Sync queue age 4 h: max_queue_for_new (500) at the load test's ~2.3 syncs/min is a ~3.6 h
 #   line by design (AOTY-26). Poison messages are the DLQ alarm's job.
-# - mb: the 503 rate is normally 45-61% (AOTY-10/12), and throughput counts misses too, or the
+# - mb: the 503 rate is normally 45-61% with one client, 72-78% at 1-8 (AOTY-10/12/154), and throughput counts misses too, or the
 #   daily index re-check pass (mostly misses) would look slow.
 # - The api's own 503s (busy, paused) are deliberate, so API Gateway's 5xx metric isn't used: a
 #   metric filter on the access log counts 5xx that aren't the api's 503 (api.tf).
-# - Lambda Throttles aren't alarmed: mb and chart hold one slot, so throttles are normal. The
+# - Lambda Throttles aren't alarmed: mb holds mb_concurrency slots and chart one, so throttles are normal. The
 #   chart builder's async event age and dropped events are (AOTY-26: a backlog drops builds after
 #   the 1 h max event age). mb's drops are by design; its 5-minute schedule covers them.
 # - Recursive loop drops: any. Lambda stops a request chain after about 16 hops; mb's old
@@ -244,7 +244,7 @@ locals {
       threshold = 5
     }
     mb-throttled = {
-      summary   = "MusicBrainz refused over 85% of the mb lane's requests (normal is about half), two hours running."
+      summary   = "MusicBrainz refused over 85% of the mb lane's requests (normal is about three quarters), two hours running."
       anchor    = "mb-throttled"
       namespace = "kamp-aoty"
       dims      = tomap({ Environment = var.environment })

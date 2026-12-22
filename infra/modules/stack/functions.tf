@@ -1,9 +1,9 @@
 # Placeholder Lambdas. Terraform owns configuration (role, env vars, timeouts); CD owns the
 # code (AOTY-17 deploys with `aws lambda update-function-code`). The placeholder zip is only
 # used when a function is first created, hence ignore_changes on the code attributes.
-# reserved = reserved concurrency (null = none). mb has exactly 1: it is the one MusicBrainz
-# client per environment (AOTY-19), so a second start waits instead of running alongside. The
-# account quota is 1,000 since 2026-11-22; at 10, any reservation failed.
+# reserved = reserved concurrency (null = none). mb has var.mb_concurrency (AOTY-154): each run is
+# one MusicBrainz client in its own container, so more than that wait instead of running alongside.
+# The account quota is 1,000 since 2026-11-22; at 10, any reservation failed.
 
 locals {
   functions = {
@@ -13,7 +13,7 @@ locals {
     # 90-min visibility timeout and can reach the DLQ with the users row never marked error.
     sync = { timeout = 900, memory = 512, reserved = var.sync_concurrency + 1 }
     # 512: the release index's shard cache (AOTY-20) holds up to 128 parsed shards.
-    mb = { timeout = 900, memory = 512, reserved = 1 }
+    mb = { timeout = 900, memory = 512, reserved = var.mb_concurrency }
     # Chart builder (AOTY-21): reserved 1 runs builds one at a time, so a build that read older
     # data can't overwrite a newer chart. 1769 MB is one full vCPU (Python uses one): a build is
     # CPU-bound on parsing BatchGetItem answers (a 21-member group reads ~31k albums items), and at
@@ -386,7 +386,7 @@ resource "aws_lambda_function" "fn" {
 
 # mb is started by async invokes (sync's poke, the 5-minute schedule; never itself, AOTY-58).
 # Throttled starts queue here, so a backlog's runs follow each other. While a run is
-# going, every other start is throttled, and Lambda retries throttled events by itself until
+# going on every slot (mb_concurrency, AOTY-154), another start is throttled, and Lambda retries throttled events by itself until
 # maximum_event_age, whatever maximum_retry_attempts says. Each retry finds the queues empty or
 # drains them, so that's harmless; an hour bounds the pile-up, and the schedule covers any
 # event that ages out. A run that errors isn't retried: its messages come back on their own.

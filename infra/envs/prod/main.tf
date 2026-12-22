@@ -47,6 +47,8 @@ module "stack" {
   enforce_origin = true
   # Group writes (AOTY-48), on once sessions could be revoked (AOTY-57, AOTY-62).
   group_writes = true
+  # MusicBrainz clients at once (AOTY-154): raised by hand to 2/4/8 on 2026-12-20, parked at 4.
+  mb_concurrency = 4
 }
 
 # Same shape as staging; kamp-site reads data.terraform_remote_state.<x>.outputs.stack.<name>.

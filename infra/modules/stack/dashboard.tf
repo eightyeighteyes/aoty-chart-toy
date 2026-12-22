@@ -4,7 +4,7 @@
 # the plan past 50. Every metric entry counts, hidden ones feeding an expression included
 # (expressions themselves don't); a metric drawn twice (p50 and p95) counts twice. Logs
 # Insights widgets count toward no metric limit (they cost per GB scanned, when viewed).
-# Lambda Throttles for mb and chart are expected (reserved concurrency 1), so they're labelled,
+# Lambda Throttles for mb and chart are expected (reserved concurrency: mb_concurrency, chart 1), so they're labelled,
 # not alarmed. API Gateway metrics are per stage: per-route data needs detailed metrics, which
 # are billed, and the routes are only GET, POST and $default.
 
