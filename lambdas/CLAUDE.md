@@ -669,6 +669,18 @@ Notes:
 - **Status:** a single year's sync counts as charted; a window is `building` once every year is synced
   and the chart's `all_built_at_<X>` (row) is older than the last finish. Only the default listened
   chart removes the first-visit `preview`.
+- **A window's album totals are its own chart's (AOTY-146, 2026-12-22).** The window status copied its
+  slowest year's whole status, so `albums` was that year's listened chart (hits = albums dated *that*
+  year): a 2024/all page whose 2026 listened chart had nothing dated 2026 read "no 2024 albums here yet".
+  - The builder writes `all_albums_<X>`, `all_pending_<X>`, `all_hits_<X>` beside `all_built_at_<X>` (first
+    write only; the covers rewrite leaves them). `_window_status` passes them to `api_core.window_status`.
+  - **Freshness gate:** reported only when `all_built_at_<X>` ≥ every window year's `finished_at` (every
+    year finished). Otherwise, and on rows built before this (no migration), all null: the page's "late".
+    A build that read part of the window would give a false "none". Not summed: each year's hits count
+    albums dated that year.
+  - `scrobbles` is summed across the years; `so_far` is dropped; `weeks` and `new_plays` stay the slowest
+    year's. The page's `firstVisitEnd` is unchanged. Replay: `tests/test_window_totals.py` (control: the old
+    window status says "none").
 - `tools/chart_check.py --year X --all` sums the stores and compares with M0; `tools/rebuild_charts.py`
   rebuilds every indexed chart per user (`{"rebuild": "all"}`). Run it after deploy (ask before prod).
 

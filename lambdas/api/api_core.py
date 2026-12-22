@@ -14,6 +14,9 @@ The users row (written by api, sync and the chart builder) carries:
                      a chart ranks anything. It's the user's public recent listening, the same as
                      their Last.fm profile shows, served to anyone who asks for their status.
   chart_built_at, chart_pending, chart_plays, chart_albums, chart_hits   (chart builder)
+  all_built_at_<X>, all_ready_<X>, all_albums_<X>, all_pending_<X>, all_hits_<X>
+                     a since-release window's own chart (chart builder, AOTY-119/142/146): the
+                     window status reads these, never a year's listened chart_* fields
   earliest_year      the earliest release year among the user's dated albums, only ever lowered:
                      the year picker's floor (chart builder, AOTY-116)
   display_name       Last.fm's casing (sync, or api on a new user)
@@ -477,19 +480,36 @@ def parse_window(year, all_, now):
 _SLOWEST = {"queued": 0, "reading": 1, "building": 2, "error": 3, "dating": 4, "idle": 5}
 
 
-def window_status(statuses, built_at=None, now=None):
+def window_status(statuses, built_at=None, now=None, totals=None):
   """One status for a since-release window: the slowest year's (queued before reading, before
   building), plus years {done, total} (done: idle or dating, and synced at least once).
 
   built_at, now (AOTY-119): when the window's own chart was last built (the row's all_built_at_<X>).
   Once every year is synced, the window is "building" until that chart is newer than the last
-  finish, within BUILDING_MAX, as one year's status is."""
+  finish, within BUILDING_MAX, as one year's status is.
+
+  totals (AOTY-146): the window chart's own {albums, pending, hits} (the row's all_albums_<X>,
+  all_pending_<X>, all_hits_<X>). albums is the window's, never the slowest year's listened chart's
+  (whose hits count albums dated that year, not X): reported only when that chart was built after every
+  year's last finish, else all None (the page's "late"), since a build that read part of the window would
+  give a false "none". scrobbles sums every year's; so_far (one year's running count) is left out;
+  weeks and new_plays stay the slowest year's."""
   items = sorted(statuses.items(), key=lambda kv: (_SLOWEST.get(kv[1]["stage"], 9), -kv[0]))
   done = sum(1 for _, st in items if st["stage"] in ("idle", "dating") and st.get("last_synced_at"))
   slowest = dict(items[0][1])
   slowest["years"] = {"done": done, "total": len(items)}
   # The window's own chart, not one year's listened chart: the page refetches /all when it's newer (AOTY-118).
   slowest["chart_built_at"] = built_at
+  slowest["scrobbles"] = sum(st.get("scrobbles") or 0 for _, st in items)
+  slowest.pop("so_far", None)
+  finishes = [st.get("finished_at") for _, st in items]
+  fresh = bool(built_at) and all(finishes) and built_at >= max(finishes)
+  total = totals.get("albums") if fresh and totals else None
+  if total is None:
+    slowest["albums"] = {"checked": None, "total": None, "hits": None}
+  else:
+    pending = totals.get("pending") or 0
+    slowest["albums"] = {"checked": max(0, total - pending), "total": total, "hits": totals.get("hits")}
   if now is not None and done == len(items):
     finished = max((st.get("finished_at") or 0) for _, st in items)
     if finished and (not built_at or built_at < finished) and now - finished < BUILDING_MAX:

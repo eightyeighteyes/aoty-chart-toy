@@ -347,6 +347,27 @@ test("a watch that times out while the chart is still being built is late, not s
   assert.equal(fv.firstVisitEnd({stage: "dating", albums: {total: 10, checked: 4}}, true), "stalled");
 });
 
+// ---- a since-release window's own totals (AOTY-146) ----
+
+test("a since-release window ends on its own chart's totals, never its slowest year's", () => {
+  // The shapes api_core.window_status sends: years {done, total}, summed scrobbles, no so_far.
+  const now = 1_800_000_000_000;
+  const win = (albums) => ({stage: "idle", years: {done: 3, total: 3}, scrobbles: 23, albums,
+                            finished_at: now / 1000 - 600, chart_built_at: now / 1000 - 300});
+  // No window totals yet (a row built before AOTY-146, or a build older than a year's sync): late.
+  assert.equal(fv.firstVisitEnd(win({checked: null, total: null, hits: null}), false, now), "late");
+  // Every album in the window checked, none dated X: a true "none", reading the whole window's plays.
+  const none = win({checked: 4, total: 4, hits: 0});
+  assert.equal(fv.firstVisitEnd(none, false, now), "none");
+  assert.match(fv.endMessage("none", 2024, none, true)[1], /we read 23 plays .* none came out in 2024\.$/);
+  // Something dated X: no end, the chart paints.
+  assert.equal(fv.firstVisitEnd(win({checked: 4, total: 4, hits: 1}), false, now), null);
+  // Still checking the window's albums: stalled, which keeps watching.
+  assert.equal(fv.firstVisitEnd(win({checked: 2, total: 4, hits: 0}), false, now), "stalled");
+  // No so_far on a window: the panel's so-far line is empty.
+  assert.equal(fv.soFar(none), "");
+});
+
 // ---- covers on their way (AOTY-152) ----
 
 const BUILT = "2026-12-20T12:00:00Z";

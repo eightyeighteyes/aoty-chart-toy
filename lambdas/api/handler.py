@@ -325,7 +325,11 @@ def _window_status(deps, row, years, year, now, cooldown):
   disagree on one row. year: the window's X (its chart's `all_built_at_<X>`), not clipped to
   registered_year as `years` is."""
   statuses = {y: _year_status(deps, row, y, now, cooldown, charted=False) for y in years}
-  return core.window_status(statuses, row.get(f"all_built_at_{year}"), now)
+  # The window chart's own album totals (AOTY-146), absent on rows built before it (null until rebuilt).
+  totals = None
+  if row.get(f"all_albums_{year}") is not None:
+    totals = {k: row.get(f"all_{k}_{year}") for k in ("albums", "pending", "hits")}
+  return core.window_status(statuses, row.get(f"all_built_at_{year}"), now, totals)
 
 
 def _year_status(deps, row, year, now, cooldown, charted=True):
