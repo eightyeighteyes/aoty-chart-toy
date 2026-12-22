@@ -845,6 +845,33 @@ def _refused(word, info):
   return _response(*_REFUSALS[word])
 
 
+def _window_views(row, year, all_, now):
+  """One member's per-year views for a (year, all_) window: the years it reads, from their registration."""
+  return [yf.view(row, y) for y in core.listening_years(year, all_, now, row.get("registered_year"))]
+
+
+def _skip_word(row, now):
+  """Why a group visit leaves this member alone (AOTY-60), or None. Last.fm doesn't know them or their
+  listening is hidden (any year's sync that found them so counts: it's the account's, not the year's), or
+  they opted out of group adds (AOTY-49). Their own page visit still syncs them."""
+  terminal = {s for s in (yf.view(row, y).get("state") for y in yf.synced_years(row) | {default_year(now)})}
+  skip = next((s for s in ("not_found", "private") if s in terminal), None)
+  return skip or ("blocked" if row.get("block_group_adds") else None)
+
+
+def _needs_sync(rows, members, year, all_, now):
+  """True when a visit to this window would have someone to sync (AOTY-158): a member the visit doesn't
+  skip who has a listening year of the window that hasn't synced yet. The same readiness `group_get`
+  counts, so the page's "N of M still loading" and this agree."""
+  for m in members:
+    row = rows.get(m) or {"username": m}
+    if _skip_word(row, now):
+      continue
+    if any(grp.member_state(v) == "waiting" for v in _window_views(row, year, all_, now)):
+      return True
+  return False
+
+
 def group_get(deps, slug, year=None, all_=False):
   meta, members = groups_store.load(deps, slug)
   if meta is None:
@@ -858,8 +885,7 @@ def group_get(deps, slug, year=None, all_=False):
   # syncing while any of them is queued or running (AOTY-55), so the page knows to look again.
   ready = syncing = 0
   for m in members:
-    row = rows.get(m, {})
-    views = [yf.view(row, y) for y in core.listening_years(year, all_, now, row.get("registered_year"))]
+    views = _window_views(rows.get(m, {}), year, all_, now)
     ready += all(grp.member_state(v) == "ready" for v in views)
     syncing += any(core.decide_sync(v, now, 0) == "in_progress" for v in views)
   out = {"id": slug, "name": meta.get("name", ""), "owner": meta.get("owner"), "members": members,
@@ -920,24 +946,35 @@ def group_sync(deps, slug, info, year=None, all_=False):
   # syncs only rebuild windows already indexed, and the claim's spacing would refuse the second window a
   # visitor picks. The page keeps looking while `creating`.
   creating = _create_window(deps, slug, meta, year, all_, now)
+  cooldown, field = settings.group_sync_cooldown_seconds, grp.claim_field(year, all_)
+  rows, waive = None, False
+  if grp.claim_refusal(meta, field, now, cooldown) == "spacing":
+    # AOTY-158: another window claimed within CLAIM_SPACING_S. A window whose members haven't synced would
+    # sit "still loading" with nothing queued, and nothing brings the page back, so it goes ahead; the
+    # hourly cap and this window's own cooldown still bound the group.
+    rows = _get_users(deps, members, full=True)
+    waive = _needs_sync(rows, members, year, all_, now)
   claimed, previous = groups_store.claim_sync(
-    deps, slug, meta, now, settings.group_sync_cooldown_seconds, year, all_
+    deps, slug, meta, now, cooldown, year, all_, waive_spacing=waive
   )
   if not claimed:
     if previous == "missing":  # deleted since the read
       return _refused("missing", info)
     info["group"] = "cooldown"
-    return _response(200, {"queued": 0, "reason": "cooldown", "creating": creating})
-  rows = _get_users(deps, members, full=True)
+    return _response(
+      200,
+      {
+        "queued": 0,
+        "reason": "cooldown",
+        "creating": creating,
+        **_refusal(meta, field, now, cooldown, waive),
+      },
+    )
+  rows = rows if rows is not None else _get_users(deps, members, full=True)
   words = []
   for name in members:
     row = rows.get(name) or {"username": name}
-    # Left alone (AOTY-60): Last.fm doesn't know them, their listening is hidden, or they opted out
-    # of group adds (AOTY-49). Their own page visit still syncs them.
-    # Any year's sync that found them gone or hidden counts: it's the account's, not the year's.
-    terminal = {s for s in (yf.view(row, y).get("state") for y in yf.synced_years(row) | {default_year(now)})}
-    skip = next((s for s in ("not_found", "private") if s in terminal), None)
-    skip = skip or ("blocked" if row.get("block_group_adds") else None)
+    skip = _skip_word(row, now)
     if skip:
       words.append(skip)
       continue
@@ -961,6 +998,18 @@ def group_sync(deps, slug, info, year=None, all_=False):
   info["queued"] = queued
   log.info("group %s visit: %s", slug, counts)
   return _response(200, {"queued": queued, "members": counts, "creating": creating})
+
+
+# A claim lost to a racing visit, or whose rule has just passed: try again shortly.
+REFUSAL_RETRY_S = 60
+
+
+def _refusal(meta, field, now, cooldown, waive_spacing=False):
+  """A refused visit's {"why", "retry_after"} (AOTY-158): the rule that refused it (cooldown: this window's
+  own; spacing; hourly) and the seconds until it will have passed, so the page can say so and come back."""
+  waited = grp.claim_wait(meta, field, now, cooldown, waive_spacing)
+  why, seconds = waited if waited else ("cooldown", REFUSAL_RETRY_S)
+  return {"why": why, "retry_after": seconds}
 
 
 def _create_window(deps, slug, meta, year, all_, now):

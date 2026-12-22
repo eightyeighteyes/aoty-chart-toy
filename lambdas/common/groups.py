@@ -113,7 +113,9 @@ def member_state(row):
 # ---- a group visit's sync claims (AOTY-122) -------------------------------------------------------
 # A group page for any (year, window) syncs its members, so a visitor walking the picker could queue
 # 25 members' syncs per window. User decision (2026-12-18): a group claims at most WINDOWS_PER_HOUR
-# windows an hour, at least CLAIM_SPACING_S apart, so the claims don't all land in the same minutes.
+# windows an hour, at least CLAIM_SPACING_S apart, so the claims don't all land in the same minutes. The
+# spacing gives way to a window whose members haven't synced (AOTY-158): refused, it was "still loading"
+# for good. The cap and each window's cooldown still hold.
 # Each window also keeps its own cooldown (group_sync_cooldown_seconds). AOTY-123 may make these SSM
 # knobs. On the meta: `sync_requested_at[_<year>][a]` per window (2026's listened window keeps the
 # name every meta had), `claims` (the last hour's claim times, a comma-separated string) and
@@ -166,15 +168,41 @@ def chart_windows(meta):
           for c in charts if isinstance(c, dict) and "year" in c}  # fmt: skip
 
 
-def claim_refusal(meta, field, now, cooldown):
+def claim_refusal(meta, field, now, cooldown, waive_spacing=False):
   """None when a visit may claim this window now, else why not: "cooldown" (this window was
   claimed within its cooldown), "spacing" (another claim within CLAIM_SPACING_S) or "hourly"
-  (WINDOWS_PER_HOUR claims in the last hour). The api answers all three as a cooldown."""
+  (WINDOWS_PER_HOUR claims in the last hour). The api answers all three as a cooldown, with the
+  reason and the wait beside it (`claim_wait`).
+
+  waive_spacing (AOTY-158): the visit is for a window that has members who aren't ready, which the
+  spacing would otherwise strand until someone reloaded. The window's cooldown and the hourly cap
+  still hold, so a group still claims at most WINDOWS_PER_HOUR windows an hour."""
   meta = meta or {}
   if int(meta.get(field) or 0) > now - cooldown:
     return "cooldown"
-  if int(meta.get("last_claim_at") or 0) > now - CLAIM_SPACING_S:
+  if not waive_spacing and int(meta.get("last_claim_at") or 0) > now - CLAIM_SPACING_S:
     return "spacing"
   if len(recent_claims(meta, now)) >= WINDOWS_PER_HOUR:
     return "hourly"
   return None
+
+
+def claim_wait(meta, field, now, cooldown, waive_spacing=False):
+  """(why, seconds) for a refused claim, None when it isn't refused (AOTY-158). why is
+  `claim_refusal`'s; seconds is when every rule that refuses now will have passed (a lower bound:
+  a visit in between can still take the slot), so a page that tries again then isn't refused for a
+  rule it was never told about."""
+  why = claim_refusal(meta, field, now, cooldown, waive_spacing)
+  if why is None:
+    return None
+  meta = meta or {}
+  waits = []
+  if int(meta.get(field) or 0) > now - cooldown:
+    waits.append(int(meta[field]) + cooldown - now)
+  if not waive_spacing and int(meta.get("last_claim_at") or 0) > now - CLAIM_SPACING_S:
+    waits.append(int(meta["last_claim_at"]) + CLAIM_SPACING_S - now)
+  recent = recent_claims(meta, now)
+  if len(recent) >= WINDOWS_PER_HOUR:
+    # The claims age out oldest first: the allowance is back once only WINDOWS_PER_HOUR - 1 are left.
+    waits.append(recent[len(recent) - WINDOWS_PER_HOUR] + CLAIM_HOUR_S - now)
+  return why, max(1, max(waits))

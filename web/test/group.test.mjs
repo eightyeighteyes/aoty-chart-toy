@@ -4,7 +4,7 @@ import {createRequire} from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const {rows, memberIndex, loadingLine, valid, ID_RE} = require("../src/group.js");
+const {rows, memberIndex, loadingLine, valid, ID_RE, retryAfterMs, waitLine, VISIT_RETRIES} = require("../src/group.js");
 
 const ID = "abcdefghijklmnopqrstuvwxyz";
 const chart = {
@@ -84,6 +84,43 @@ test("unknown names are everyone", () => {
 test("the loading line counts members still syncing", () => {
   assert.equal(loadingLine(chart), "2 of 5 still loading");
   assert.equal(loadingLine({...chart, waiting: 0}), "");
+});
+
+test("a refused visit's wait joins the loading line, and only while something is loading", () => {
+  const wait = waitLine(1_000_000 + 12 * 60000 - 1, 1_000_000);
+  assert.equal(wait, "the next sync starts in about 12 min");
+  assert.equal(loadingLine(chart, wait), "2 of 5 still loading · the next sync starts in about 12 min");
+  assert.equal(loadingLine({...chart, waiting: 0}, wait), "");
+});
+
+test("waitLine rounds up, says an hour at an hour, and is empty once it has passed", () => {
+  const now = 5_000_000;
+  assert.equal(waitLine(now + 1, now), "the next sync starts in about a minute");
+  assert.equal(waitLine(now + 60000, now), "the next sync starts in about a minute");
+  assert.equal(waitLine(now + 60001, now), "the next sync starts in about 2 min");
+  assert.equal(waitLine(now + 59 * 60000, now), "the next sync starts in about 59 min");
+  assert.equal(waitLine(now + 3600000, now), "the next sync starts in about an hour");
+  assert.equal(waitLine(now, now), "");
+  assert.equal(waitLine(now - 1, now), "");
+  assert.equal(waitLine(undefined, now), "");
+});
+
+test("retryAfterMs clamps the wait, adds at most a tenth, and a second of slack", () => {
+  const refused = s => ({queued: 0, reason: "cooldown", why: "spacing", retry_after: s});
+  assert.equal(retryAfterMs(refused(100), () => 0), 101000);
+  assert.equal(retryAfterMs(refused(100), () => 1), 111000);  // never more than a tenth over
+  assert.equal(retryAfterMs(refused(1), () => 0), 6000);  // at least 5 s
+  assert.equal(retryAfterMs(refused(999999), () => 0), 3601000);  // at most an hour
+  assert.equal(retryAfterMs(refused(100)) >= 101000 && retryAfterMs(refused(100)) <= 111000, true);
+});
+
+test("only a refusal that names a wait is retried", () => {
+  assert.equal(retryAfterMs(null), null);
+  assert.equal(retryAfterMs({queued: 3}), null);  // it queued: nothing to wait for
+  assert.equal(retryAfterMs({queued: 0, reason: "paused"}), null);  // pause_syncs says nothing about when
+  assert.equal(retryAfterMs({queued: 0, retry_after: "soon"}), null);
+  assert.equal(retryAfterMs({queued: 0, reason: "cooldown"}), null);  // an older api
+  assert.equal(VISIT_RETRIES, 2);  // the page never loops on a guard that keeps refusing
 });
 
 test("only this group's chart is accepted", () => {

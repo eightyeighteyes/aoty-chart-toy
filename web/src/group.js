@@ -50,10 +50,38 @@
     return rows(chart, mode, who).slice(0, n);
   }
 
-  // "3 of 8 still loading" while members' first syncs run; "" once everyone is in.
-  function loadingLine(chart) {
+  // "3 of 8 still loading" while members' first syncs run; "" once everyone is in. wait (AOTY-158): what
+  // waitLine says while a refused visit is waiting its turn, appended.
+  function loadingLine(chart, wait = "") {
     const total = chart.members.length + (chart.waiting || 0);
-    return chart.waiting ? `${chart.waiting} of ${total} still loading` : "";
+    if (!chart.waiting) return "";
+    return `${chart.waiting} of ${total} still loading${wait ? ` · ${wait}` : ""}`;
+  }
+
+  // A refused visit (AOTY-158): POST groups/<id>/sync answers {queued: 0, reason: "cooldown", why, retry_after}
+  // when the group's claim rules say not yet. The members' syncs for a window nobody has started would
+  // otherwise sit "still loading" with nothing coming, so the page says when the next one can start and
+  // asks again once then. retry_after is a lower bound (a visit in between can take the slot), so the
+  // page asks at most VISIT_RETRIES times and never in a loop.
+  const RETRY_MIN_S = 5, RETRY_MAX_S = 3600, RETRY_JITTER = 0.1, RETRY_SLACK_MS = 1000, VISIT_RETRIES = 2;
+
+  // When to ask again, in ms from now: retry_after clamped to 5 s..1 h, a tenth of it more at random (a
+  // shared link's visitors shouldn't all knock at once), and a second of slack past the rule's edge.
+  // null for an answer that isn't a refusal with a wait.
+  function retryAfterMs(body, rand = Math.random) {
+    if (!body || body.queued !== 0 || !Number.isFinite(body.retry_after)) return null;
+    const s = Math.min(Math.max(body.retry_after, RETRY_MIN_S), RETRY_MAX_S);
+    return Math.round(s * 1000 * (1 + RETRY_JITTER * rand())) + RETRY_SLACK_MS;
+  }
+
+  // "the next sync starts in about 12 min", "" once the time has passed. at: epoch ms.
+  function waitLine(at, now) {
+    const left = at - now;
+    if (!(left > 0)) return "";
+    const min = Math.ceil(left / 60000);
+    if (min <= 1) return "the next sync starts in about a minute";
+    if (min >= 60) return "the next sync starts in about an hour";
+    return `the next sync starts in about ${min} min`;
   }
 
   // What the subtitle says about albums still being dated, for user and group charts alike (no
@@ -101,7 +129,7 @@
   }
 
   const api = {MODES, ID_RE, memberIndex, rows, top, tops, loadingLine, checkingLine, valid, syncWatch,
-               SYNC_GRACE_MS, SYNC_WATCH_MAX_MS, createWatch, CREATE_FIRST_MS, CREATE_MAX_MS, CREATE_WATCH_MAX_MS};
+               retryAfterMs, waitLine, VISIT_RETRIES, SYNC_GRACE_MS, SYNC_WATCH_MAX_MS, createWatch, CREATE_FIRST_MS, CREATE_MAX_MS, CREATE_WATCH_MAX_MS};
   root.aotyGroup = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

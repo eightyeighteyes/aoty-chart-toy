@@ -269,7 +269,8 @@
   // (to the groups prompt below the chart). The sub line isn't a live region: the banner stays the
   // page's one (AOTY-24), so the offer appears quietly.
   function pendingSpan(chart) {
-    const loading = chart.kind === "group" ? [grp.loadingLine(chart)].filter(Boolean) : [];
+    const wait = visitWait ? grp.waitLine(visitWait, Date.now()) : "";  // a refused visit's turn (AOTY-158)
+    const loading = chart.kind === "group" ? [grp.loadingLine(chart, wait)].filter(Boolean) : [];
     const span = document.createElement("span");
     span.className = "pending";
     if (nudge && chart.pending_top > 0) {
@@ -1502,6 +1503,10 @@
   // until it has been read.
   let groupId = null, groupInfo, groupGen = 0, groupTimer = null, groupWake = false, watch = null;
   let syncW = null;  // grp.syncWatch's state after this visit queued its members' syncs (AOTY-55)
+  // A visit the group's claim rules refused (AOTY-158): visitWait is when the api said the next one can start
+  // (epoch ms, for the sub line), visitTimer asks again then, visitDue holds a retry that fell due while the
+  // tab was hidden. All three are per window: showWindow clears them with the generation.
+  let visitWait = null, visitTimer = null, visitDue = null;
   let createW = null;  // grp.createWatch's state after this visit asked for the window's chart (AOTY-136)
   // A group page's own clock for the still-checking offer (AOTY-142): it polls while pending anyway, so it
   // only needs when the top started being checked, and reads the group's finished windows at most every
@@ -1525,6 +1530,7 @@
     startRememberedBackground({kind: "group", id});  // its engine starts loading now (AOTY-96)
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && groupWake) { groupWake = false; refreshGroup(); }
+      if (!document.hidden && visitDue && visitDue.gen === groupGen) { const tries = visitDue.tries; visitDue = null; visitSync(tries); }
     });
     await meReady;
     await refreshGroup({first: true});
@@ -1532,9 +1538,11 @@
   }
 
   // A visit syncs the group's members (AOTY-55): once per window shown (AOTY-130), quietly. The api decides
-  // who's due (each member's cooldown, the group's own, pause_syncs); a refusal or a failure
-  // changes nothing on the page. When it queued someone, keep re-reading while they sync.
-  async function visitSync() {
+  // who's due (each member's cooldown, the group's own, pause_syncs); a refusal changes nothing on the page,
+  // except one that says when the next visit would be let through (AOTY-158): the sub line names the wait
+  // while members are still loading, and the page asks once more then (at most VISIT_RETRIES times).
+  // When it queued someone, keep re-reading while they sync. tries: the retries so far.
+  async function visitSync(tries = 0) {
     const gen = groupGen;
     const r = await apiCall("POST", `groups/${groupId}/sync`, routeWindow());  // this page's window (AOTY-122)
     if (gen !== groupGen) return;  // renamed or deleted meanwhile: that page's poller is in charge
@@ -1543,9 +1551,24 @@
       createW = grp.createWatch(null, false, Date.now());
       if (!watch) scheduleGroup(createW.ms);
     }
-    if (r.status !== 200 || !r.body || !(r.body.queued > 0)) return;
-    syncW = grp.syncWatch(null, undefined, Date.now());
-    if (!watch) scheduleGroup(GROUP_REFRESH_MS);  // an edit's watch already looks every 5 s
+    if (r.status === 200 && r.body && r.body.queued > 0) {
+      visitWait = null;
+      syncW = grp.syncWatch(null, undefined, Date.now());
+      if (!watch) scheduleGroup(GROUP_REFRESH_MS);  // an edit's watch already looks every 5 s
+      return;
+    }
+    const ms = r.status === 200 ? grp.retryAfterMs(r.body) : null;
+    const stranded = !current || current.waiting > 0;  // members still loading, or no chart yet
+    if (ms === null || !stranded) { visitWait = null; return; }
+    visitWait = Date.now() + ms;
+    if (current && !watch) scheduleGroup(0);  // repaint the sub line with the wait now
+    if (tries >= grp.VISIT_RETRIES) return;
+    clearTimeout(visitTimer);
+    visitTimer = setTimeout(() => {
+      if (gen !== groupGen) return;
+      if (document.hidden) { visitDue = {gen, tries: tries + 1}; return; }  // visibilitychange resumes it
+      visitSync(tries + 1);
+    }, ms);
   }
 
   function scheduleGroup(ms) {
@@ -2019,6 +2042,8 @@
       groupWake = false;
       syncW = null;
       createW = null;
+      clearTimeout(visitTimer);  // a refused visit's retry belongs to the window it was for (AOTY-158)
+      visitWait = visitDue = null;
       watch = null;
       refreshGroup().then(() => { if (groupInfo !== null) visitSync(); });
     } else {

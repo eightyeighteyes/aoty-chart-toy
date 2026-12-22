@@ -607,3 +607,25 @@ def test_a_page_with_no_chart_keeps_its_remembered_theme(tmp_path):
   unknown = fn[fn.index("if (unknown)") : fn.index("themePick.setSaved(chart &&")]
   assert "themePick.setSaved(null)" in unknown and "themePick.recall(target)" in unknown
   assert "remember(" not in unknown
+
+
+def test_a_refused_group_visit_says_when_and_asks_again_once(tmp_path):
+  # AOTY-158: the api answers a refused visit with retry_after; group.js's rules are node-tested
+  # (retryAfterMs, waitLine, VISIT_RETRIES). This is the wiring app.js can't test: the retry is checked
+  # against the page's generation (a window changed in place or a rename must never fire the old one), waits
+  # for a hidden tab, is bounded, and every per-window piece of state is cleared with the window.
+  js = (bs.SRC / "app.js").read_text()
+  visit = _fn(js, "visitSync")
+  assert "grp.retryAfterMs(r.body)" in visit and "tries >= grp.VISIT_RETRIES" in visit
+  timer = visit[visit.index("visitTimer = setTimeout") :]
+  assert "if (gen !== groupGen) return;" in timer and "document.hidden" in timer
+  assert "visitSync(tries + 1)" in timer
+  # a hidden tab's retry resumes on visibilitychange, for the same generation only
+  assert "visitDue && visitDue.gen === groupGen" in js
+  # a window changed in place drops the old window's wait and timer
+  switch = js[js.index("groupGen++;  // nothing the old window's poller") :][:700]
+  assert "clearTimeout(visitTimer)" in switch and "visitWait = visitDue = null" in switch
+  # the wait reaches the sub line through the pure rule, never a hand-built string
+  assert "grp.loadingLine(chart, wait)" in _fn(js, "pendingSpan") and "grp.waitLine(" in _fn(
+    js, "pendingSpan"
+  )
