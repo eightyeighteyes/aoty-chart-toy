@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.15.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.14.0...v1.15.0) (2026-12-22)
+
+
+### Features
+
+* **page:** say when a refused group visit can start, and ask again once (AOTY-158) ([a3e306c](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a3e306c1751fd3a9337a64e7857cf05c30621c32))
+* **page:** years before 2002 open on since release (AOTY-159) ([24c6db6](https://github.com/eightyeighteyes/aoty-chart-toy/commit/24c6db6a1100018c3fd09b46a7b7967a5d95b189))
+* **page:** years before 2002 open on since release (AOTY-159) ([dde6a46](https://github.com/eightyeighteyes/aoty-chart-toy/commit/dde6a4669b7e8b62ccf18028fe1a08a01924183a))
+
+
+### Bug Fixes
+
+* **groups:** a window with members to sync isn't held by the claim spacing (AOTY-158) ([8a002cd](https://github.com/eightyeighteyes/aoty-chart-toy/commit/8a002cd84221c52be22629866008547b6ebcff20))
+* **groups:** a window with members to sync isn't stranded by the claim spacing (AOTY-158) ([887e3ba](https://github.com/eightyeighteyes/aoty-chart-toy/commit/887e3bacc2f6d66ea81770a8ee9b14e106da98c9))
+* **page:** keep a page's remembered theme while its chart is made (AOTY-157) ([46c3de3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/46c3de3b9482449151e4a144605f77cf606c140a))
+* **page:** keep a page's remembered theme while its chart is made (AOTY-157) ([9ecc323](https://github.com/eightyeighteyes/aoty-chart-toy/commit/9ecc3237dd3d3a7c2d58d849c7e02e36f5d2cc93))
+
 ## [1.14.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.13.0...v1.14.0) (2026-12-20)
 
 
