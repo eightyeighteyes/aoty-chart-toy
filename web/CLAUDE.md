@@ -689,7 +689,8 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   `user/<name>/<year>[/all]` rewrite to each chart's og.html. **Release order: the toy, then
   `rebuild_charts --env prod`, then kamp-site's merge**, before people share year links: until then prod's
   `aoty.kamp.fm/<Name>/<year>` lands on the intro. People already get the shell on year pages (the `<base>*`
-  behaviour; kamp-site now has a test for it). The bare `user/<name>` keeps the default year's og.html.
+  behaviour; kamp-site now has a test for it). The bare `user/<name>` keeps the default year's og.html: the legacy `data/users/<u>/og.html`, which
+  the chart builder still writes for it after AOTY-126 dropped the legacy chart.json.
 
 ## The year picker (AOTY-120, 2026-12-18)
 
@@ -790,9 +791,8 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   - **Groups** keep their year and window too since AOTY-122 (`?user=` kept).
   - `routeName()`/`routeGroup()` still return just the name or slug; `routeWindow()` gives `{year, all}`.
     Every path rewrite (the display-name one too) keeps the window.
-- **Fetches follow the route:** chart.json at `data/users/<u>/<year>[/all]/`; the default listened chart
-  falls back to the legacy path on a 404 (charts built before AOTY-119). `status?year=&all=1`, POST sync
-  `{year, all}`.
+- **Fetches follow the route:** chart.json at `data/users/<u>/<year>[/all]/` only: the legacy yearless
+  fallback is gone (AOTY-126; `test_build_shell` guards it). `status?year=&all=1`, POST sync `{year, all}`.
 - **Every chart fetch goes through `web/src/pageload.js`'s loader**, which drops an answer from an older load,
   so a stale year never paints (AOTY-52's lesson); `test_build_shell` checks app.js uses it. Years change
   in place since AOTY-130 (below).

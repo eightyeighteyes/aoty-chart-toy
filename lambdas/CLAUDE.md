@@ -518,9 +518,9 @@ Notes:
   (`chart_core.merge_stores`, then dropped). A member is ready for a window once every listening year of it
   has finished a sync once (`groups.window_state`, AOTY-160, below); a gone or hidden account is unavailable.
 - **Paths:** `data/groups/<slug>/<X>[/all]/chart.json` + og.html/og.png (`og.group_page(per_year=True)`
-  for the canonical URL; card `validKey` takes group years). The default listened chart is also written at
-  the legacy `data/groups/<slug>/chart.json` (+og), one card for both, and keeps the meta's own
-  `chart_built_at`/`chart_read_at`.
+  for the canonical URL; card `validKey` takes group years). The default listened chart also gets the
+  legacy `data/groups/<slug>/og.html` (one card, at the legacy og.png, for both pages) and keeps the meta's
+  own `chart_built_at`/`chart_read_at`. No legacy chart.json since AOTY-126 (below).
 - **The index is on the meta**, `charts`: a JSON string of `{year, all, built_at, read_at, stale?}` (the
   chart role updates the meta already and can't write the store bucket's `groups/`). `built_at` is the
   `chart_requested_at` read before the build, as AOTY-48's.
@@ -529,7 +529,7 @@ Notes:
   one; a member's sync of Y rebuilds the default chart if it reads Y, every indexed chart that reads Y, and
   stale ones, while 60 s remain (the rest marked `stale`). Delete takes the api's chart list and removes
   every candidate year from the earliest listed (or the default) to now, both windows, three files each,
-  plus the legacy path. Restyle reaches the legacy path and every indexed chart in one run.
+  plus the legacy path's files. Restyle reaches every indexed chart (and the default one) in one run.
 - **Group visits per window:** `POST api/groups/<id>/sync {year, all}` syncs each member's listening years
   for the window with `chart: {year, all, origin: "group"}`: sync's track check covers a since-release year,
   and the chart builder rebuilds only the member's existing charts, **never making a user chart they didn't
@@ -596,8 +596,8 @@ Notes:
   - The visit answers `creating`; the page re-reads while there's no chart (`group.createWatch`: 5 s
     backing off to 60 s, 15 minutes). Rename copies `charts` with only
   `(year, all)` kept, then rebuilds every year on the new slug.
-- **Page:** group routes keep `<year>[/all]`; the chart is fetched per window, the default listened chart
-  falling back to the legacy path; the year button, picker ("ranked by the group's plays") and window
+- **Page:** group routes keep `<year>[/all]`; the chart is fetched per window (no legacy fallback since
+  AOTY-126); the year button, picker ("ranked by the group's plays") and window
   switch show on group pages; a rename keeps the year in the address. kampstats templates `group/<slug>/<year>/all`.
 - **Positive control:** `tests/test_chart_handler.py` builds a group's 2020/all chart and a member's own
   2020/all chart from the same stores and keeps `web/test/fixtures/group_since_release.json` equal
@@ -611,9 +611,8 @@ Notes:
   the stores from `max(X, registered_year)` to now, summed (`chart_core.merge_stores`). Candidates
   are albums dated X either way; the ranking rules are unchanged.
 - **Paths:** `data/users/<u>/<X>[/all]/chart.json`, with og.html and og.png beside each.
-  - The default year's listened chart is **also** written at the legacy `data/users/<u>/chart.json`
-    (+og), and its one card serves both og pages. Remove that once the page (AOTY-118) and kamp-site
-    (AOTY-121) read the per-year paths; uptime still reads the legacy path until then.
+  - The default year's listened chart also gets the legacy `data/users/<u>/og.html`, and its one card
+    (at the legacy og.png) serves both og pages. The legacy chart.json is gone (AOTY-126, below).
   - chart.json gains `all`; a since-release chart carries `years` and, until each has synced once,
     `waiting_years` (with an empty ranking).
 - **The index** `users/<u>/charts.json` (store bucket): `{year, all, built_at, read_at, pending,
@@ -645,8 +644,9 @@ Notes:
   - EMF plain fields: sync's `unchanged`, the chart line's `unchanged_pokes` and `dependents_skipped`.
 - **Time (concurrency 1, 300 s):** the requested chart builds first with cover lookups (published once
   before them, AOTY-152; the pass is capped to the time left past 60 s); dependents use cached covers and
-  build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart
-  and the legacy path and redraws cards while time remains (the rest `card_stale`). The pending pass
+  build while 60 s remain; the rest are marked `stale`. A restyle reaches every chart and redraws cards
+  while time remains (the rest `card_stale`; the default chart's card, which the legacy og.html shares,
+  is always drawn). The pending pass
   finds users through the sparse GSI (AOTY-127, below) and rebuilds stale charts and ones whose pending
   keys now have items. A 22-year, 5,000-albums-a-year since-release build is ~1.6 s of CPU (fakes).
 - **The pending GSI (AOTY-127, 2026-12-18).** The pass used to Scan the whole users table on every mb
@@ -684,6 +684,24 @@ Notes:
 - `tools/chart_check.py --year X --all` sums the stores and compares with M0; `tools/rebuild_charts.py`
   rebuilds every indexed chart per user (`{"rebuild": "all"}`). Run it after deploy (ask before prod).
 
+## No yearless chart.json (AOTY-126, 2026-12-22)
+
+- **Nothing writes or reads `data/users/<u>/chart.json` or `data/groups/<slug>/chart.json` any more.** The
+  page fetches only `<id>/<year>[/all]/chart.json`; restyles read the per-year charts; uptime reads the
+  uptime user's default-year chart and, on a 403/404, the year before (after Feb 1 the new year has no
+  chart until that user syncs; last year's is settled).
+- **The legacy og.html and og.png stay** (user-accepted default): kamp-site's bot rewrite of a bare
+  `user/<name>` or `group/<slug>` (short links included) still goes to them. They're drawn from the
+  per-year default chart, one card for both pages. Dropping them needs kamp-site to compute the default
+  year in that rewrite first (follow-up), then `delete_legacy_charts.py --og`.
+- A group delete still removes the legacy files.
+- **`tools/delete_legacy_charts.py --env <env>`** (dry run unless `--yes`; prod asks for the env typed back)
+  deletes leftover legacy chart.json files. One whose `<default year>/chart.json` is missing is an
+  **orphan**: reported (users by hash) and kept; run `rebuild_charts.py` first. Staging's dry run on
+  2026-12-22: 31 files, 0 orphans. Leftovers are harmless, so it's tidying, not a release step.
+- `tests/test_chart_handler.py::test_no_yearless_chart_json_is_written_…` is the positive control (fails on
+  the code before); `test_build_shell` guards the page's fetches.
+
 ## Chart builder and user page (AOTY-21, 2026-11-22)
 
 - User decisions: the route is **`<base>user/<name>`**, so bare `<base><x>` stays free for other
@@ -716,7 +734,7 @@ Notes:
   - With lookups due, `build` writes chart.json first with the covers it has (cached, the CAA front, the
     artist-name tile) and `"covers_pending": true`, then the pending file and the users row (the
     `preview` REMOVE included: once, here), all before any `album_image` call. After the lookups it
-    writes chart.json again (the legacy copy too) with no flag, then only the built-at field
+    writes chart.json again with no flag, then only the built-at field
     (`chart_built_at[_Y]` or `all_built_at_X`). The second write always happens once the flag is set,
     even when nothing was found, so the flag always clears.
   - **The second write's stamp is `max(clock, first + 1)`**, for `generated_at` and the row alike: the
