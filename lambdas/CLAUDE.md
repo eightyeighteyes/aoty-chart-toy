@@ -575,13 +575,17 @@ Notes:
   - **A hidden year outside the window no longer makes a member unavailable** there: the builder read every
     synced year's state, the api only the window's, and both now read the window's (the AOTY-122 "whatever
     the year" rule narrowed to what both sides can see).
-  - Accepted edge: a year whose sync ended in a terminal error (finished, no store) and is re-syncing is
-    ready to the api but waiting in the builder (no store). Rare.
+  - **A ready member with no store for the window ranks with no plays (AOTY-168).** A sync that ended hidden
+    (`not_found`/`private`) writes `sync_finished_at` and saves no store. Re-syncing, that year is ready to
+    `window_state`, so `build_group` gives the member an empty store (`merge_stores([], year)`) rather
+    than counting them waiting. The re-sync's build adds their plays. The api's projection has no "store
+    present" signal, and `error_code` isn't one: a member hidden after a good sync keeps their store.
   - `GET api/groups/<id>` also answers `waiting` and `unavailable`; the page's "N of M" is waiting of
     ready + waiting (web/CLAUDE.md, "One loading count").
   - Replay: `tests/test_group_readiness.py` runs a 21-member load (queued, default year in, history in, a
     visit re-syncing the current year, settled) through both handlers for 2026, 2023/all and 2024; its
-    positive control patches the old rules back and diverges (history and resync on 2023/all).
+    positive control patches the old rules back and diverges (history and resync on 2023/all). A second
+    case re-syncs finished, storeless years (one year, and every since-release year) and checks both agree.
 - **A visit creates a window the group hasn't got** (AOTY-136, 2026-12-19). Members' syncs only rebuild
   windows already in the meta's `charts`, so before this a new window was never built (staging: a group's
   2025 page said "making" for good).

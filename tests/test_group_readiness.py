@@ -99,13 +99,17 @@ def api_counts(api, rows, year, all_):
   return info, api._needs_sync(copy.deepcopy(rows), MEMBERS, year, all_, NOW)
 
 
-def chart_counts(chart, rows, year, all_):
+def chart_counts(chart, rows, year, all_, no_store=()):
+  """The built chart for one window. no_store: (member, year)s with no store though finished (a terminal
+  error: sync writes sync_finished_at and saves nothing)."""
   s3, ddb = tch.FakeS3(), tch.FakeDDB()
   ddb.add_group("g", MEMBERS)
   ddb.users = copy.deepcopy(rows)
   ddb.add_album("A", "X", year=year)
   for m, row in rows.items():
     for y in YEARS:
+      if (m, y) in no_store:
+        continue
       if yf.view(row, y).get("sync_finished_at"):  # sync saves the store before sync_finished_at
         s3.put_store({("A", "X"): 3}, username=m, year=y)
   out = chart.handler(
@@ -115,16 +119,22 @@ def chart_counts(chart, rows, year, all_):
   return s3.json(("site", f"toys/aoty-test/data/groups/g/{year}/{'all/' if all_ else ''}chart.json"))
 
 
+def compare(api, chart, rows, year, all_, no_store=()):
+  """(api's (ready, waiting, unavailable, needs_sync), the chart's) for one window."""
+  info, needs = api_counts(api, rows, year, all_)
+  built = chart_counts(chart, rows, year, all_, no_store)
+  got = (info["ready"], info.get("waiting"), info.get("unavailable"), needs)
+  want = (len(built["members"]), built["waiting"], built["unavailable"], built["waiting"] > 0)
+  return got, want, built
+
+
 def divergences(api, chart):
   """[(step, year, all, api's (ready, waiting, unavailable, needs_sync), the chart's)] where they differ."""
   out = []
   for step in STEPS:
     rows = rows_at(step)
     for year, all_ in WINDOWS:
-      info, needs = api_counts(api, rows, year, all_)
-      built = chart_counts(chart, rows, year, all_)
-      got = (info["ready"], info.get("waiting"), info.get("unavailable"), needs)
-      want = (len(built["members"]), built["waiting"], built["unavailable"], built["waiting"] > 0)
+      got, want, _ = compare(api, chart, rows, year, all_)
       if got != want:
         out.append((step, year, all_, got, want))
   return out
@@ -132,6 +142,24 @@ def divergences(api, chart):
 
 def test_the_api_and_the_builder_count_every_window_the_same_at_every_step(api, chart):
   assert divergences(api, chart) == []
+
+
+ERRORED = "m05"
+
+
+def test_a_finished_error_year_resyncing_counts_the_same(api, chart):
+  """A year whose sync ended hidden (error_code, sync_finished_at, no store) and is re-syncing: ready to
+  window_state, so the builder ranks the member with no plays for it rather than counting them waiting
+  (AOTY-168). LATE has no store in any year a since-release window reads, so it covers that branch too."""
+  rows = rows_at("settled")
+  no_store = {(ERRORED, 2026), (LATE, 2025), (LATE, 2026)}
+  for m, y in no_store:
+    _year(rows[m], y, state="syncing", error_code="17", sync_requested_at=NOW - 5, sync_started_at=NOW - 3)
+  for year, all_ in WINDOWS:
+    got, want, built = compare(api, chart, rows, year, all_, no_store)
+    assert got == want, (year, all_)
+    if year == 2026 or all_:
+      assert {ERRORED, LATE} <= set(built["members"]), (year, all_)
 
 
 # ---- the positive control: the rules as they were before AOTY-160 -----------------------------------
