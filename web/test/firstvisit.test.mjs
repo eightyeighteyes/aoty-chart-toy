@@ -152,6 +152,29 @@ test("the tab title shows the place in line, then the reading progress", () => {
   assert.equal(tabTitle(base, null, null), base);
 });
 
+test("the tab title formats the place in line as the request line does", () => {
+  const base = "alice's albums of the year 2026 · a kamp toy";
+  assert.equal(tabTitle(base, 1234, null), `(#1,234) ${base}`);
+});
+
+// AOTY-160: the request line, the banner and the tab title show one number on every poll. The live region
+// still changes at most once a minute (the old banner showed it, so the banner lagged the other two).
+test("request line, banner and tab title show the same caller number on every poll", () => {
+  const {callerBanner} = require("../src/firstvisit.js");
+  const q = makeQueue();
+  const number = text => text.match(/#([\d,]+)/)[1];
+  let lagged = false;
+  for (const [p, at] of [[37, 0], [30, 30_000], [29, 60_000], [1234, 61_000]]) {
+    const place = q(queued(p), at);
+    const shown = [callerBanner(place.position), queueLines(place.position, "x", 0).caller,
+                   tabTitle("t", place.position, null)].map(number);
+    assert.equal(new Set(shown).size, 1, `poll at ${at} ms: ${shown}`);
+    if (number(place.live) !== shown[0]) lagged = true;  // the old banner: the once-a-minute text
+  }
+  assert.ok(lagged, "positive control: the live region's text lags the shown number");
+  assert.equal(callerBanner(1234), "you're caller #1,234 in line");
+});
+
 test("progress reports a forward-only percent while reading", () => {
   const p = makeProgress();
   assert.equal(p({stage: "queued"}).percent, null);

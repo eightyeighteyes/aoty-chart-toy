@@ -93,6 +93,33 @@ test("a refused visit's wait joins the loading line, and only while something is
   assert.equal(loadingLine({...chart, waiting: 0}, wait), "");
 });
 
+// AOTY-160: the banner (groupedit.rebuild) and the sub line said different numbers on one refresh: the
+// api's total - ready (14 of 22, unavailable members counted as loading) against the chart's waiting
+// (10 of 18). Now both read one count: the api's when this refresh fetched it, else the chart's.
+test("the banner and the sub line say the same N of M on one refresh", () => {
+  const {loadingCount} = require("../src/group.js");
+  const ge = require("../src/groupedit.js");
+  const built = {members: Array.from({length: 8}, (_, i) => `m${i}`), waiting: 10, unavailable: 4,
+                 generated_at: "2026-12-22T12:00:00Z"};
+  const watch = {since: 0, before: "2026-12-22T11:00:00Z"};
+  const info = {ready: 8, total: 22, waiting: 10, unavailable: 4};
+  // positive control: what the banner said before, from total - ready
+  assert.equal(`${info.total - info.ready} of ${info.total} still loading`, "14 of 22 still loading");
+  for (const [live, want] of [[info, "10 of 18 still loading"], [null, "10 of 18 still loading"],
+                              [{...info, ready: 15, waiting: 3}, "3 of 18 still loading"]]) {  // fmt: skip
+    const count = loadingCount(built, live);
+    const sub = loadingLine(built, "", count);
+    assert.equal(sub, want);
+    assert.equal(ge.rebuild(watch, live, built, 1000, count).line, sub);
+  }
+  // an api answer from before AOTY-160 (no waiting) falls back to the chart's count
+  assert.deepEqual(loadingCount(built, {ready: 8, total: 22}), {waiting: 10, of: 18});
+  // the api says nobody's waiting but the chart hasn't caught up: nothing to say, and the watch goes on
+  const caughtUp = loadingCount(built, {...info, ready: 18, waiting: 0});
+  assert.equal(loadingLine(built, "", caughtUp), "");
+  assert.deepEqual(ge.rebuild(watch, info, built, 1000, caughtUp), {state: "loading", line: ""});
+});
+
 test("waitLine rounds up, says an hour at an hour, and is empty once it has passed", () => {
   const now = 5_000_000;
   assert.equal(waitLine(now + 1, now), "the next sync starts in about a minute");
