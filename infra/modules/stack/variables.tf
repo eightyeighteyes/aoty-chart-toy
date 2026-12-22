@@ -96,6 +96,20 @@ variable "sync_concurrency" {
   }
 }
 
+variable "mb_concurrency" {
+  description = <<-EOT
+    MusicBrainz clients that run at once (AOTY-154): the mb Lambda's reserved concurrency. Each run
+    is its own container with its own outbound IP and paces 1 req/s itself, so the lane's rate is
+    about this many albums-per-second multiples. 1 is the old single client.
+  EOT
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.mb_concurrency >= 1 && var.mb_concurrency <= 8
+    error_message = "mb_concurrency must be 1-8 (8 is the highest level measured, 2026-12-20; MusicBrainz limits requests per IP)."
+  }
+}
+
 variable "api_throttle_burst" {
   description = "Burst across the HTTP API's default route (health, and anything not below)"
   type        = number

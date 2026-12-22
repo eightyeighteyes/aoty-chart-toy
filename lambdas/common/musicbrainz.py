@@ -11,7 +11,7 @@ The same behaviour as M0's aoty.mb_get, which the AOTY-10 and AOTY-12 benchmarks
 
 Unlike M0, every call takes a deadline (on the client's clock). An attempt that might not
 finish before it is never started, so a Lambda can't run past its timeout mid-lookup. One
-client per invocation, strictly sequential: this is the one MusicBrainz client (AOTY-19).
+client per invocation, strictly sequential: this is one MusicBrainz client (AOTY-19); the lane runs several at once (AOTY-154).
 """
 
 import json

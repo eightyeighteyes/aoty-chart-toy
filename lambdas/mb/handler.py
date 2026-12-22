@@ -1,10 +1,10 @@
-"""MusicBrainz lane Lambda (AOTY-19): the one MusicBrainz client, draining mb-hot then mb-cold.
+"""MusicBrainz lane Lambda (AOTY-19): one MusicBrainz client per run, draining mb-hot then mb-cold.
 
 Started by the sync worker (async invoke, payload {}) whenever it queues albums, and by a
 schedule every 5 minutes (infra/modules/stack/schedule.tf), which is also how a run that ran
-out of time with work left gets its successor. Reserved concurrency 1
-(infra/modules/stack/functions.tf) makes it the only MusicBrainz client in its environment: a
-second start is throttled and Lambda retries it after this one exits.
+out of time with work left gets its successor. Reserved concurrency (mb_concurrency, AOTY-154)
+(infra/modules/stack/functions.tf) allows that many runs at once, each its own container and outbound IP: an extra
+start is throttled and Lambda retries it when a run exits.
 
 It never invokes itself (AOTY-58). Each self-invoke was one more hop in the same request chain,
 and Lambda's recursive loop detection stops a chain after about 16 hops, which a large backlog
@@ -172,7 +172,7 @@ def _ssm_value(ssm, name):
 
 def handler(event, context, deps=None):
   # A fresh MusicBrainz client per run: its stats are this run's metrics. Pacing still holds,
-  # because a run never overlaps another (reserved concurrency 1).
+  # because pacing is per container: each run is its own client.
   deps = deps or Deps.from_env()
   return run(deps, context)
 
@@ -495,7 +495,7 @@ def _write_dump_counts(deps, fast, handles, totals, wrote=None):
   Only onto an item that still needs tracks (mbmatch.needs_tracks: a count is never replaced) and
   whose release group is the one the dump answered for; anything else (counted since, re-dated,
   another release group, no item) just drops its messages. No MusicBrainz request either way. Read
-  then Put is safe: the lane is the albums table's only writer and never runs twice at once.
+  then Put is safe: the lane is the albums table's only writer and may run several times at once (AOTY-154): last write wins and needs_tracks stays true, so the album is asked again.
   Its time is kept out of RunSeconds, which the mb-slow alarm divides live answers by.
   """
   t0 = deps.mono()

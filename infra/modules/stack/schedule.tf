@@ -2,7 +2,7 @@
 # with work left gets its successor: the lane never invokes itself, because each self-invoke was
 # another hop in one request chain and Lambda's recursive loop detection stopped the chain after
 # about 16 (a big backlog). A Scheduler start is outside any chain. It also covers a lost sync
-# poke. A start during a run is throttled (reserved concurrency 1) and retried by Lambda, so runs
+# poke. A start during a run is throttled once all mb_concurrency slots are busy, and retried by Lambda, so runs
 # follow each other within about 5 minutes. An empty run makes no MusicBrainz request: two short
 # long polls and the depth reads, about 288 a day.
 #

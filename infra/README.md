@@ -29,7 +29,7 @@ Every resource is named `kamp-aoty-<env>-*` and tagged `Project=kamp-aoty`, `Env
 | `albums` table | `artist_key` + `title_key` (`norm(album artist)`, `norm(base_title(album))`). Deletion protection in staging and prod, `prevent_destroy` everywhere; PITR in prod. |
 | `sync.fifo` queue | Message group = username. Visibility 5,400 s (6 x the sync timeout). Event source mapping to the sync Lambda: batch 1, `ReportBatchItemFailures`, `maximum_concurrency` = `sync_concurrency` (2). The sync Lambda reserves one more. Terraform ignores the mapping's `enabled`, which is the syncs' hard stop (see "Guardrails"). |
 | `mb-hot`, `mb-cold` queues | Polled by the mb Lambda itself, hot first. Visibility 900 s (the mb timeout). |
-| mb lane (AOTY-19) | The mb Lambda has **reserved concurrency 1**: the one MusicBrainz client per environment. Async invoke config: max event age 1 h, no error retries (throttled starts are retried by Lambda anyway). `kamp-aoty-<env>-mb-backstop` is an EventBridge Scheduler schedule, every 5 minutes, that invokes it through the `…-mb-schedule` role. It's how a backlog's next run starts, because the lane never invokes itself (AOTY-58: a self-invoke chain hit Lambda's recursive loop detection). With both queues empty a run makes no MusicBrainz request (about 288 such runs a day, a few seconds each). |
+| mb lane (AOTY-19) | The mb Lambda has **reserved concurrency `mb_concurrency`** (AOTY-154; prod 4, sandbox 2, default 1): that many MusicBrainz clients per environment, each run its own container with its own outbound IP. Async invoke config: max event age 1 h, no error retries (throttled starts are retried by Lambda anyway). `kamp-aoty-<env>-mb-backstop` is an EventBridge Scheduler schedule, every 5 minutes, that invokes it through the `…-mb-schedule` role. It's how a backlog's next run starts, because the lane never invokes itself (AOTY-58: a self-invoke chain hit Lambda's recursive loop detection). With both queues empty a run makes no MusicBrainz request (about 288 such runs a day, a few seconds each). |
 | Release index build (AOTY-20) | `kamp-aoty-<env>-index` ECS cluster (FARGATE_SPOT only) and task definition: 1 vCPU / 4 GB, x86_64 (Spot runs no ARM64), AWS's public `lambda/python:3.13` image pinned by digest, fetching its code from `s3://<store>/code/index.zip`. Runs in the default VPC's public subnets with a public IP and the default security group: no NAT. `…-index-daily` schedule at 06:15 UTC (off in sandbox) runs the exact revision Terraform made, through the `…-index-schedule` role. Logs in `/ecs/kamp-aoty-<env>-index`. See "Release index" below. |
 | DLQs | One per queue, 14-day retention, `maxReceiveCount` 5, redrive allowed only from its source. |
 | Chart builder (AOTY-21) | The chart Lambda has **reserved concurrency 1**, so builds never overlap and an older read can't overwrite a newer chart. Started from the chart queue (`kamp-aoty-<env>-chart.fifo`, AOTY-144), whose requests come from sync (`{"username", "requested_at"}`), mb (`{"pending": true}`), the api (`{"group", ...}`, AOTY-48) and the 10-minute pending schedule. It has no async invoke config since AOTY-145. See "Chart queue". Writes `<prefix>data/users/<u>/<year>[/all]/chart.json` (`Cache-Control: no-cache`; no yearless copy since AOTY-126) to the site bucket and `users/<u>/<year>/chart_pending.json` to the store. See "Charts" below. |
@@ -594,7 +594,8 @@ staging or prod: both throttle the mapping, and throttled messages come back onl
 **Caps (Terraform):**
 - `sync_concurrency` (2): the mapping's `maximum_concurrency`. It caps the sync worker's spend
   and its Last.fm rate (2 workers x 0.5 s/call = 4 req/s). The chart builder (`album.getInfo`
-  covers) and the mb lane (track-count fallback) also call Last.fm, one at a time each.
+  covers) and the mb lane (track-count fallback) also call Last.fm, one at a time each (mb runs up to `mb_concurrency`).
+- `mb_concurrency` (1; prod 4, sandbox 2; 1-8): the mb Lambda's reserved concurrency, so how many MusicBrainz clients run at once. 8 is the highest level measured (2026-12-20).
 - `api_post_throttle`, `api_get_throttle`, `api_throttle_*`: the route throttles above.
 
 **Queue position:** every queued sync takes a ticket (`ADD joined` on the guard table's `queue`
@@ -780,14 +781,14 @@ Start it by hand with the invoke in "Syncs: the API, or by hand".
 
 ### `mb-throttled`
 
-MusicBrainz refused over 85% of requests for two hours (normal is 45–61%). It's MusicBrainz's
+MusicBrainz refused over 85% of requests for two hours (normal is 45–61% for one client, 72–78% at 1–8 clients). It's MusicBrainz's
 load, not ours (AOTY-10/12), so the lane only slows down. Check `/kamp-aoty/<env>/mb_contact` is still
 set (a placeholder User-Agent can be blocked), then wait. If it lasts days, raise it on the MusicBrainz
 forums.
 
 ### `mb-slow`
 
-Under 0.75 albums/s for two hours with at least 50 albums handled (baseline 1.5–2.3). Usually
+Under 0.75 albums/s for two hours with at least 50 albums handled (baseline 1.5–2.3 per client; the rate is per client, so a drain after raising `mb_concurrency` can trip it, see the alarm text). Usually
 the same cause as `mb-throttled`. Otherwise look for `MbDeadlineStops` or `IndexErrors` in the mb
 EMF line: a broken index sends every album to live searches (see "Release index").
 
@@ -974,7 +975,7 @@ limited to `index/*`). A healthy run logs the albums scan within a minute or so 
 ## Follow-ups outside Terraform
 
 - **Lambda concurrency quota:** raised from 10 to 1,000 (requested 2026-11-21, approved by
-  2026-11-22; Service Quotas, `L-B99A9384`). The mb and chart Lambdas reserve 1 each, sync
+  2026-11-22; Service Quotas, `L-B99A9384`). The chart Lambda reserves 1, mb reserves `mb_concurrency`, sync
   reserves `sync_concurrency` + 1 (AOTY-26); its mapping's `maximum_concurrency` caps the Last.fm rate.
   Check the quota with `aws service-quotas get-service-quota --service-code lambda --quota-code L-B99A9384`.
 - **Cost allocation tags:** activate `Project` and `Environment` in Billing once they appear (about 24 h
