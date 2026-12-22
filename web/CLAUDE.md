@@ -780,6 +780,13 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
 - **Every chart fetch goes through `web/src/pageload.js`'s loader**, which drops an answer from an older load,
   so a stale year never paints (AOTY-52's lesson); `test_build_shell` checks app.js uses it. Years change
   in place since AOTY-130 (below).
+- **Before anyone scrobbled** (AOTY-159, user decision 2026-12-22): Last.fm started in 2002, so a **listened**
+  window for a year before `year.FIRST_SCROBBLE_YEAR` (2002) can only be empty, for any user or group. Its
+  listened address rewrites to `<year>/all` at boot (`parseRoute`: `rewrite` true, and `<year>/all` is a fixed
+  point), the picker links such years straight to `/all` (`pickPath`), the window switch is hidden, and
+  `#year-note` (written by `renderWindow`, so groups get it too) says "nobody was scrobbling before 2002, so this
+  counts every play since". Page-only: nothing in the api reads the constant, so there's no Python copy. A user's
+  own pre-registration rule below still covers 2002 onward, and its note yields to this one.
 - **Before signup:** status carries the account's `registered_year`. A listened year before it can only be
   empty, so the page reloads on `/all` (`location.replace`), and an `/all` page for a year before it shows
   "you weren't scrobbling yet in 1994, so this counts every play since" (`#year-note`, not a live region).

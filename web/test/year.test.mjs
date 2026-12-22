@@ -65,7 +65,7 @@ test("user routes: a year and a window, or a rewrite to the default year", () =>
   assert.deepEqual(r("user/alice/2020"), {kind: "user", name: "alice", year: 2020, all: false, rewrite: false});
   assert.deepEqual(r("user/alice/2020/all"), {kind: "user", name: "alice", year: 2020, all: true, rewrite: false});
   assert.deepEqual(r("user/alice/2027/all"), {kind: "user", name: "alice", year: 2027, all: false, rewrite: true});
-  assert.deepEqual(r("user/alice/1950"), {kind: "user", name: "alice", year: 1950, all: false, rewrite: false});
+  assert.deepEqual(r("user/alice/2002"), {kind: "user", name: "alice", year: 2002, all: false, rewrite: false});
   for (const junk of ["user/alice/abc", "user/alice/1876", "user/alice/2028", "user/alice/20200",
                       "user/alice/2020/some"]) {
     const got = r(junk);
@@ -86,6 +86,28 @@ test("group routes keep their year and window (AOTY-122)", () => {
   assert.deepEqual(year.parseRoute("group/full-house/2020/all", jan),
                    {kind: "group", slug: "full-house", year: 2020, all: true, rewrite: false});
   assert.equal(year.parseRoute("group/full-house/1700", jan).rewrite, true);
+});
+
+test("a year before anyone scrobbled has only its since-release window (AOTY-159)", () => {
+  const dec = at(2026, 12, 18);
+  assert.equal(year.FIRST_SCROBBLE_YEAR, 2002);
+  for (const [kind, id] of [["user", "alice"], ["group", "full-house"]]) {
+    const key = kind === "user" ? "name" : "slug";
+    // listened, before 2002: rewritten to since release, for both kinds, whatever the year
+    for (const y of [1877, 1950, 1985, 2001]) {
+      assert.deepEqual(year.parseRoute(`${kind}/${id}/${y}`, dec), {kind, [key]: id, year: y, all: true, rewrite: true}, `${kind} ${y}`);
+      // the rewritten address is a fixed point: it never rewrites again
+      assert.deepEqual(year.parseRoute(`${kind}/${id}/${y}/all`, dec), {kind, [key]: id, year: y, all: true, rewrite: false}, `${kind} ${y}/all`);
+    }
+    // 2002 itself is as it was
+    assert.deepEqual(year.parseRoute(`${kind}/${id}/2002`, dec), {kind, [key]: id, year: 2002, all: false, rewrite: false});
+    // the rewrite round-trips through routePath
+    const got = year.parseRoute(`${kind}/${id}/1985`, dec);
+    assert.equal(year.parseRoute(year.routePath(got), dec).rewrite, false);
+  }
+  // a year before FIRST_YEAR is junk, not early: it still means the default year
+  assert.equal(year.parseRoute("user/alice/1876", dec).year, 2026);
+  // the query that rides a group's path isn't part of the route, so ?user= survives (app.js appends it)
 });
 
 test("routePath builds the canonical path", () => {
@@ -126,4 +148,9 @@ test("a pick keeps a past window, drops the current year's, and opens before sig
   assert.equal(year.pickPath("full-house", 2020, true, dec, undefined, "group"), "group/full-house/2020/all");
   assert.equal(year.pickPath("full-house", 2012, false, dec, 2015, "group"), "group/full-house/2012");
   assert.equal(year.pickPath("AliCe", 2008, false, dec, 2011), "user/AliCe/2008/all");
+  // before anyone scrobbled (AOTY-159): since release only, whatever the page's window, users and groups
+  assert.equal(year.pickPath("AliCe", 1985, false, dec), "user/AliCe/1985/all");
+  assert.equal(year.pickPath("full-house", 1999, false, dec, undefined, "group"), "group/full-house/1999/all");
+  assert.equal(year.pickPath("full-house", 2001, true, dec, undefined, "group"), "group/full-house/2001/all");
+  assert.equal(year.pickPath("full-house", 2002, false, dec, undefined, "group"), "group/full-house/2002");
 });
