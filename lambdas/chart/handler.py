@@ -9,11 +9,13 @@ Requests:
       requested_at: queue messages can repeat (at-least-once delivery, a DLQ redrive).
       With "unchanged": true (AOTY-151, a settled year the sync didn't change), only the requested
       chart is built; the other charts and group charts that read the year wait for a changed sync.
-  {"pending": true}
-      From the mb lane after it writes albums (at most once a minute). Rebuilds every user whose
-      last chart had pending albums, if at least one of those now has an albums item. An album
-      the lane can never answer doesn't cause a rebuild loop. Corrections to an album that was
-      already on a chart (index re-checks) show up at the user's next sync.
+  {"pending": true, "keys": [key, ...]?, "flush": true?}
+      From the mb lane after it writes albums (at most once a minute), and from a 10-minute
+      schedule (no keys). Rebuilds every user whose last chart had pending albums, if at least one
+      of those now has an albums item. An album the lane can never answer doesn't cause a rebuild
+      loop. Corrections to an album that was already on a chart (index re-checks) show up at the
+      user's next sync. "keys" (the lane's writes) are evicted from the settled items this warm
+      container keeps across runs, "flush" drops them all (AOTY-169, _start_items).
   {"group": "<slug>", "requested_at": uts?}
       From the api after a group change (AOTY-48). Skipped when the group's chart_built_at is at
       or after requested_at. A group is also rebuilt after each member's own build, unless a group
@@ -72,6 +74,7 @@ from common import groups as grp
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
 from common.config import current_year, default_year
+from common.mbmatch import needs_tracks
 from common.username import USERNAME_RE
 
 log = logging.getLogger()
@@ -82,6 +85,10 @@ BATCH_GET = 100  # DynamoDB BatchGetItem limit
 # The albums item attributes a build reads (chart_core, group_core, mbmatch.needs_tracks/is_single).
 # A new one read from an item must be added here, or it's always missing. year is a reserved word.
 ITEM_FIELDS = ("artist_key", "title_key", "year", "tracks", "tracks_type", "rg_mbid")
+# Settled albums items kept across runs in the warm container (AOTY-169, _start_items): re-read after
+# this long whatever the pokes said, and at most this many (~0.8 KB each in Python: ~165 MB of 1769).
+ITEM_TTL_S = 3600
+KEPT_MAX = 200_000
 RETRIES = 4
 # album.getInfo cover lookups per build: at Last.fm's 0.5 s pacing, ~60 s at most. A heavy
 # user's first chart needed ~50; the next build continues where this one stopped.
@@ -168,8 +175,10 @@ def handler(event, context, deps=None):
         log.warning("invalid chart request on the queue; dropped")
         totals["skipped"] += 1
   # The run's albums items (AOTY-150): a member's build and their groups' read mostly the same keys,
-  # so each is fetched once per run. Never kept past it: the warm container outlives the run.
-  deps.item_cache = {}
+  # so each is fetched once per run. It starts from the settled items the warm container kept
+  # (AOTY-169), less the keys the lane's poke names and those past the TTL.
+  read_at = deps.clock()
+  deps.item_cache = _start_items(deps, [r for _, r in requests], read_at, totals)
   try:
     for message_id, request in requests:
       try:
@@ -181,6 +190,7 @@ def handler(event, context, deps=None):
           raise
         failures.append(message_id)
   finally:
+    _keep_items(deps, read_at)
     deps.item_cache = None
   _emit(deps, totals, deps.mono() - started, _lastfm_calls(deps) - calls_before)
   if records is not None:
@@ -1273,10 +1283,13 @@ def _get_items(deps, keys, totals=None):
   found or not, and keeps what's fetched. Items are shared between builds, so nothing may write into
   one. A reused item can be up to one run (the 300 s timeout) old: a key the mb lane dates or counts
   meanwhile is left undated or counting in that chart's pending file, which the lane's pending poke
-  (a later run, a fresh cache) rebuilds; a re-check of an item already dated shows at the next build
-  that reads it, as before. A chart's read_at is stamped at its build, after the items it reuses
-  were read, so a cold-tail landing can wait one more floor (AOTY-139). Without a cache (outside
-  handler()), every key is fetched."""
+  (a later run) rebuilds. A chart's read_at is stamped at its build, after the items it reuses were
+  read, so a cold-tail landing can wait one more floor (AOTY-139). Without a cache (outside
+  handler()), every key is fetched.
+
+  The run's cache also starts with the settled items earlier runs in this container read (AOTY-169,
+  _start_items): a re-check of one shows once the run taking the lane's poke has evicted it, or after
+  ITEM_TTL_S. Undated and counting keys are never carried from one run to the next."""
   cache = getattr(deps, "item_cache", None)
   keys = list(dict.fromkeys(keys))
   todo = keys if cache is None else [k for k in keys if k not in cache]
@@ -1288,6 +1301,49 @@ def _get_items(deps, keys, totals=None):
     return fetched
   cache.update({k: fetched.get(k) for k in todo})  # None: no item, so a miss isn't asked again
   return {k: cache[k] for k in keys if cache[k] is not None}  # a new dict, never the cache
+
+
+def _start_items(deps, requests, now, totals):
+  """The run's item cache, seeded from the settled items this warm container kept (AOTY-169).
+
+  deps.kept_items: {key: (item, read_at)}, in read order. It lives on Deps, which production keeps in
+  a module global, so a cold container starts empty, as every run did before. The mb lane is the
+  albums table's only writer, and its pending poke names the keys it wrote ({"pending", "keys"}) or
+  asks for a flush: those go first. Then anything read more than ITEM_TTL_S ago, which bounds what a
+  poke can't reach (one lost after the lane's run ended, a second container, a sandbox reset)."""
+  kept = getattr(deps, "kept_items", None)
+  if kept is None:
+    kept = deps.kept_items = {}
+  evicted = 0
+  for r in requests:
+    if not r.get("pending"):
+      continue
+    if r.get("flush"):
+      evicted += len(kept)
+      kept.clear()
+    elif isinstance(r.get("keys"), list):
+      evicted += sum(kept.pop(k, None) is not None for k in r["keys"] if isinstance(k, str))
+  expired = [k for k, (_, at) in kept.items() if now - at > ITEM_TTL_S]
+  for k in expired:
+    del kept[k]
+  for name, n in (("items_kept", len(kept)), ("items_evicted", evicted), ("items_expired", len(expired))):
+    if n:  # the EMF line writes 0 for an absent one
+      totals[name] = n
+  return {k: item for k, (item, _) in kept.items()}
+
+
+def _keep_items(deps, read_at):
+  """Keep the run's newly read settled items for later runs (AOTY-169): an item that exists and isn't
+  waiting on a count. A key with no item (undated) and a counting one are what the pending pass waits
+  on, so every run reads them again. The oldest reads go first past KEPT_MAX."""
+  kept, cache = getattr(deps, "kept_items", None), deps.item_cache
+  if kept is None or cache is None:
+    return
+  for k, item in cache.items():
+    if k not in kept and item is not None and not needs_tracks(item):
+      kept[k] = (item, read_at)
+  while len(kept) > KEPT_MAX:
+    del kept[next(iter(kept))]
 
 
 def _fetch_items(deps, keys):
@@ -1465,6 +1521,9 @@ GROUP_FIELDS = (
   "pending_deferred",  # user and group charts whose cold-tail rebuild waits (AOTY-139)
   "items_fetched",  # albums keys asked of DynamoDB this run (AOTY-150)
   "items_reused",  # albums keys answered from the run's cache (AOTY-150)
+  "items_kept",  # settled items carried into the run from earlier ones (AOTY-169)
+  "items_evicted",  # kept items dropped because the lane's poke named them, or flushed (AOTY-169)
+  "items_expired",  # kept items dropped as older than ITEM_TTL_S (AOTY-169)
   "dependents_skipped",  # indexed user charts an unchanged settled poke didn't rebuild (AOTY-151)
   "unchanged_pokes",  # settled-year pokes whose sync changed nothing a chart reads (AOTY-151)
   "covers_late",  # charts written a second time, with the covers their first write waited on (AOTY-152)

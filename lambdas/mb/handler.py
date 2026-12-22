@@ -38,7 +38,9 @@ One run, until both queues are empty or time runs short:
      visibility timeout (sooner when the run stopped for time), and after 5 receives go to the
      dead-letter queue.
   6. Once items are written, poke the chart builder (AOTY-21) with {"pending": true}: after the
-     first such batch, then at most once a minute, and at the end of the run (ChartPoke).
+     first such batch, then at most once a minute, and at the end of the run (ChartPoke), even one
+     that raises. Since AOTY-169 the poke names the keys written ("keys"), which the builder evicts
+     from the albums items it keeps across runs.
 With both queues empty, a run makes no MusicBrainz request. Each run logs one EMF line; a run
 that received no messages leaves out RunSeconds and AlbumsPerSecond, so the empty scheduled
 runs don't dilute throughput (the mb-slow alarm divides by RunSeconds).
@@ -54,6 +56,7 @@ from collections import OrderedDict
 import mb_core as core
 from common import chartq, dynamo, lastfm, musicbrainz
 from common import releaseindex as ri
+from common.albumkey import join_key
 from common.config import current_year, default_year
 from common.mbmatch import needs_tracks
 
@@ -71,6 +74,9 @@ RETRIES = 4
 NAMESPACE = "kamp-aoty"
 MANIFEST_TTL_S = 3600
 CHART_POKE_S = 60  # at most one chart-builder poke a minute (ChartPoke)
+# A poke names the keys written since the last one sent (AOTY-169). Past this many bytes of JSON (SQS
+# takes 256 KB) it says "flush" instead, and the chart builder drops every item it kept.
+POKE_KEYS_MAX_BYTES = 200_000
 SHARD_CACHE = 128  # a batch of 20 albums reads at most 40 shards (~250 KB parsed each)
 
 
@@ -190,21 +196,24 @@ def run(deps, context):
   dump_time = None if index_age is None else deps.clock() - index_age * 3600
   charts = ChartPoke(deps, totals)
 
-  while True:
-    if deps.mono() + MIN_BATCH_S > deadline:
-      out_of_time = True
-      break
-    msgs = _receive(deps, queues)
-    if not msgs:
-      break
-    totals["batches"] += 1
-    _process(deps, msgs, deadline, totals, year_from_index, dump_time)
-    charts.after_batch()
-    if deps.mono() + MIN_BATCH_S > deadline:
-      out_of_time = True
-      break
-
-  charts.at_end()
+  try:
+    while True:
+      if deps.mono() + MIN_BATCH_S > deadline:
+        out_of_time = True
+        break
+      msgs = _receive(deps, queues)
+      if not msgs:
+        break
+      totals["batches"] += 1
+      _process(deps, msgs, deadline, totals, year_from_index, dump_time, wrote=charts.keys)
+      charts.after_batch()
+      if deps.mono() + MIN_BATCH_S > deadline:
+        out_of_time = True
+        break
+  finally:
+    # Even a run that raises (a failed write may have landed some items): the builder must evict
+    # every key it wrote (AOTY-169).
+    charts.at_end()
   depths = _depths(deps, queues)
   # No self-invoke (AOTY-58): the schedule, or a start throttled behind this run, picks it up.
   work_left = out_of_time and sum(depths.values()) > 0
@@ -219,22 +228,31 @@ class ChartPoke:
 
   Right after the first batch that writes items (so a new user's chart fills in quickly), then
   at most every CHART_POKE_S, and once at the end for anything written since. The builder only
-  rebuilds users whose pending albums now have items. Best effort: a failed invoke is logged
+  rebuilds users whose pending albums now have items. Best effort: a failed send is logged
   and never fails the batch; the next poke covers it.
+
+  Each poke names the keys written since the last poke sent, {"pending": true, "keys": [join_key]}
+  (AOTY-169): the builder keeps settled albums items across runs and evicts these. Keys are noted
+  before each write (`keys`, filled by _process), so a write that fails partway is still named, and
+  kept until a send succeeds. Too many for one message: {"pending": true, "flush": true}.
   """
 
   def __init__(self, deps, totals):
     self.deps, self.totals = deps, totals
     self.url = deps.env.get("CHART_QUEUE_URL")  # the chart queue (AOTY-144), not an async invoke
-    self.last, self.seen = None, 0
+    self.last = None
+    self.keys = set()  # (artist_key, title_key) written, or about to be, and not yet in a sent poke
 
   def _due(self):
-    return self.url and self.totals["written"] > self.seen
+    return self.url and bool(self.keys)
 
   def _poke(self):
-    self.seen = self.totals["written"]
     self.last = self.deps.mono()
-    if chartq.send_chart(self.deps.sqs, self.url, {"pending": True}):
+    payload = {"pending": True, "keys": sorted(join_key(k) for k in self.keys)}
+    if len(json.dumps(payload, separators=(",", ":"))) > POKE_KEYS_MAX_BYTES:  # as chartq encodes it
+      payload = {"pending": True, "flush": True}
+    if chartq.send_chart(self.deps.sqs, self.url, payload):
+      self.keys.clear()
       self.totals["chart_pokes"] += 1
 
   def after_batch(self):
@@ -360,7 +378,9 @@ def _depths(deps, queues):
 # ---- one batch --------------------------------------------------------------------------
 
 
-def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None):
+def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None, wrote=None):
+  """One batch. `wrote` (a set, ChartPoke.keys) gets every key before its item is written (AOTY-169)."""
+  wrote = set() if wrote is None else wrote
   handles, albums, recheck, msg_years = {}, [], set(), {}
   dump, plain = {}, set()
   for body, url, receipt in msgs:
@@ -391,7 +411,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None)
   # re-check message in this batch goes the usual way, which settles it anyway.
   fast = {k: d for k, d in dump.items() if k not in plain}
   if fast:
-    _write_dump_counts(deps, fast, handles, totals)
+    _write_dump_counts(deps, fast, handles, totals, wrote)
     albums = [a for a in albums if core.key_of(a) not in fast]
     if not albums:
       return
@@ -423,7 +443,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None)
   # A deferred cold count whose dump answer came in the same batch: write it now, free (AOTY-141).
   waiting_dump = {k: dump[k] for k in done & set(dump) if k in stored and needs_tracks(stored[k])}
   if waiting_dump:
-    _write_dump_counts(deps, waiting_dump, handles, totals)
+    _write_dump_counts(deps, waiting_dump, handles, totals, wrote)
     done -= set(waiting_dump)
     albums = [a for a in albums if core.key_of(a) not in waiting_dump]
   totals["already_resolved"] += len(done)
@@ -457,6 +477,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None)
     if d and "tracks" not in item and item.get("rg_mbid") == d["rg_mbid"]:
       item.update(tracks=d["tracks"], tracks_type=d["type"], tracks_source="dump")
       totals["dump_tracks"] += 1
+  wrote.update(result.items)
   _write(deps, list(result.items.values()))
   totals["written"] += len(result.items)
   _delete(deps, [h for k in result.items for h in handles[k]])
@@ -468,7 +489,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None)
     totals[name] += result.stats.get(name, 0)
 
 
-def _write_dump_counts(deps, fast, handles, totals):
+def _write_dump_counts(deps, fast, handles, totals, wrote=None):
   """Write the release dump's track counts (AOTY-125): key -> {"rg_mbid", "tracks", "type"}.
 
   Only onto an item that still needs tracks (mbmatch.needs_tracks: a count is never replaced) and
@@ -484,6 +505,8 @@ def _write_dump_counts(deps, fast, handles, totals):
     d = fast[k]
     if needs_tracks(item) and item.get("rg_mbid") == d["rg_mbid"]:
       writes.append({**item, "tracks": d["tracks"], "tracks_type": d["type"], "tracks_source": "dump"})
+      if wrote is not None:
+        wrote.add(k)  # named in the chart poke (AOTY-169), before the write
   _write(deps, writes)
   totals["written"] += len(writes)
   totals["dump_tracks"] += len(writes)
