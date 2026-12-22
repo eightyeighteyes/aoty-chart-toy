@@ -404,13 +404,14 @@ RELEASE_SYNC = "last_claim_at = :now"
 CLAIM_CREATE = "attribute_exists(pk) AND (attribute_not_exists(window_create_at) OR window_create_at <= :cut)"
 
 
-def claim_sync(deps, slug, meta, now, cooldown, year, all_):
+def claim_sync(deps, slug, meta, now, cooldown, year, all_, waive_spacing=False):
   """(True, what the claim replaced) when this visit may sync the members for (year, all_), else
   (False, "cooldown") or (False, "missing") for no such group. meta: the group's meta as the visit
   read it (consistently). The rule is common/groups.claim_refusal: this window's cooldown, one claim
-  per CLAIM_SPACING_S and WINDOWS_PER_HOUR claims an hour."""
+  per CLAIM_SPACING_S and WINDOWS_PER_HOUR claims an hour. waive_spacing (AOTY-158) drops the
+  spacing for a window with members who aren't ready; the write is conditioned the same."""
   field = g.claim_field(year, all_)
-  if g.claim_refusal(meta, field, now, cooldown):
+  if g.claim_refusal(meta, field, now, cooldown, waive_spacing):
     return False, "cooldown"
   claims = ",".join(str(t) for t in g.recent_claims(meta, now) + [now])
   last = meta.get("last_claim_at")

@@ -840,7 +840,10 @@ def test_a_second_visit_within_the_group_cooldown_queues_nothing(h):
   d = deps(h)
   d.ddb.seed("g", "alice", ["alice"], sync_requested_at=NOW - 3599)
   known(d.ddb, "alice")
-  assert visit(h, d) == (200, {"queued": 0, "reason": "cooldown", "creating": False})
+  assert visit(h, d) == (
+    200,
+    {"queued": 0, "reason": "cooldown", "creating": False, "why": "cooldown", "retry_after": 1},
+  )
   assert d.sqs.sent == [] and d.ddb.meta("g")["sync_requested_at"] == NOW - 3599
   d2 = deps(h, ddb=d.ddb, group_sync_cooldown_seconds=1800)  # a shorter knob: past it now
   assert visit(h, d2)[1]["queued"] == 1
@@ -1259,8 +1262,10 @@ def test_a_group_visit_syncs_each_members_window_years_with_the_groups_window(h)
   assert d.ddb.meta("g")["last_claim_at"] == NOW
 
 
-def test_a_group_claims_three_windows_an_hour_twenty_minutes_apart(h):
-  """User decision 2026-12-18: at most 3 windows an hour, one claim per 20 minutes."""
+def test_a_group_claims_three_windows_an_hour(h):
+  """User decision 2026-12-18: at most 3 windows an hour. The 20 minutes between claims (AOTY-122) no
+  longer holds a window that has members to sync (AOTY-158); the hourly cap and each window's own
+  cooldown do, and a refusal says which and for how long."""
   d = deps(h)
   d.ddb.seed("g", "alice", ["alice"])
   known(d.ddb, "alice")
@@ -1272,21 +1277,33 @@ def test_a_group_claims_three_windows_an_hour_twenty_minutes_apart(h):
     return _visit_window(h, d, year, all_)[1]
 
   assert at(0, 2026)["queued"] == 1
-  assert at(60, 2020) == {
-    "queued": 0,
-    "reason": "cooldown",
-    "creating": True,
-  }  # within 20 minutes of the last claim
-  assert at(1200, 2020)["queued"] == 1
-  assert at(2400, 2019, True)["queued"] == 1
-  assert at(3500, 2018) == {
-    "queued": 0,
-    "reason": "cooldown",
-    "creating": True,
-  }  # a fourth window inside the hour
+  assert at(60, 2020)["queued"] == 1  # alice's 2020 has never synced: not held for the spacing
+  assert at(120, 2019, True)["queued"] == 1
+  refused = at(180, 2018)  # a fourth window inside the hour
+  assert refused["queued"] == 0 and refused["reason"] == "cooldown" and refused["creating"] is True
+  assert (refused["why"], refused["retry_after"]) == ("hourly", 3420)  # the first claim leaves at NOW + 3600
   assert at(3601, 2018)["queued"] == 1  # the first claim has left the hour
-  assert at(4801, 2018) == {"queued": 0, "reason": "cooldown", "creating": True}  # this window's own cooldown
+  again = at(4801, 2018)  # this window's own cooldown
+  assert (again["queued"], again["why"], again["retry_after"]) == (0, "cooldown", 2400)
   assert at(4801 + 3600, 2018)["queued"] == 1
+
+
+def test_a_window_with_everyone_ready_still_waits_out_the_spacing(h):
+  """The spacing holds a window with nothing to sync: nobody is stranded, so the claim is kept for one
+  that is (AOTY-158). The refusal says when it's over."""
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  d.ddb.rows["alice"] |= {"state_2025": "done", "last_synced_at_2025": NOW - 50, "sync_finished_at_2025": NOW - 40,
+                          "chart_built_at_2025": NOW - 30}  # fmt: skip
+  clock = {"t": NOW}
+  d.clock = lambda: clock["t"]
+  assert _visit_window(h, d, 2026)[1]["queued"] == 1
+  clock["t"] = NOW + 60
+  out = _visit_window(h, d, 2025)[1]
+  assert (out["queued"], out["why"], out["retry_after"]) == (0, "spacing", 1140)
+  clock["t"] = NOW + 1200
+  assert _visit_window(h, d, 2025)[1]["queued"] == 1
 
 
 def test_claim_refusal_is_pure_and_reads_the_last_hour():
@@ -1300,6 +1317,28 @@ def test_claim_refusal_is_pure_and_reads_the_last_hour():
     grp.claim_field(2026, False) == "sync_requested_at"
     and grp.claim_field(2026, True) == "sync_requested_at_2026a"
   )
+
+
+def test_claim_wait_is_when_every_refusing_rule_has_passed():
+  assert grp.claim_wait({}, "x", NOW, 3600) is None
+  assert grp.claim_wait({"last_claim_at": NOW - 100}, "x", NOW, 3600) == ("spacing", 1100)
+  # the window's own cooldown outlasts the spacing: the page must not come back for the spacing alone
+  both = {"x": NOW - 100, "last_claim_at": NOW - 100}
+  assert grp.claim_wait(both, "x", NOW, 3600) == ("cooldown", 3500)
+  # three claims in the hour: the allowance is back when the *first* has left it, not the last
+  full = {"claims": f"{NOW - 3000},{NOW - 2000},{NOW - 1500}", "last_claim_at": NOW - 1500}
+  assert grp.claim_wait(full, "x", NOW, 3600) == ("hourly", 600)
+  # more claims than the cap (a lowered cap, an old meta): wait for enough of them to leave
+  more = {"claims": f"{NOW - 3300},{NOW - 3000},{NOW - 2000},{NOW - 1500}", "last_claim_at": NOW - 1500}
+  assert grp.claim_wait(more, "x", NOW, 3600) == ("hourly", 3600 - 3000)
+  # spacing waived: only the other rules count
+  fresh = {"claims": f"{NOW - 60}", "last_claim_at": NOW - 60}
+  assert grp.claim_wait(fresh, "x", NOW, 3600, waive_spacing=True) is None
+  assert grp.claim_wait({**full, "last_claim_at": NOW - 5}, "x", NOW, 3600, waive_spacing=True) == (
+    "hourly",
+    600,
+  )
+  assert grp.claim_wait({"x": NOW - 3600, "last_claim_at": NOW - 1}, "x", NOW, 3600)[1] >= 1
 
 
 def test_a_racing_visit_loses_the_claim_as_a_cooldown(h):
@@ -1369,18 +1408,54 @@ def test_a_visit_to_a_new_window_asks_the_builder_to_create_it(h):
   ]  # no requested_at
 
 
-def test_a_visit_refused_by_the_claims_spacing_still_creates_its_window(h):
-  """The usual path: the default window claims, then the visitor picks 2025 within 20 minutes."""
+def test_a_visit_refused_by_the_claims_still_creates_its_window(h):
+  """A window the group has no chart for is created whatever the claim says (AOTY-136): here the
+  hourly cap has refused its syncs."""
   d = deps(h)
   d.ddb.seed("g", "alice", ["alice"])
   known(d.ddb, "alice")
   clock = {"t": NOW}
   d.clock = lambda: clock["t"]
-  assert _visit_window(h, d, 2026)[1]["creating"] is False  # the default window: members' syncs build it
-  clock["t"] = NOW + 60
+  for offset, year in ((0, 2026), (61, 2020), (122, 2019)):
+    clock["t"] = NOW + offset
+    assert _visit_window(h, d, year)[1]["queued"] == 1
+  clock["t"] = NOW + 183
   out = _visit_window(h, d, 2025)[1]
-  assert out == {"queued": 0, "reason": "cooldown", "creating": True}
-  assert _creates(d)[0]["chart"] == {"year": 2025, "all": False}
+  assert (out["queued"], out["creating"], out["why"]) == (0, True, "hourly")
+  assert _creates(d)[-1]["chart"] == {"year": 2025, "all": False}
+
+
+def test_the_stranded_window_of_2026_12_22_queues_its_members(h):
+  """The incident: the group claimed 1989 (listened), and five minutes later its visitor picked
+  1989 since release. Most members' other years had never synced, so the spacing refused the visit and
+  nothing was queued: "14 of 22 still loading" for good."""
+  d = deps(h)
+  names = [f"m{i:02d}" for i in range(6)]
+  d.ddb.seed("g", names[0], names)
+  known(d.ddb, *names)
+  for n in names[:2]:  # registered in 2026: their one year is in already
+    d.ddb.rows[n]["registered_year"] = 2026
+  clock = {"t": NOW}
+  d.clock = lambda: clock["t"]
+  assert _visit_window(h, d, 1989)[1]["queued"] == 6
+  d.sqs.sent.clear()
+  clock["t"] = NOW + 300
+  # the positive control: the rule as it was (spacing, nothing waived) refuses this very visit
+  field = grp.claim_field(1989, True)
+  assert grp.claim_refusal(d.ddb.meta("g"), field, NOW + 300, 3600) == "spacing"
+  out = _visit_window(h, d, 1989, True)[1]
+  assert out["queued"] == 6
+  years = {}
+  for m in d.sqs.sent:
+    body = json.loads(m["MessageBody"])
+    years.setdefault(body["username"], []).append(body["year"])
+  assert all(years[n] == [2026] for n in names[:2])
+  # 1989 is already queued by the first visit: the other 37 years are what was stranded
+  assert all(years[n][0] == 2026 and min(years[n]) == 1990 and len(years[n]) == 37 for n in names[2:])
+  assert d.ddb.meta("g")["sync_requested_at_1989a"] == NOW + 300
+  # ... and the page's own count sees them syncing, so it keeps looking
+  info = call(h, d, "GET", "groups/g?year=1989&all=1", user=None)[1]
+  assert info["syncing"] == 6 and info["ready"] < info["total"]
 
 
 def test_an_indexed_window_or_the_default_one_is_never_created(h):
