@@ -113,7 +113,9 @@ def member_state(row):
 # ---- a group visit's sync claims (AOTY-122) -------------------------------------------------------
 # A group page for any (year, window) syncs its members, so a visitor walking the picker could queue
 # 25 members' syncs per window. User decision (2026-12-18): a group claims at most WINDOWS_PER_HOUR
-# windows an hour, at least CLAIM_SPACING_S apart, so the claims don't all land in the same minutes.
+# windows an hour, at least CLAIM_SPACING_S apart, so the claims don't all land in the same minutes. The
+# spacing gives way to a window whose members haven't synced (AOTY-158): refused, it was "still loading"
+# for good. The cap and each window's cooldown still hold.
 # Each window also keeps its own cooldown (group_sync_cooldown_seconds). AOTY-123 may make these SSM
 # knobs. On the meta: `sync_requested_at[_<year>][a]` per window (2026's listened window keeps the
 # name every meta had), `claims` (the last hour's claim times, a comma-separated string) and

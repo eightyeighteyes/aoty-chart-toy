@@ -1072,6 +1072,20 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   - Any new message cancels a fade.
 - `tests/test_build_shell.py` keeps the messages inside the rail, and out of `#page-tools`.
 
+## A refused group visit (AOTY-158, 2026-12-22)
+
+- A group visit the claim rules refuse (`lambdas/CLAUDE.md`, "The claim bound") answers `why` and
+  `retry_after`. **The page only acts on it while something is stranded**: no chart yet, or the chart's
+  `waiting` > 0. Then the sub line adds the wait after "N of M still loading": "the next sync starts in about
+  12 min" (`group.waitLine`: rounds up, "about a minute" under a minute, "about an hour" at an hour, empty once
+  it has passed; copy follows the voice rules: lowercase, plain, no promise past what the api said).
+- **It asks again once the wait is over, at most twice** (`group.VISIT_RETRIES`), never in a loop: the wait is
+  a lower bound, and a guard that keeps refusing leaves the line standing. `retryAfterMs` clamps it to 5 s..1 h,
+  adds up to a tenth at random (a shared link's visitors mustn't all knock at once) and a second of slack.
+- The timer is checked against `groupGen`, cleared with the window (`showWindow`), and a retry that falls due
+  in a hidden tab waits for `visibilitychange`. `test_build_shell` has the wiring guard.
+- Not handled here: `paused` (pause_syncs) carries no wait, so it changes nothing, as before.
+
 ## Page — design decisions
 
 - Dark "poster" aesthetic; fonts Bricolage Grotesque (display) + Inter. Tokens on `:root` (`--bg`, `--panel`, `--accent` #ff6b4a, `--accent-2` #ffc24b).

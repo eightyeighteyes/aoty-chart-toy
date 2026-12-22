@@ -541,6 +541,23 @@ Notes:
   comma-separated string of the last hour's times) and `last_claim_at`; a claim is one write conditioned
   on `last_claim_at` as read, so a racing visit reads as a cooldown. A release (every send failed) restores
   all three. AOTY-123 may turn the constants into SSM knobs.
+  - **The spacing yields to a window with members to sync** (AOTY-158, 2026-12-22). Prod: a group claimed
+    `1989` and five minutes later its visitor picked `1989/all`; the spacing refused the visit, nobody was
+    queued, `syncing` stayed 0 and the page sat on "14 of 22 still loading" for good (the create path built
+    the chart from the 8 members already in).
+  - When the plain refusal is `spacing`, `group_sync` reads the rows (`_get_users`, whole rows, reused by
+    the visit if it goes ahead) and waives the spacing if `_needs_sync`: a member the visit doesn't skip
+    (`_skip_word`: not_found, private, blocked) has a listening year of the window that hasn't synced
+    (`member_state` "waiting", the readiness `GET api/groups/<id>` counts). The **hourly cap and the
+    window's own cooldown still hold**, so the bound is 3 windows an hour, no longer 3 spread 20 minutes
+    apart; a window with everything in still waits out the spacing.
+  - **A refusal says why and for how long:** `{"queued": 0, "reason": "cooldown", "why": "cooldown" |
+    "spacing" | "hourly", "retry_after": <s>}`. `reason` is unchanged. `common/groups.claim_wait` is the
+    pure rule: the seconds until *every* rule refusing now has passed (the hourly one when the first of
+    the cap's claims leaves the hour), at least 1. A claim lost to a race has no rule to name: 60 s
+    (`REFUSAL_RETRY_S`). `retry_after` is a lower bound, since another visit can take the slot first.
+  - Replay: `tests/test_api_groups.py::test_the_stranded_window_of_2026_12_22_queues_its_members`
+    (positive control: with the waive forced off it fails).
 - `GET api/groups/<id>?year=&all=` answers ready/syncing for that window. It reads each member's fields for every year
   the window can read, plus `registered_year` (AOTY-137: it read only the default year's, so any other
   window counted nobody ready). Past `PROJECT_MAX_YEARS` (8) it reads whole rows. The api tests' fake
