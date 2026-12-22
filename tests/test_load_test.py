@@ -99,21 +99,33 @@ def test_a_group_summary_with_no_logs_yet_is_zeros(lt):
 
 def test_history_users_carry_their_registration_year_and_every_fourth_is_heavy(lt):
   names = lt.history_names(8, 2004)
-  assert names[:4] == ["loadtest-h2004-0001", "loadtest-h2004-0002", "loadtest-h2004-0003", "loadtest-hx2004-0004"]
+  assert names[:4] == [
+    "loadtest-h2004-0001",
+    "loadtest-h2004-0002",
+    "loadtest-h2004-0003",
+    "loadtest-hx2004-0004",
+  ]
   assert sum(n.startswith("loadtest-hx") for n in names) == 2
   assert all(USERNAME_RE.match(n) for n in names) and len(set(names)) == 8
 
 
 def test_history_groups_are_full_groups_of_history_users(lt):
   plan = lt.history_group_plan(2, 2004)
-  assert [(s, o) for s, o, _ in plan] == [("loadtest-hg01", "loadtest-owner-h01"), ("loadtest-hg02", "loadtest-owner-h02")]
+  assert [(s, o) for s, o, _ in plan] == [
+    ("loadtest-hg01", "loadtest-owner-h01"),
+    ("loadtest-hg02", "loadtest-owner-h02"),
+  ]
   members = plan[0][2]
-  assert len(members) == 25 and members[0] == "loadtest-h2004-g01-m01" and members[-1] == "loadtest-h2004-g01-m25"
+  assert (
+    len(members) == 25 and members[0] == "loadtest-h2004-g01-m01" and members[-1] == "loadtest-h2004-g01-m25"
+  )
   assert members[3] == "loadtest-hx2004-g01-m04"  # every fourth heavy, as the users
   every = [o for _, o, _ in plan] + [m for _, _, ms in plan for m in ms]
   assert all(n.startswith("loadtest-") and USERNAME_RE.match(n) for n in every)
   assert all(SLUG_RE.match(s) for s, _, _ in plan)
-  assert not set(every) & set(lt.history_names(30, 2004)) and not set(every) & {o for _, o, _ in lt.group_plan(10, 25)}
+  assert not set(every) & set(lt.history_names(30, 2004)) and not set(every) & {
+    o for _, o, _ in lt.group_plan(10, 25)
+  }
 
 
 def test_probes_are_new_names_each_run(lt):
@@ -127,7 +139,11 @@ def test_a_history_run_raises_the_history_limits_and_puts_them_back(lt):
   plain = SimpleNamespace(history=0, history_groups=0)
   hist = SimpleNamespace(history=20, history_groups=0)
   assert lt.raised(plain) == lt.RAISED
-  assert lt.raised(hist) == {**lt.RAISED, "new_history_per_ip_hour": "100000", "max_history_years_per_hour": "100000"}
+  assert lt.raised(hist) == {
+    **lt.RAISED,
+    "new_history_per_ip_hour": "100000",
+    "max_history_years_per_hour": "100000",
+  }
   assert lt.restore_plan({"max_history_years_per_hour": "30"}, lt.raised(hist)) == [
     ("new_users_per_ip_hour", None), ("max_queue_for_new", None),
     ("new_history_per_ip_hour", None), ("max_history_years_per_hour", "30"),
@@ -153,9 +169,10 @@ def test_probe_summary_and_the_verdict_against_the_baseline(lt):
   assert s == {"probes": 4, "charted": 3, "p50_s": 90, "max_s": 120}
   base = {"probes": 5, "charted": 5, "p50_s": 80, "max_s": 100}
   # The run's slowest probe within the baseline's slowest x 1.25 + 30 s (155 s here).
-  assert lt.probe_verdict(base, s)[0] is True
-  assert lt.probe_verdict(base, {**s, "max_s": 156})[0] is False
-  assert lt.probe_verdict(base, {**s, "charted": 2, "probes": 4})[0] is False  # a probe never charted
+  every = {**s, "probes": 3}
+  assert lt.probe_verdict(base, every)[0] is True
+  assert lt.probe_verdict(base, {**every, "max_s": 156})[0] is False
+  assert lt.probe_verdict(base, s)[0] is False  # a probe never charted
   assert lt.probe_verdict(None, s)[0] is None  # no baseline yet: no verdict
 
 
@@ -178,6 +195,10 @@ def test_the_flags(lt):
   assert (a.users, a.history, a.since, a.history_groups, a.probe, a.baseline) == (0, 20, 2004, 1, 5, False)
   b = lt.parse_args(["--baseline"])
   assert b.baseline and b.probe == 5 and b.users == 0
-  for bad in (["--history", "3"], ["--baseline", "--history", "3", "--since", "2004"], ["--since", "1999", "--history", "1"]):
+  for bad in (
+    ["--history", "3"],
+    ["--baseline", "--history", "3", "--since", "2004"],
+    ["--since", "1999", "--history", "1"],
+  ):
     with pytest.raises(SystemExit):
       lt.parse_args(bad)

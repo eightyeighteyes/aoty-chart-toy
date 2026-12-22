@@ -5,8 +5,8 @@ import json
 import urllib.request
 
 import pytest
-import sync_core
 
+import sync_core
 from common import fakelastfm, lastfm
 
 
