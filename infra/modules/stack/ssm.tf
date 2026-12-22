@@ -12,6 +12,7 @@ locals {
     "pause_new_users", "pause_syncs", "sync_cooldown_seconds", "new_users_per_ip_hour",
     "max_queue_for_new", "group_sync_cooldown_seconds",
     "max_groups_per_owner", "max_group_member_adds_per_hour", "pause_groups", # AOTY-53
+    "pause_history", "max_history_years_per_hour", "new_history_per_ip_hour", # AOTY-163
   ]
 
   ssm_params = merge(

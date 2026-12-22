@@ -13,6 +13,14 @@
                                           int > 0     member adds one owner may try per hour, across their groups
   /kamp-aoty/<env>/pause_groups           true|false  no group creates or member adds; group pages, renames,
                                                       removals, leaving and visit syncs carry on
+  /kamp-aoty/<env>/pause_history          true|false  no history syncs (AOTY-163): a request naming any year but
+                                                      the default and current ones is refused whole (users:
+                                                      503 history_paused; group visits: 200, nothing queued)
+  /kamp-aoty/<env>/max_history_years_per_hour
+                                          int > 0     distinct history years one user may queue per hour
+  /kamp-aoty/<env>/new_history_per_ip_hour
+                                          int > 0     distinct new usernames one IP may try per hour with a
+                                                      history request (on top of new_users_per_ip_hour)
 
 Values are set by hand (`aws ssm put-parameter --type String --overwrite`); Terraform only knows the
 names, as for the other parameters (infra/modules/stack/ssm.tf). A missing parameter means its
@@ -23,8 +31,10 @@ Failure rules:
 - A malformed value is ignored: the last good value (else the default) stays, with an error log and
   a GuardrailBadValue metric, so a typo can't silently un-pause anything.
 - If SSM can't be read, the last good settings stay. A container that has never read them treats
-  new users and group writes as paused (Settings.new_users_paused, groups_paused): during a surge, a
-  cold start mustn't ignore an active pause.
+  new users, group writes and history as paused (Settings.new_users_paused, groups_paused,
+  history_paused): during a surge, a cold start mustn't ignore an active pause.
+- GetParameters takes at most 10 names, so NAMES is read in chunks; if any chunk fails, the whole
+  read counts as failed (all the last good settings stay).
 """
 
 import hmac
@@ -52,6 +62,9 @@ class Settings:
   max_groups_per_owner: int = 10  # AOTY-53
   max_group_member_adds_per_hour: int = 50
   pause_groups: bool = False
+  pause_history: bool = False  # AOTY-163
+  max_history_years_per_hour: int = 30
+  new_history_per_ip_hour: int = 3
   loaded: bool = True  # False until a read of SSM has succeeded once
 
   @property
@@ -61,6 +74,10 @@ class Settings:
   @property
   def groups_paused(self):
     return self.pause_groups or not self.loaded
+
+  @property
+  def history_paused(self):
+    return self.pause_history or not self.loaded
 
 
 DEFAULTS = Settings()
@@ -74,7 +91,11 @@ NAMES = (
   "max_groups_per_owner",
   "max_group_member_adds_per_hour",
   "pause_groups",
+  "pause_history",
+  "max_history_years_per_hour",
+  "new_history_per_ip_hour",
 )
+MAX_NAMES_PER_CALL = 10  # SSM GetParameters' limit: the read is split into chunks of this many
 
 
 def parse(name, raw):
@@ -121,9 +142,11 @@ class Reader:
     if self._expires is not None and now < self._expires:
       return self._settings
     try:
-      out = self.ssm.get_parameters(Names=[self.prefix + n for n in NAMES])
-      values = {p["Name"].removeprefix(self.prefix): p["Value"] for p in out.get("Parameters", [])}
-    except Exception:
+      values = {}
+      for i in range(0, len(NAMES), MAX_NAMES_PER_CALL):
+        out = self.ssm.get_parameters(Names=[self.prefix + n for n in NAMES[i : i + MAX_NAMES_PER_CALL]])
+        values.update({p["Name"].removeprefix(self.prefix): p["Value"] for p in out.get("Parameters", [])})
+    except Exception:  # any chunk failing: half a read would reset the other half to defaults
       log.exception("could not read guardrail settings; keeping the last good ones")
       self._expires = now + 5  # retry soon, but don't hammer SSM from every request
       return self._settings
