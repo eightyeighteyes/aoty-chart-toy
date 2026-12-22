@@ -105,7 +105,7 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
   tracks_only = tracks_only or {}
   stats = {"albums": len(albums), "index_hits": 0, "index_untrusted": 0, "index_misses": 0,
            "index_errors": 0, "index_fallbacks": 0, "year_wasted": 0, "tracks_reused": 0,
-           "tracks_only": 0, "index_final_misses": 0, "index_old_trusted": 0}  # fmt: skip
+           "tracks_only": 0, "index_final_misses": 0, "index_old_trusted": 0, "index_only": 0}  # fmt: skip
   years, failed = {}, set()
 
   todo, untrusted, final_miss, old = [], {}, set(), set()
@@ -153,6 +153,8 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
       fallbacks.add(k)
   stats["index_fallbacks"] = len(fallbacks)
   stats["index_final_misses"], stats["index_old_trusted"] = len(final_miss), len(old)
+  # Answers no live year search made (AOTY-163): the live rate is (resolved - index_only) / run time.
+  stats["index_only"] = len(albums) - stats["tracks_only"] - len(todo)
 
   tracks = {}
   wanted = {str(y) for y in track_years}
