@@ -270,7 +270,8 @@
   // page's one (AOTY-24), so the offer appears quietly.
   function pendingSpan(chart) {
     const wait = visitWait ? grp.waitLine(visitWait, Date.now()) : "";  // a refused visit's turn (AOTY-158)
-    const loading = chart.kind === "group" ? [grp.loadingLine(chart, wait)].filter(Boolean) : [];
+    // The refresh's one count (AOTY-160): the same N of M the banner's rebuild line shows.
+    const loading = chart.kind === "group" ? [grp.loadingLine(chart, wait, loadingNow(chart))].filter(Boolean) : [];
     const span = document.createElement("span");
     span.className = "pending";
     if (nudge && chart.pending_top > 0) {
@@ -1509,6 +1510,11 @@
   // tab was hidden. All three are per window: showWindow clears them with the generation.
   let visitWait = null, visitTimer = null, visitDue = null;
   let createW = null;  // grp.createWatch's state after this visit asked for the window's chart (AOTY-136)
+  // GET api/groups/<id>'s answer when the latest refresh fetched it, else null (AOTY-160): the banner and the
+  // sub line both show loadingNow's "N of M still loading", the api's then, else the chart's waiting. Cleared
+  // with the window (showWindow) and a rename, so a count never outlives the window it was read for.
+  let groupLive = null;
+  const loadingNow = chart => grp.loadingCount(chart, groupLive);
   // A group page's own clock for the still-checking offer (AOTY-142): it polls while pending anyway, so it
   // only needs when the top started being checked, and reads the group's finished windows at most every
   // CHECKING_SLOW_MS (a 25-member read; never folded into the 60 s loop).
@@ -1603,6 +1609,7 @@
     const info = needInfo ? await loadGroupInfo(id) : groupInfo;
     if (gen !== groupGen) return;
     if (info !== undefined) groupInfo = info;
+    groupLive = needInfo && info ? info : null;  // this refresh's count source, before anything paints
     if (groupInfo === null && !current) {
       clearBackground();  // AOTY-96
       state("there's no group here", "check the link you were given.", false);
@@ -1632,7 +1639,7 @@
     showGroupTools(first);
     let next = null;
     if (watch) {
-      const r = ge.rebuild(watch, groupInfo, chart || null, Date.now());
+      const r = ge.rebuild(watch, groupLive, chart || null, Date.now(), chart ? loadingNow(chart) : null);
       if (r.state === "done" || r.state === "timeout") { watch = null; say(""); } else { say(r.line); next = GROUP_WATCH_MS; }
     }
     if (next === null && chart && (chart.waiting || chart.pending)) next = GROUP_REFRESH_MS;
@@ -2046,6 +2053,7 @@
       clearTimeout(visitTimer);  // a refused visit's retry belongs to the window it was for (AOTY-158)
       visitWait = visitDue = null;
       watch = null;
+      groupLive = null;  // the old window's members' count (AOTY-160)
       refreshGroup().then(() => { if (groupInfo !== null) visitSync(); });
     } else {
       heading(h1.dataset.name, w.year, h1.dataset.user || undefined);
@@ -2903,6 +2911,7 @@
       if (moved) {
         // The group moved: the old id's chart is deleted, so nothing may read it again.
         groupGen++;
+        groupLive = null;  // read for the old id (AOTY-160)
         groupId = out.id;
         // The theme moved with it (the meta carries it): follow it, keeping a pick not yet saved.
         themePick.followRename(out.id);

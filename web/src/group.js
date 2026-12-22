@@ -50,12 +50,25 @@
     return rows(chart, mode, who).slice(0, n);
   }
 
+  // How many members are still loading, {waiting, of} (AOTY-160): the one count the banner and the sub line
+  // both show on a refresh. info is GET api/groups/<id>'s answer when this refresh fetched it (fresher than
+  // the chart, and the same rule the builder ranks by), else null: then the chart's own count. of is ready +
+  // waiting either way; unavailable members (gone or hidden) are in neither. An api answer from before
+  // AOTY-160 (no waiting) counts as none.
+  function loadingCount(chart, info = null) {
+    if (info && Number.isFinite(info.waiting) && Number.isFinite(info.ready)) {
+      return {waiting: info.waiting, of: info.ready + info.waiting};
+    }
+    const waiting = (chart && chart.waiting) || 0;
+    return {waiting, of: (chart ? chart.members.length : 0) + waiting};
+  }
+
   // "3 of 8 still loading" while members' first syncs run; "" once everyone is in. wait (AOTY-158): what
-  // waitLine says while a refused visit is waiting its turn, appended.
-  function loadingLine(chart, wait = "") {
-    const total = chart.members.length + (chart.waiting || 0);
-    if (!chart.waiting) return "";
-    return `${chart.waiting} of ${total} still loading${wait ? ` · ${wait}` : ""}`;
+  // waitLine says while a refused visit is waiting its turn, appended. count: loadingCount's (default: the
+  // chart's own).
+  function loadingLine(chart, wait = "", count = loadingCount(chart)) {
+    if (!count.waiting) return "";
+    return `${count.waiting} of ${count.of} still loading${wait ? ` · ${wait}` : ""}`;
   }
 
   // A refused visit (AOTY-158): POST groups/<id>/sync answers {queued: 0, reason: "cooldown", why, retry_after}
@@ -128,7 +141,7 @@
         && Array.isArray(chart.members) && Array.isArray(chart.albums) && !!chart.rankings;
   }
 
-  const api = {MODES, ID_RE, memberIndex, rows, top, tops, loadingLine, checkingLine, valid, syncWatch,
+  const api = {MODES, ID_RE, memberIndex, rows, top, tops, loadingCount, loadingLine, checkingLine, valid, syncWatch,
                retryAfterMs, waitLine, VISIT_RETRIES, SYNC_GRACE_MS, SYNC_WATCH_MAX_MS, createWatch, CREATE_FIRST_MS, CREATE_MAX_MS, CREATE_WATCH_MAX_MS};
   root.aotyGroup = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
