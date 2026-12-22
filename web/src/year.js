@@ -7,6 +7,9 @@
   "use strict";
 
   const FIRST_YEAR = 1877;  // the phonograph: the floor when a page's earliest year isn't known
+  // Last.fm began scrobbling in 2002 (AOTY-159): a year before it, listened (plays in that year) can only be
+  // empty for anyone, so those years open on since release. Page-only: nothing in the api reads it.
+  const FIRST_SCROBBLE_YEAR = 2002;
   const DEFAULT_YEAR_GRACE = [2, 1];  // [month, day] the default year turns over, 00:00 UTC
 
   function currentYear(nowMs) {
@@ -52,7 +55,9 @@
   // (since release); group/<slug>/<year>[/all] likewise (AOTY-122). parseRoute gives {kind: "user" | "group" | "other", name | slug, year, all, rewrite}:
   // rewrite is true when the address isn't the canonical one, which routePath builds. A bare page, a
   // year that isn't a year from FIRST_YEAR to now, or extra segments all mean the default year; the
-  // current year has one window, so its /all is the listened chart.
+  // current year has one window, so its /all is the listened chart, and a year before
+  // FIRST_SCROBBLE_YEAR has only the since-release one (its listened path rewrites to /all, which is a
+  // fixed point, so a rewritten address never rewrites again).
   const ROUTE_RE = /^(user|group)\/([^/]+)(?:\/([^/]*))?(?:\/([^/]*))?\/?$/;
 
   function parseRoute(rest, nowMs) {
@@ -68,6 +73,7 @@
     let all = allSeg === "all";
     if (allSeg !== undefined && allSeg !== "all" && allSeg !== "") rewrite = true;
     if (all && year >= currentYear(nowMs)) { all = false; rewrite = true; }
+    if (!all && year < FIRST_SCROBBLE_YEAR) { all = true; rewrite = true; }
     const key = kind === "user" ? "name" : "slug";
     return {kind, [key]: name, year, all, rewrite};
   }
@@ -100,15 +106,16 @@
   }
 
   // The path a pick goes to: a past year keeps the page's window; the current year has none; a year
-  // before the account's first scrobble opens on since release (listened that year can only be empty).
-  // kind (AOTY-122): "group" builds a group's path (name = the slug); a group has no registration.
+  // before the account's first scrobble, or before anyone's (FIRST_SCROBBLE_YEAR), opens on since release
+  // (listened that year can only be empty). kind (AOTY-122): "group" builds a group's path (name = the
+  // slug); a group has no registration.
   function pickPath(name, year, all, nowMs, registered, kind = "user") {
-    const before = kind === "user" && typeof registered === "number" && year < registered;
+    const before = year < FIRST_SCROBBLE_YEAR || (kind === "user" && typeof registered === "number" && year < registered);
     const window = showsWindow(year, nowMs) && (all || before);
     return routePath(kind === "group" ? {kind, slug: name, year, all: window} : {kind: "user", name, year, all: window});
   }
 
-  const api = {FIRST_YEAR, DEFAULT_YEAR_GRACE, currentYear, defaultYear, validYear, pickerRange, introYear, now,
+  const api = {FIRST_YEAR, FIRST_SCROBBLE_YEAR, DEFAULT_YEAR_GRACE, currentYear, defaultYear, validYear, pickerRange, introYear, now,
                parseRoute, routePath, pickerYears, showsWindow, pickPath};
   root.aotyYear = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

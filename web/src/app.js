@@ -1336,7 +1336,8 @@
       if (typeof s.registered_year === "number") pageRegistered = s.registered_year;
       renderWindow();
       const w = routeWindow();
-      if (typeof s.registered_year === "number" && w.year < s.registered_year) {
+      // (A year before anyone scrobbled is renderWindow's: its note wins, and routing already made it since release.)
+      if (typeof s.registered_year === "number" && w.year < s.registered_year && w.year >= years.FIRST_SCROBBLE_YEAR) {
         // Before the user's first scrobble (AOTY-118): listened that year can only be empty, so the
         // page opens on since release, and says why in one quiet line (a reload keeps it: it follows
         // from the route). In place (AOTY-130), replacing this history entry.
@@ -2064,9 +2065,16 @@
     if (!sw) return;
     const page = pickTarget();
     const w = routeWindow(), nowMs = years.now(document);
-    // Before the account's first scrobble the window is forced: #year-note says why, in its place.
-    const forced = page.kind === "user" && typeof pageRegistered === "number" && w.year < pageRegistered;
+    // Before the account's first scrobble the window is forced: #year-note says why, in its place. So it is
+    // before anyone's (AOTY-159): routing has already made the address since release, for users and groups.
+    const early = w.year < years.FIRST_SCROBBLE_YEAR;
+    const forced = early || (page.kind === "user" && typeof pageRegistered === "number" && w.year < pageRegistered);
     sw.hidden = !page.id || forced || !years.showsWindow(w.year, nowMs);
+    if (early && page.id) {
+      const note = $("year-note");
+      note.textContent = `nobody was scrobbling before ${years.FIRST_SCROBBLE_YEAR}, so this counts every play since`;
+      note.hidden = false;
+    }
     const [listened, since] = sw.querySelectorAll("button");
     listened.textContent = `in ${w.year}`;
     since.textContent = `since ${w.year}`;

@@ -629,3 +629,19 @@ def test_a_refused_group_visit_says_when_and_asks_again_once(tmp_path):
   assert "grp.loadingLine(chart, wait)" in _fn(js, "pendingSpan") and "grp.waitLine(" in _fn(
     js, "pendingSpan"
   )
+
+
+def test_a_year_before_anyone_scrobbled_is_since_release_only(tmp_path):
+  # AOTY-159: parseRoute makes such an address since release (node-tested, with its fixed point), and the
+  # picker links straight there. This is the wiring app.js can't test: the window switch is hidden for
+  # users and groups alike, the note says why, and the user watcher's own "you weren't scrobbling yet" note
+  # (a year from 2002 on) doesn't write over it.
+  js = (bs.SRC / "app.js").read_text()
+  render = _fn(js, "renderWindow")
+  assert "const early = w.year < years.FIRST_SCROBBLE_YEAR;" in render
+  assert "const forced = early || (" in render and "sw.hidden = !page.id || forced" in render
+  assert "years.FIRST_SCROBBLE_YEAR}, so this counts every play since" in render
+  handle = js[js.index("async function handle(s)") :][:1800]
+  assert "w.year >= years.FIRST_SCROBBLE_YEAR" in handle
+  year = (bs.SRC / "year.js").read_text()
+  assert "const FIRST_SCROBBLE_YEAR = 2002;" in year
