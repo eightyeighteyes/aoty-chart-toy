@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from common import releaseindex as ri
-from common.albumkey import norm
+from common.albumkey import join_key, norm
 
 HANDLER = Path(__file__).resolve().parent.parent / "lambdas" / "mb" / "handler.py"
 NOW = 1_795_000_000
@@ -350,7 +350,8 @@ def test_out_of_time_with_work_left_releases_failures_and_never_invokes_itself(h
   assert out["out_of_time"] and out["work_left"]
   # No self-invoke (AOTY-58): a chain of them was stopped by Lambda's recursive loop detection.
   # The schedule starts the next run. The chart builder is still poked for the albums written.
-  assert sqs.charts == [{"pending": True}]  # through the chart queue (AOTY-144)
+  # Through the chart queue (AOTY-144), naming the keys written (AOTY-169).
+  assert sqs.charts == [{"pending": True, "keys": written_keys(f"A{i:02}" for i in range(20))}]
   assert emf(capsys)["work_left"] is True
   # The failed batch was released (visible again now), not left to a 15-minute timeout.
   assert sqs.get_queue_attributes(QueueUrl="q/cold", AttributeNames=[])["Attributes"] == {
@@ -507,6 +508,11 @@ class PokeLog:
     return [kw for kw in self.invokes if kw["FunctionName"] == "chart"]
 
 
+def written_keys(titles, artist="artist"):
+  """The chart builder's keys (join_key) for msg(title)s, sorted as a poke lists them (AOTY-169)."""
+  return sorted(join_key((artist, t.lower())) for t in titles)
+
+
 def chart_world(h, n_albums, cost=10.0, fail_chart=False, ddb=None):
   deps, sqs, clock = world(h, cost=cost, ddb=ddb)
   deps.env = {**ENV, "CHART_QUEUE_URL": "q/chart.fifo"}
@@ -522,8 +528,15 @@ def test_charts_are_poked_after_the_first_batch_then_at_most_once_a_minute(h, ca
   out = h.handler({}, Context(clock, 900), deps)
   pokes = sqs.pokes.charts()
   assert out["batches"] == 10 and out["written"] == 200
-  assert json.loads(pokes[0]["Payload"]) == {"pending": True}  # through the chart queue (AOTY-144)
+  # Through the chart queue (AOTY-144), naming the first batch's keys (AOTY-169).
+  assert json.loads(pokes[0]["Payload"]) == {
+    "pending": True,
+    "keys": written_keys(f"P{i:03}" for i in range(20)),
+  }
   assert pokes[0]["t"] <= 2 * 10.0 + 1  # right after the first batch's searches
+  # Every key written is named once, by the poke after its write.
+  named = [k for p in pokes for k in json.loads(p["Payload"]).get("keys", [])]
+  assert sorted(named) == written_keys(f"P{i:03}" for i in range(200))
   gaps = [b["t"] - a["t"] for a, b in zip(pokes, pokes[1:-1])]
   assert all(g >= h.CHART_POKE_S for g in gaps)
   assert 2 <= len(pokes) < out["batches"]
@@ -554,6 +567,56 @@ def test_without_a_chart_function_nothing_is_poked(h):
   sqs.send("q/cold", msg("Solo"))
   out = h.handler({}, Context(clock, 900), deps)
   assert out["written"] == 1 and out["chart_pokes"] == 0
+
+
+# ---- the poke names the keys written (AOTY-169) ---------------------------------------------------
+
+
+def test_a_failed_poke_keeps_its_keys_for_the_next_one(h):
+  # The builder keeps settled items across runs and evicts the keys a poke names: a key whose poke
+  # was never sent would stay stale there, so the next poke carries it too.
+  deps, sqs, clock = chart_world(h, 40, cost=1.0)
+  sent = []
+
+  def flaky(kw):
+    sent.append(json.loads(kw["MessageBody"]))
+    if len(sent) == 1:
+      raise RuntimeError("SQS down")
+
+  sqs.chart_hook = flaky
+  out = h.handler({}, Context(clock, 900), deps)
+  assert out["written"] == 40 and out["chart_pokes"] == 1
+  assert sent[0].get("keys") == written_keys(f"P{i:03}" for i in range(20))  # failed
+  assert sent[-1] == {"pending": True, "keys": written_keys(f"P{i:03}" for i in range(40))}
+
+
+def test_too_many_keys_for_one_message_flush_the_builders_items(h, monkeypatch):
+  monkeypatch.setattr(h, "POKE_KEYS_MAX_BYTES", 100, raising=False)
+  deps, sqs, clock = chart_world(h, 20)
+  h.handler({}, Context(clock, 900), deps)
+  assert [json.loads(p["Payload"]) for p in sqs.pokes.charts()] == [{"pending": True, "flush": True}]
+
+
+def test_a_run_that_raises_still_pokes_with_the_keys_it_tried_to_write(h):
+  # A batch write that fails partway may have written some items: they're named before the write,
+  # and the end-of-run poke goes out even though the run raises.
+  ddb = FakeDDB()
+  write = ddb.batch_write_item
+  calls = []
+
+  def failing_second_batch(RequestItems):
+    calls.append(1)
+    if len(calls) == 2:
+      write({"albums": RequestItems["albums"][:1]})  # one item lands, then the write fails
+      raise RuntimeError("DynamoDB down")
+    return write(RequestItems)
+
+  ddb.batch_write_item = failing_second_batch
+  deps, sqs, clock = chart_world(h, 40, cost=100.0, ddb=ddb)
+  with pytest.raises(RuntimeError):
+    h.handler({}, Context(clock, 900), deps)
+  pokes = [json.loads(p["Payload"]) for p in sqs.pokes.charts()]
+  assert sorted(k for p in pokes for k in p.get("keys", [])) == written_keys(f"P{i:03}" for i in range(40))
 
 
 # ---- no invoke grant, no Lambda client (AOTY-167) ------------------------------------------------
@@ -705,7 +768,8 @@ def test_a_dump_count_is_written_with_no_musicbrainz_request(h, capsys):
   assert written["tracks_source"] == {"S": "dump"} and written["looked_up_at"] == {"N": "111"}
   assert written["year"] == {"N": "2019"} and deps.mb.calls == [] and sqs.left("q/cold") == 0
   assert out["dump_tracks"] == 1 and out["written"] == 1
-  assert sqs.charts == [{"pending": True}]  # the pending pass is poked, through the chart queue
+  # The pending pass is poked, through the chart queue, with the key written (AOTY-169).
+  assert sqs.charts == [{"pending": True, "keys": written_keys(["Tail"])}]
   line = emf(capsys)
   assert line["dump_tracks"] == 1 and "RunSeconds" in line
 
