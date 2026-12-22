@@ -122,6 +122,14 @@ test("API errors map to friendly messages", () => {
   assert.deepEqual(outcome(429, null, "x"), {message: MESSAGES.throttled});
 });
 
+test("history refusals have their own words (AOTY-163)", () => {
+  assert.deepEqual(outcome(503, {error: "history_paused"}, "x"),
+                   {message: "older years are taking a break right now. this year's chart still works."});
+  assert.deepEqual(outcome(429, {error: "history_limit", retry_after: 2800}, "x"),
+                   {message: "that's a lot of years for one hour. try again in about 47 min."});
+  assert.equal(MESSAGES.historyPaused, "older years are taking a break right now. this year's chart still works.");
+});
+
 test("a paused sync for a known user still goes to their chart", () => {
   const st = {stage: "idle", display_name: "AliCe"};
   assert.deepEqual(outcome(200, {queued: false, reason: "paused", status: st}, "alice"), {go: "AliCe"});
