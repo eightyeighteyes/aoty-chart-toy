@@ -938,6 +938,9 @@ event source mapping feeds to the chart Lambda one at a time. Senders: sync, mb,
   `lambda:InvokeFunction` grants on chart (api, sync, mb) went with AOTY-149, after v1.14.0 (no code
   reading them) was in prod. Only principals covered by the CI role's `kamp-aoty-<env>-*` wildcard (and
   admins) can invoke the chart function now.
+- **The mb role has no `lambda:InvokeFunction` (AOTY-167):** the self-ARN left from AOTY-58's self-invoke
+  is gone, and mb's `Deps` has no Lambda client. mb starts only from sync's poke and the schedule;
+  sync keeps its grant on mb. `test_the_mb_role_has_no_invoke_grant_while_syncs_still_grants_mb` guards it.
 - **Rolling back to code from before AOTY-144 needs `skip_terraform=false`:** that tag's Terraform restores
   the grants and the env var that the old code reads; a code-only rollback would fail every chart request.
 

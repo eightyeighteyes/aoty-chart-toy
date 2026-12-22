@@ -303,6 +303,7 @@ not daily totals from paging scrobbles (the story text was revised to match).
   request chain, and Lambda's recursive loop detection stops a chain after about 16 hops. Prod's
   1,904-album prewarm backlog hit that, and AWS Health sent runaway-termination notices.
   - An EventBridge Scheduler start every 5 minutes (`schedule.tf`) is outside any chain.
+  - Its role has no `lambda:InvokeFunction` and its `Deps` no Lambda client (AOTY-167).
   - Don't set `RecursiveLoop: Allow`: it removes the guard.
   - The `*-recursion-dropped` prod alarms watch `RecursiveInvocationsDropped`.
   - sync's continuations (sync → SQS → sync, up to 20) are a chain too, and the pokes they send to
