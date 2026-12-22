@@ -73,7 +73,7 @@ from common import dynamo, emf, lastfm
 from common import groups as grp
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
-from common.config import current_year, default_year
+from common.config import current_year, default_year, hot_years
 from common.mbmatch import needs_tracks
 from common.username import USERNAME_RE
 
@@ -547,7 +547,7 @@ def build(deps, username, row, chart_id, index=None, totals=None, lookups=True, 
     waiting = [y for y in years if y not in synced]
     if not stores and not waiting:
       return False
-    store, hot = core.merge_stores(stores, year), core.hot_keys(stores)
+    store, hot = core.merge_stores(stores, year), core.hot_keys(stores, years=hot_years(now, year))
   else:
     store = _load_store(deps, username, year)
     if store is None:
@@ -965,7 +965,8 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
     elif all_:  # since release: this member's years merged, then dropped (memory: 25 members x years)
       mine = [st for st in (_load_store(deps, member, y) for y in _listening_years(row, year, now)) if st]
       store = core.merge_stores(mine, year) if mine else None
-      hot |= core.hot_keys(mine) if mine else set()  # what sync sent hot, for pending_top (AOTY-141)
+      # what sync sent hot, for pending_top (AOTY-141): the hot years' tops only (AOTY-163)
+      hot |= core.hot_keys(mine, years=hot_years(now, year)) if mine else set()
     else:
       store = _load_store(deps, member, year)
     if state == "ready" and store is None:
