@@ -223,26 +223,21 @@ class FakeGroupsDDB(FakeDDB):
     return {"Responses": {table: [dynamo.to_item(r) for r in out]}, "UnprocessedKeys": {}}
 
 
-class FakeLambda:
-  def __init__(self, fail=False):
-    self.events, self.fail = [], fail
-
-  def invoke(self, FunctionName, InvocationType, Payload):
-    assert FunctionName == "chart" and InvocationType == "Event"
-    if self.fail:
-      raise RuntimeError("lambda down")
-    self.events.append(json.loads(Payload))
-
-
-def deps(h, ddb=None, sqs=None, fm=None, lam=None, env=None, auth=None, **settings):
+def deps(h, ddb=None, sqs=None, fm=None, env=None, auth=None, chart_fail=False, **settings):
   s = guardrails.Settings(**settings)
-  # Chart requests go to the chart queue (AOTY-144); `lam.events` stays the tests' view of them.
-  sqs, lam = sqs or FakeSQS(), lam or FakeLambda()
-  sqs.chart, sqs.chart_fail = lam.events, lam.fail
+  # Chart requests go to the chart queue (AOTY-144); `d.sqs.chart` is the tests' view of them.
+  sqs = sqs or FakeSQS()
+  sqs.chart_fail = chart_fail
   return h.Deps(ddb=ddb or FakeGroupsDDB(), sqs=sqs, env={**ENV, **(env or {})},
                 lastfm_client=fm or FakeLastfm(), clock=lambda: NOW, settings=lambda: s,
-                auth_secrets=lambda: ({"session_key": KEY} if auth is None else auth), lam=lam,
+                auth_secrets=lambda: ({"session_key": KEY} if auth is None else auth),
                 sleep=lambda s: None)  # fmt: skip
+
+
+def test_the_api_has_no_lambda_client_any_more(h):
+  """AOTY-149: chart requests only go to the queue; nothing invokes the chart function."""
+  with pytest.raises(TypeError):
+    h.Deps(ddb=FakeGroupsDDB(), sqs=FakeSQS(), env=ENV, lam=object())
 
 
 def call(h, d, method, path, body=None, user="alice", ctype="application/json"):
@@ -278,7 +273,7 @@ def test_create_makes_the_owner_a_member_and_queues_their_sync(h):
   assert (meta["name"], meta["owner"], meta["member_count"]) == ("The Server", "alice", 1)
   assert d.ddb.members("the-server") == ["alice"]
   assert d.sqs.sent[0]["MessageGroupId"] == "alice"
-  assert d.lam.events == [{"group": "the-server", "requested_at": NOW, "rebuild": "all"}]
+  assert d.sqs.chart == [{"group": "the-server", "requested_at": NOW, "rebuild": "all"}]
 
 
 def test_create_refuses_a_taken_slug_and_takes_a_chosen_one(h):
@@ -348,7 +343,7 @@ def test_another_users_writes_are_forbidden_and_change_nothing(h, method, path, 
   d.ddb.seed("g", "alice", ["alice", "bob"])
   before = dict(d.ddb.groups)
   assert call(h, d, method, path, body, user="mallory")[0] == 403
-  assert d.ddb.groups == before and d.lam.events == []
+  assert d.ddb.groups == before and d.sqs.chart == []
 
 
 @pytest.mark.parametrize(("method", "path", "body"), WRITES[1:])
@@ -395,7 +390,7 @@ def test_adding_a_new_member_checks_lastfm_and_queues_their_sync(h):
   assert d.lastfm.calls == 1
   assert d.ddb.rows["carol"]["display_name"] == "CaRoL"
   assert [m["MessageGroupId"] for m in d.sqs.sent] == ["carol"]
-  assert d.lam.events == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
+  assert d.sqs.chart == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
   assert len([k for k in d.ddb.guard if k.startswith("ip#")]) == 1  # counted against the IP's new names
 
 
@@ -426,7 +421,7 @@ def test_adding_a_member_twice_is_200_and_changes_nothing(h):
     200,
     {"member": "bob", "added": False},
   )
-  assert d.ddb.meta("g")["member_count"] == 2 and d.lam.events == []
+  assert d.ddb.meta("g")["member_count"] == 2 and d.sqs.chart == []
 
 
 def test_unknown_lastfm_user_is_404_and_not_added(h):
@@ -580,7 +575,7 @@ def test_a_failed_send_keeps_the_member(h):
 
 
 def test_a_failed_chart_poke_never_fails_the_write(h):
-  d = deps(h, lam=FakeLambda(fail=True))
+  d = deps(h, chart_fail=True)
   d.ddb.seed("g", "alice", ["alice"])
   known(d.ddb, "bob")
   assert call(h, d, "POST", "groups/g/members", {"username": "bob"})[0] == 201
@@ -591,9 +586,9 @@ def test_remove_is_idempotent_and_the_owner_may_leave(h):
   d.ddb.seed("g", "alice", ["alice", "bob"])
   assert call(h, d, "DELETE", "groups/g/members/bob") == (204, None)
   assert d.ddb.members("g") == ["alice"] and d.ddb.meta("g")["member_count"] == 1
-  assert d.lam.events == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
+  assert d.sqs.chart == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
   assert call(h, d, "DELETE", "groups/g/members/bob") == (204, None)
-  assert d.ddb.meta("g")["member_count"] == 1 and len(d.lam.events) == 1  # nothing written
+  assert d.ddb.meta("g")["member_count"] == 1 and len(d.sqs.chart) == 1  # nothing written
   assert call(h, d, "DELETE", "groups/g/members/alice") == (204, None)
   assert d.ddb.members("g") == [] and d.ddb.meta("g")["owner"] == "alice"
 
@@ -607,11 +602,11 @@ def test_a_member_may_leave_anyones_group_and_its_chart_rebuilds(h):
   assert call(h, d, "DELETE", "groups/g/members/bob", user="bob") == (204, None)
   assert d.ddb.members("g") == ["alice", "carol"] and d.ddb.meta("g")["member_count"] == 2
   assert d.ddb.meta("g")["chart_requested_at"] == NOW and d.ddb.meta("g")["owner"] == "alice"
-  assert d.lam.events == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
+  assert d.sqs.chart == [{"group": "g", "requested_at": NOW, "rebuild": "all"}]
   # Again, or someone who was never in it: 204, nothing written.
   assert call(h, d, "DELETE", "groups/g/members/bob", user="bob") == (204, None)
   assert call(h, d, "DELETE", "groups/g/members/mallory", user="mallory") == (204, None)
-  assert d.ddb.meta("g")["member_count"] == 2 and len(d.lam.events) == 1
+  assert d.ddb.meta("g")["member_count"] == 2 and len(d.sqs.chart) == 1
 
 
 def test_a_member_cant_remove_anyone_else(h):
@@ -620,7 +615,7 @@ def test_a_member_cant_remove_anyone_else(h):
   before = dict(d.ddb.groups)
   assert call(h, d, "DELETE", "groups/g/members/carol", user="bob") == (403, {"error": "not your group"})
   assert call(h, d, "DELETE", "groups/g/members/alice", user="bob")[0] == 403
-  assert d.ddb.groups == before and d.lam.events == []
+  assert d.ddb.groups == before and d.sqs.chart == []
 
 
 def test_leaving_a_missing_group_is_404(h):
@@ -759,7 +754,7 @@ def test_rename_moves_the_group_to_the_new_names_slug(h):
   )
   assert "chart_built_at" not in meta and meta["chart_requested_at"] == NOW
   assert d.ddb.members("best-group") == ["alice", "bob"]
-  assert d.lam.events == [
+  assert d.sqs.chart == [
     {"group": "test-group", "deleted": True},
     {"group": "best-group", "requested_at": NOW, "rebuild": "all"},
   ]
@@ -770,7 +765,7 @@ def test_rename_to_the_same_slug_changes_only_the_name(h):
   d.ddb.seed("best-group", "alice", ["alice"], name="Best Group")
   assert call(h, d, "PATCH", "groups/best-group", {"name": "best group!"}) == (200, {"id": "best-group"})
   assert d.ddb.meta("best-group")["name"] == "best group!"
-  assert d.lam.events == [{"group": "best-group", "requested_at": NOW, "rebuild": "all"}]
+  assert d.sqs.chart == [{"group": "best-group", "requested_at": NOW, "rebuild": "all"}]
 
 
 def test_rename_onto_a_taken_slug_is_refused_and_moves_nothing(h):
@@ -788,7 +783,7 @@ def test_delete_removes_every_item_and_the_chart(h):
   assert call(h, d, "DELETE", "groups/g") == (204, None)
   assert not [k for k in d.ddb.groups if k[0] == grp.pk("g")]
   assert d.ddb.members("other") == ["bob"]
-  assert d.lam.events == [{"group": "g", "deleted": True}]
+  assert d.sqs.chart == [{"group": "g", "deleted": True}]
   assert call(h, d, "GET", "groups/g", user=None)[0] == 404
 
 
@@ -1022,7 +1017,7 @@ def test_after_sign_out_everywhere_a_copied_cookie_is_401_on_every_write(h, meth
   before = dict(d.ddb.groups)
   out = raw(h, d, method, path, copied, body, ctype=None if method == "GET" else "application/json")
   assert out["statusCode"] == 401 and json.loads(out["body"]) == {"error": "signed_out"}
-  assert d.ddb.groups == before and d.lam.events == []
+  assert d.ddb.groups == before and d.sqs.chart == []
 
 
 def test_a_revoked_cookie_reads_as_signed_out_on_me_and_is_cleared(h):
@@ -1183,7 +1178,7 @@ def test_the_owner_sets_the_groups_theme_and_its_chart_is_restyled(h):
   assert api_core.route("GET", f"{BASE}api/groups/g/theme", BASE) == ("method", None)
   assert call(h, d, "POST", "groups/g/theme", {"theme": "gabbie"}) == (200, {"theme": "gabbie"})
   assert (d.ddb.meta("g")["theme"], d.ddb.meta("g")["theme_set_at"]) == ("gabbie", NOW)
-  assert d.lam.events == [{"group": "g", "restyle": True}]
+  assert d.sqs.chart == [{"group": "g", "restyle": True}]
   status, body = call(h, d, "GET", "groups/g", user=None, ctype=None)
   assert status == 200 and body["theme"] == "gabbie"
 
@@ -1195,7 +1190,7 @@ def test_only_the_owner_sets_a_groups_theme_even_a_member_cannot(h):
     {"error": "not your group"},
   )
   assert call(h, d, "POST", "groups/nope/theme", {"theme": "kamp"}) == (404, {"error": "no such group"})
-  assert "theme" not in d.ddb.meta("g") and d.lam.events == []
+  assert "theme" not in d.ddb.meta("g") and d.sqs.chart == []
 
 
 def test_unknown_group_themes_are_refused(h):
@@ -1380,21 +1375,21 @@ def test_delete_and_move_tell_the_chart_builder_every_charts_window(h):
   )
   d.ddb.seed("g", "alice", ["alice"], charts=charts)
   assert call(h, d, "PATCH", "groups/g", {"name": "Best Group"})[0] == 200
-  assert d.lam.events[0] == {"group": "g", "deleted": True,
+  assert d.sqs.chart[0] == {"group": "g", "deleted": True,
                              "charts": [{"year": 2019, "all": True}, {"year": 2026, "all": False}]}  # fmt: skip
   # the moved meta keeps the list, its stamps cleared, so the new slug rebuilds every year
   assert json.loads(d.ddb.meta("best-group")["charts"]) == [
     {"year": 2019, "all": True},
     {"year": 2026, "all": False},
   ]
-  assert d.lam.events[1] == {"group": "best-group", "requested_at": NOW, "rebuild": "all"}
+  assert d.sqs.chart[1] == {"group": "best-group", "requested_at": NOW, "rebuild": "all"}
 
 
 # ---- a visit creates a window the group has no chart for (AOTY-136) ------------------------------
 
 
 def _creates(d):
-  return [e for e in d.lam.events if e.get("create")]
+  return [e for e in d.sqs.chart if e.get("create")]
 
 
 def test_a_visit_to_a_new_window_asks_the_builder_to_create_it(h):
@@ -1493,7 +1488,7 @@ def test_the_current_years_since_release_is_its_listened_window(h):
 
 
 def test_a_failed_create_ask_says_so_and_the_visit_carries_on(h):
-  d = deps(h, lam=FakeLambda(fail=True))
+  d = deps(h, chart_fail=True)
   d.ddb.seed("g", "alice", ["alice"])
   known(d.ddb, "alice")
   status, body = _visit_window(h, d, 2025)

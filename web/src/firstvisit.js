@@ -198,8 +198,9 @@
   //   none    every album is checked and none came out this year
   //   stalled  the chart stopped rebuilding with albums still unchecked, or the watch ran out
   // "late" (AOTY-143): the sync is done but its chart hasn't been built yet. The chart builder's requests
-  // can wait minutes behind others, and a chart request lives LATE_MAX_MS (AOTY-140), so a finished sync
-  // with no chart within that is a chart on its way, never "couldn't build". Past it, null: the page's
+  // can wait minutes behind others, and a chart request waits in the chart queue (AOTY-144) until it is
+  // processed, fails twice into the DLQ, or expires (the chart-backlog alarm fires at 30 minutes), so a
+  // finished sync with no chart within LATE_MAX_MS is a chart on its way, never "couldn't build". Past it, null: the page's
   // gaveUp is honest then. now: ms (Date.now()); s.finished_at: seconds.
   const LATE_MAX_MS = 6 * 3600 * 1000;
   function firstVisitEnd(s, timedOut, now = Date.now()) {

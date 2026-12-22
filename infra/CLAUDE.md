@@ -42,13 +42,15 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
     `{"Records"}` (each body a request, returning exactly `{"batchItemFailures"}`) or a direct event.
   - Alarms: `chart-backlog` is the queue's `ApproximateAgeOfOldestMessage` > 30 min (replacing
     `chart-event-age` and `chart-events-dropped`). Nothing invokes the chart function directly
-    (`tests/test_chartq.py`). Runbook: `infra/README.md`, "Chart queue".
+    (`tests/test_chartq.py`), and since AOTY-149 no function role may: only principals covered by the CI
+    role's `kamp-aoty-<env>-*` wildcard can. Runbook: `infra/README.md`, "Chart queue".
 - **The chart builder has no async path** (AOTY-145, 2026-12-19). AOTY-140's 6-hour invoke config, its
   `on_failure` queue `kamp-aoty-<env>-chart-dlq` and the builder's drain of it (`_drain_failed`, the EMF
   fields `failed_*`) are gone. A stray async invoke still runs, under Lambda's defaults (6 h, 2 retries, no
   destination); `chart-fifo-dlq.fifo` + `dlq-chart` is the only chart DLQ. `CHART_FUNCTION` and the
-  `lambda:InvokeFunction` grants on chart (api, sync, mb) stay until AOTY-144 is live in prod, because prod's
-  apply runs before its code upload. `test_the_async_chart_path_is_retired` guards it.
+  `lambda:InvokeFunction` grants on chart (api, sync, mb) went with AOTY-149, after v1.14.0 was in prod
+  (prod's apply runs before its code upload, so they had to outlive AOTY-144's release). The api's `Deps`
+  has no Lambda client. `test_the_async_chart_path_is_retired` guards it.
 - **Lambda's `AsyncEventAge` is in milliseconds**, unlike SQS ages (seconds). AOTY-41 found the
   `chart-event-age` threshold written as 1800, meaning 1.8 s. That alarm went with AOTY-144; mb's
   async metrics still use milliseconds.

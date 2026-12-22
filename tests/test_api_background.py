@@ -59,7 +59,7 @@ def test_the_owner_sets_a_background_and_the_chart_is_restyled(h):
   )
   row = d.ddb.rows["alice"]
   assert (row["background"], row["background_set_at"]) == ("borealis", NOW)
-  assert d.lam.events == [{"username": "alice", "restyle": True}]
+  assert d.sqs.chart == [{"username": "alice", "restyle": True}]
   assert d.sqs.sent == []
   assert call(h, d, "POST", "users/alice/background", {"background": "none"}) == (200, {"background": "none"})
   assert d.ddb.rows["alice"]["background"] == "none"
@@ -72,7 +72,7 @@ def test_unknown_backgrounds_are_refused(h, body):
   d = owner(h)
   status, out = call(h, d, "POST", "users/alice/background", body)
   assert status == 400 and out["error"] == "unknown_background" and "none" in out["backgrounds"]
-  assert "background" not in d.ddb.rows["alice"] and d.lam.events == []
+  assert "background" not in d.ddb.rows["alice"] and d.sqs.chart == []
 
 
 def test_only_the_owner_sets_it_and_only_with_a_row(h):
@@ -157,7 +157,7 @@ def test_the_owner_sets_the_groups_background(h):
     {"background": "borealis"},
   )
   assert (d.ddb.meta("g")["background"], d.ddb.meta("g")["background_set_at"]) == ("borealis", NOW)
-  assert d.lam.events == [{"group": "g", "restyle": True}]
+  assert d.sqs.chart == [{"group": "g", "restyle": True}]
   assert call(h, d, "POST", "groups/g/background", {"background": "none"}, user="bob") == (
     403,
     {"error": "not your group"},

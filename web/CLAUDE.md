@@ -69,8 +69,9 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
 - **"late"** (AOTY-143, 2026-12-19): the sync finished but its chart hasn't been built yet. On staging the
   chart builder's requests waited up to ~22 minutes while the status reported `building` for only 5
   (`BUILDING_MAX`), so a page with no chart said "couldn't build a chart this time" and a reload showed
-  it fine. Now idle with no album totals and a sync finished within 6 hours (`fv.LATE_MAX_MS`, the chart
-  request's lifetime since AOTY-140), or a watch timeout while `building`, says "making your chart… this
+  it fine. Now idle with no album totals and a sync finished within 6 hours (`fv.LATE_MAX_MS`; a chart
+  request waits in the chart queue, AOTY-144: until processed, two failed runs send it to the DLQ, or
+  retention expires; there is no async max event age since AOTY-145), or a watch timeout while `building`, says "making your chart… this
   page will catch up on its own" and watches quietly (every 30 s for 30 minutes, then every 5 until 6 h
   past the sync). Past 6 h, or with no finished sync, `gaveUp` is honest. No server change: a 6 h
   `building` would hide "ready to see your chart?" for members synced only by group visits.

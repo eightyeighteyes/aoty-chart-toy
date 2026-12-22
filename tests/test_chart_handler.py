@@ -1966,6 +1966,12 @@ def test_the_async_chart_path_is_retired(h):
     assert not hasattr(h, gone)
   with pytest.raises(TypeError):
     h.Deps(s3=None, ddb=None, env={}, sqs=object())  # nothing to drain with
+  # AOTY-149: no env var and no invoke grant on chart either, while mb's and card's stay.
+  for path in (repo / "infra").rglob("*.tf"):
+    if ".terraform" not in path.parts:
+      assert "CHART_FUNCTION" not in path.read_text(), f"{path.relative_to(repo)} still names it"
+  assert 'function:${local.prefix}-chart"' not in fn
+  assert 'function:${local.prefix}-mb"' in fn and 'function:${local.prefix}-card"' in fn
   # Kept: mb's invoke config, the FIFO queue's DLQ and its alarm.
   assert 'resource "aws_lambda_function_event_invoke_config" "mb"' in fn
   assert 'resource "aws_sqs_queue" "chart_dlq_fifo"' in queues

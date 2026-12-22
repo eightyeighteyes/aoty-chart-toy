@@ -105,11 +105,10 @@ class Deps:
   current guardrails.Settings (cached by guardrails.Reader in the real thing)."""
 
   def __init__(self, *, ddb, sqs, env, lastfm_client=None, lastfm_factory=None, clock=time.time,
-               settings=None, origin_secrets=None, auth_secrets=None, lam=None,
+               settings=None, origin_secrets=None, auth_secrets=None,
                sleep=time.sleep, rng=None):  # fmt: skip
     self.ddb, self.sqs, self.env, self.clock, self.sleep = ddb, sqs, env, clock, sleep
     self.rng = rng or random  # a new page's starting background (AOTY-96)
-    self.lam = lam  # the Lambda client: group changes poke the chart builder (AOTY-48)
     self._lastfm, self._lastfm_factory = lastfm_client, lastfm_factory
     self.settings = settings or (lambda: guardrails.DEFAULTS)
     self.origin_secrets = origin_secrets or (lambda: ())
@@ -142,8 +141,7 @@ class Deps:
     secrets = guardrails.OriginSecrets(ssm, env["SSM_PREFIX"])
     auth = guardrails.Secrets(ssm, env["SSM_PREFIX"], AUTH_SECRETS)
     return cls(ddb=boto3.client("dynamodb"), sqs=boto3.client("sqs"), env=env, lastfm_factory=make_lastfm,
-               settings=reader.get, origin_secrets=secrets.get, auth_secrets=auth.get,
-               lam=boto3.client("lambda"))  # fmt: skip
+               settings=reader.get, origin_secrets=secrets.get, auth_secrets=auth.get)  # fmt: skip
 
 
 _deps = None

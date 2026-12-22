@@ -925,8 +925,11 @@ event source mapping feeds to the chart Lambda one at a time. Senders: sync, mb,
   already in flight are throttled behind the queue's builds (reserved concurrency 1), never run alongside.
 - **No async path (AOTY-145):** the chart's invoke config, AOTY-140's `chart-dlq` and its drain are gone.
   A stray `--invocation-type Event` still runs, under Lambda's defaults. `CHART_FUNCTION` and the
-  `lambda:InvokeFunction` grants on chart stay until AOTY-144 is live in prod (its apply runs before its
-  code upload).
+  `lambda:InvokeFunction` grants on chart (api, sync, mb) went with AOTY-149, after v1.14.0 (no code
+  reading them) was in prod. Only principals covered by the CI role's `kamp-aoty-<env>-*` wildcard (and
+  admins) can invoke the chart function now.
+- **Rolling back to code from before AOTY-144 needs `skip_terraform=false`:** that tag's Terraform restores
+  the grants and the env var that the old code reads; a code-only rollback would fail every chart request.
 
 ## Track counts from the release dump (AOTY-125)
 
