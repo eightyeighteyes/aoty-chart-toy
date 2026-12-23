@@ -6,7 +6,7 @@
   "use strict";
 
   const NAME_MAX = 60;  // lambdas/common/groups.py NAME_MAX
-  const MAX_MEMBERS = 25;  // and MAX_MEMBERS
+  const MAX_MEMBERS = 50;  // and MAX_MEMBERS (AOTY-161; tests/test_group_limits.py keeps them equal)
   // A rebuild that hasn't shown up after this long ends quietly; members still loading are
   // watched for longer, as first syncs take minutes.
   const REBUILD_FOR_MS = 2 * 60 * 1000;

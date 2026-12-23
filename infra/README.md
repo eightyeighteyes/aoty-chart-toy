@@ -497,7 +497,7 @@ Owned groups live in the `groups` table; the api's routes are in `lambdas/api/ha
 ("groups"). A group's id is a slug made from its name, and renaming it moves it to the new
 slug: the old URL then answers 404. Slugs can be guessed, so anyone can find a group (user
 decision 2026-11-23: it's public Last.fm data). Writes need a Last.fm sign-in and are
-owner-only; at most 25 members, enforced in the same transaction as each add.
+owner-only; at most 50 members (`MAX_MEMBERS`, 25 until AOTY-161), enforced in the same transaction as each add.
 
 **`group_writes` is the kill switch** (Terraform, `envs/*/main.tf`), on in every env; prod turned it
 on after sessions became revocable (AOTY-57, AOTY-62). Off, every write answers 503
@@ -680,20 +680,28 @@ writes `data/load_test/run-<ts>/report.md` (queue depth, sync concurrency, Last.
 minute, GB-s). It puts the settings back when it ends, even on an error. Then
 `scripts/sandbox_reset.py --yes --keep-albums`.
 
-With groups (AOTY-53): `tools/load_test.py --users 0 --groups 10 --members 25` signs in synthetic
+With groups (AOTY-53): `tools/load_test.py --users 0 --groups 10 --members 50` signs in synthetic
 owners (it reads sandbox's `session_key` and mints their cookies locally, so no deployed code has a
-fake sign-in), creates `loadtest-gNN` groups, adds 25 `loadtest-gNN-mMM` members to each, then
-visits each group page. The report adds group answers, group builds against coalesced ones from
-the chart builder's EMF fields, the slowest and biggest build, and the chart builder's GB-s.
+fake sign-in), creates `loadtest-gNN` groups, adds `--members` `loadtest-gNN-mMM` members to each,
+then visits each group page. The owner is member one, so `--members 50` (the cap, AOTY-161) makes full
+groups and each one's last add answers 409 full: the deployed cap. The report adds group answers,
+group builds against coalesced ones from the chart builder's EMF fields, the slowest and biggest
+build, the chart builder's GB-s and its peak memory (the REPORT lines' `@maxMemoryUsed`).
 
-History and probes (AOTY-164): first `tools/load_test.py --baseline` (5 new current-year probes, no
-backlog, saved to `data/load_test/baseline.json`), then `tools/load_test.py --history 20 --since 2004
---history-groups 1 --probe 5`. That posts 20 `loadtest-h2004-*` users asking for 2004 since release,
-creates a group of 25 more and visits it for 2004 since release (575 messages), waits `--probe-delay`
-(60 s), then times 5 new current-year users to their first chart. The fake registers history users in
+History and probes (AOTY-164): first `tools/load_test.py --baseline --users 45` (5 new current-year
+probes behind 45 plain users, saved to `data/load_test/baseline.json`), then `tools/load_test.py
+--history 20 --since 2004 --history-groups 1 --probe 5`. That posts 20 `loadtest-h2004-*` users asking
+for 2004 since release, creates a group of 25 (`--history-members`, owner included) and visits it for
+2004 since release (575 messages), waits `--probe-delay` (60 s), then times 5 new current-year users to
+their first chart. At 50 members (AOTY-161): `cp data/load_test/baseline.json
+data/load_test/baseline-45.json`, then `--baseline --users 70` and `--history 20 --since 2004
+--history-groups 1 --history-members 50 --probe 5` (1,150 messages). The baseline's `--users` is the
+history run's current-year syncs: 20 plus the group's size. The fake registers history users in
 the year their name gives, and every fourth (`loadtest-hx…`) hits Last.fm's row cap like a heavy member.
-The report adds both queues' depths, each probe's times, and a verdict: the slowest probe within the
-baseline's slowest x 1.25 + 30 s. A history run also raises AOTY-163's history limits and puts them back.
+The report adds both queues' depths and when the history queue drained, the visit's members tally
+(`deferred` is members past the visit's 20 s budget), the group's builds and peak chart memory, each
+probe's times, and a verdict: the slowest probe within the baseline's slowest x 1.25 + 30 s. A history
+run also raises AOTY-163's history limits and puts them back.
 
 ## Sign-in (AOTY-47)
 

@@ -14,7 +14,7 @@ Member names with special answers on add:
   adds-max*    429 too_many_adds         paused-adds* 503 groups_paused (pause_groups, AOTY-53)
 Group names with special answers on create (AOTY-53): "too many*" 409 too_many_groups, "paused
 group*" 503 groups_paused.
-Seeded groups: full-house (alice's, 25 members, so any add is "full"), bobs-crew (bob's, with
+Seeded groups: full-house (alice's, MAX_MEMBERS (50), so any add is "full"), bobs-crew (bob's, with
 alice in it: no edit controls for alice), carols-club (carol's, with alice: a second group for
 "leave all"), paused-crew (its visits answer as pause_syncs would) and old-years (bob's: a past
 window's visit answers as pause_history would, AOTY-163; its 2026 page as usual). Opting out (AOTY-49): any
@@ -93,7 +93,7 @@ class FakeGroups:
     self.groups = {}  # slug -> {name, owner, members: {name: added_at}, changed_at}
     t = clock() - 3600
     self.groups["full-house"] = {"name": "Full House", "owner": "alice", "changed_at": t, "background": "borealis",
-                                 "members": {"alice": t, **{f"member{i:02d}": t for i in range(24)}}}  # fmt: skip
+                                 "members": {"alice": t, **{f"member{i:02d}": t for i in range(grp.MAX_MEMBERS - 1)}}}  # fmt: skip
     # AOTY-103: a second engine to preview beside full-house's borealis.
     self.groups["bobs-crew"] = {"name": "Bob's Crew", "owner": "bob", "changed_at": t, "background": "chapel",
                                 "members": {"bob": t, "alice": t, "carol": t}}  # fmt: skip

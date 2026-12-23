@@ -1,7 +1,8 @@
 """The api's reads and writes of the groups table (AOTY-48). Layout: common/groups.py.
 
 Every write that changes membership is one TransactWriteItems with the meta item in it, so the
-member count, the owner check and the cap of MAX_MEMBERS hold under concurrent requests. Results
+member count, the owner check and the cap of MAX_MEMBERS hold under concurrent requests. (A rename
+tidies the old slug's member items in a second one, after the meta has moved: see rename.) Results
 are short words the handler turns into answers:
 
   added | member (already one) | full | missing (no such group) | forbidden (not the owner)
@@ -13,9 +14,12 @@ the same items at that moment, is retried a few times before it's raised.
 """
 
 import json
+import logging
 
 from common import dynamo
 from common import groups as g
+
+log = logging.getLogger()
 
 CONFLICT_RETRIES = 3
 
@@ -80,8 +84,8 @@ def _meta_verdict(old, owner):
 # ---- reads ----------------------------------------------------------------------------------
 
 
-def load(deps, slug):
-  """(meta, [members]) for a group, consistent; (None, []) if there's no such group."""
+def _partition(deps, slug):
+  """g.split_items of the slug's whole partition, read consistently: (meta or None, [member names])."""
   items, kwargs = [], {
     "TableName": _table(deps), "KeyConditionExpression": "pk = :pk",
     "ExpressionAttributeValues": {":pk": {"S": g.pk(slug)}}, "ConsistentRead": True,
@@ -92,8 +96,20 @@ def load(deps, slug):
     if not out.get("LastEvaluatedKey"):
       break
     kwargs["ExclusiveStartKey"] = out["LastEvaluatedKey"]
-  meta, members = g.split_items(items)
+  return g.split_items(items)
+
+
+def load(deps, slug):
+  """(meta, [members]) for a group, consistent; (None, []) if there's no such group."""
+  meta, members = _partition(deps, slug)
   return (meta, members) if meta else (None, [])
+
+
+def _strays(deps, slug):
+  """Member items left at a slug with no meta (AOTY-161): a rename whose clean-up of the old slug
+  failed after the move. [] when the slug is a group: those are its members."""
+  meta, members = _partition(deps, slug)
+  return [] if meta else members
 
 
 def owned_by(deps, owner):
@@ -158,8 +174,12 @@ def member_of(deps, username):
 
 
 def is_member(deps, slug, username):
+  """True only when the group exists too: a member item with no meta is a rename's leftover (AOTY-161)."""
   out = deps.ddb.get_item(TableName=_table(deps), Key=_key(slug, g.member_sk(username)), ConsistentRead=True)
-  return bool(out.get("Item"))
+  if not out.get("Item"):
+    return False
+  meta = deps.ddb.get_item(TableName=_table(deps), Key=_key(slug, g.META), ConsistentRead=True)
+  return bool(meta.get("Item"))
 
 
 # ---- writes ---------------------------------------------------------------------------------
@@ -191,12 +211,20 @@ def _with_table(deps, items):
 
 def create(deps, slug, name, owner, now, background=None):
   """created or taken. The owner is the first member. background: the new group's starting page
-  background, a common.backgrounds engine (AOTY-96: random, picked by the caller)."""
+  background, a common.backgrounds engine (AOTY-96: random, picked by the caller).
+
+  A rename's leftover member items at the slug (_strays, AOTY-161) are deleted in the same
+  transaction, or the new group would inherit them. That costs every create one consistent Query of
+  the slug's partition; the transaction is at most 2 + MAX_MEMBERS items."""
   meta = {"name": name, "owner": owner, "member_count": 1, "created_at": now, "updated_at": now,
           "chart_requested_at": now}  # fmt: skip
   if background:
     meta["background"] = background
-  reasons = _transact(deps, _with_table(deps, [_meta_put(slug, meta), _member_put(slug, owner, now)]))
+  strays = _strays(deps, slug)
+  # One transaction can't touch an item twice: a stray owner item is overwritten, not deleted.
+  items = [_meta_put(slug, meta), _member_put(slug, owner, now, condition=owner not in strays)]
+  items += [{"Delete": {"TableName": None, "Key": _key(slug, g.member_sk(m))}} for m in strays if m != owner]
+  reasons = _transact(deps, _with_table(deps, items))
   return "created" if reasons is None else "taken"
 
 
@@ -331,9 +359,15 @@ def delete(deps, slug, owner):
 def rename(deps, slug, new_slug, name, owner, now):
   """(word, slug): renamed, taken, missing or forbidden, and the group's slug afterwards.
 
-  The same slug changes only the name. A new slug moves the group: one transaction puts the meta
-  and every member under the new key and deletes the old ones (at most 2 x 26 = 52 items, under
-  DynamoDB's 100). The chart's requested and built stamps start over with the move.
+  The same slug changes only the name. A new slug moves the group in two transactions (AOTY-161: one
+  of 2 + 2n items was 102 at 50 members, over DynamoDB's 100):
+  1. the new meta, the old meta's guarded delete, and every member under the new key (2 + n items).
+     This is the move: once it lands, the old slug has no meta, so it 404s and nothing can join it.
+  2. the old member items' deletes (n), unconditional. A failure here is logged, not raised: the
+     group has moved. The leftovers are inert (load, member_of and is_member need the meta; the chart
+     builder skips a slug with none), and a create or rename onto the slug deletes them first.
+  Leftovers at the new slug from an earlier failed step 2 are deleted before step 1, conditioned on
+  there still being no group there. The chart's requested and built stamps start over with the move.
   """
   if new_slug == slug:
     try:
@@ -364,18 +398,49 @@ def rename(deps, slug, new_slug, name, owner, now):
     fields |= {"name": name, "updated_at": now, "chart_requested_at": now}
     if meta.get("charts"):  # every year's chart (AOTY-122), its stamps cleared for the same reason
       fields["charts"] = _cleared_charts(meta["charts"])
+    if _sweep(deps, new_slug) == "taken":
+      return "taken", slug
     items = [_meta_put(new_slug, fields),
              _meta_delete(slug, owner, meta.get("member_count", 0), meta.get("theme_set_at"),
                           meta.get("background_set_at"))]  # fmt: skip
-    for m in members:
-      items.append(_member_put(new_slug, m, now, condition=False))
-      items.append({"Delete": {"TableName": None, "Key": _key(slug, g.member_sk(m))}})
+    items += [_member_put(new_slug, m, now, condition=False) for m in members]
     reasons = _transact(deps, _with_table(deps, items))
     if reasons is None:
+      _delete_members(deps, slug, members)
       return "renamed", new_slug
     if _failed(reasons, 0):
       return "taken", slug
   raise Changed(slug)
+
+
+TRANSACT_MAX = 100  # DynamoDB's TransactWriteItems limit
+
+
+def _sweep(deps, slug):
+  """Delete a failed rename's leftover member items at slug before moving a group there (AOTY-161):
+  "swept", "clean" (none), or "taken" (the slug is a group). One transaction, with a ConditionCheck
+  that the slug still has no meta, so a group created there meanwhile keeps its members."""
+  strays = _strays(deps, slug)
+  if not strays:
+    return "clean"
+  check = {"ConditionCheck": {"TableName": None, "Key": _key(slug, g.META),
+                              "ConditionExpression": "attribute_not_exists(pk)"}}  # fmt: skip
+  deletes = [{"Delete": {"TableName": None, "Key": _key(slug, g.member_sk(m))}} for m in strays]
+  for i in range(0, len(deletes), TRANSACT_MAX - 1):
+    if _transact(deps, _with_table(deps, [check] + deletes[i : i + TRANSACT_MAX - 1])) is not None:
+      return "taken"
+  return "swept"
+
+
+def _delete_members(deps, slug, members):
+  """A moved group's old member items, TRANSACT_MAX at a time (DeleteItem is the api role's grant; it
+  has no BatchWriteItem). Logged, never raised: the move already happened."""
+  deletes = [{"Delete": {"TableName": None, "Key": _key(slug, g.member_sk(m))}} for m in members]
+  try:
+    for i in range(0, len(deletes), TRANSACT_MAX):
+      _transact(deps, _with_table(deps, deletes[i : i + TRANSACT_MAX]))
+  except Exception as e:
+    log.warning("rename: %d old member items left behind: %s", len(deletes), _code(e) or type(e).__name__)
 
 
 def _cleared_charts(raw):

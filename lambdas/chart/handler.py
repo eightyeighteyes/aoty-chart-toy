@@ -105,7 +105,7 @@ PENDING_INDEX, PENDING_KEY, PENDING_VALUE = "pending", "pending_gsi", "1"
 # the group's charts waits on albums or was left stale. tables.tf declares it too.
 GROUP_PENDING_INDEX = "pending"
 # The group pass rebuilds a chart whose top albums (any member's top 150) got their item or count at
-# once; one whose changes are only in the cold tail at most this often (a 25-member since-release
+# once; one whose changes are only in the cold tail at most this often (a full group's since-release
 # build is the costliest build there is, and the cold tail moves on nearly every mb poke).
 GROUP_PENDING_MIN_S = 300
 # The user pending pass's cold-tail floors (AOTY-139): a chart whose only new albums are past its top
@@ -898,8 +898,8 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   member_finished_at (AOTY-55): the sync_finished_at of the member whose build asked for this one.
   The meta's chart_read_at is when the last build started reading stores, in ms; the sync worker
   saves the store before it writes sync_finished_at, so a build that started reading in a later
-  second already has the member's plays. A visit that syncs 25 members then costs a few group
-  builds, not 25. A build that started in the same second may have read the old store: it rebuilds.
+  second already has the member's plays. A visit that syncs 50 members then costs a few group
+  builds, not 50. A build that started in the same second may have read the old store: it rebuilds.
 
   The group is the groups table's partition (common/groups.py, AOTY-48). Each member's state for
   the window is groups.window_state (AOTY-160), the rule GET api/groups/<id> counts with: members
@@ -908,7 +908,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
   is ranked with no plays, as the api counts them ready (AOTY-168).
 
   chart_built_at is stamped with the chart_requested_at read before the build, not the time it
-  ends: a member change made while a 25-member build runs must not count as built.
+  ends: a member change made while a 50-member build runs must not count as built.
 
   totals, if given, gets the run's group counts for its metric line (AOTY-53): groups_built,
   groups_coalesced (skipped because a build already covers the request or the member's sync), and
@@ -950,7 +950,7 @@ def build_group(deps, group_id, year, requested_at=0, member_finished_at=0, tota
       floors.append(row["earliest_year"])  # the group's floor is its members' (AOTY-116)
     if state != "ready":
       store = None
-    elif all_:  # since release: this member's years merged, then dropped (memory: 25 members x years)
+    elif all_:  # since release: this member's years merged, then dropped (memory: MAX_MEMBERS (50) x years)
       mine = [st for st in (_load_store(deps, member, y) for y in _listening_years(row, year, now)) if st]
       store = core.merge_stores(mine, year) if mine else None
       # what sync sent hot, for pending_top (AOTY-141): the hot years' tops only (AOTY-163)

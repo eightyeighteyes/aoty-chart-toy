@@ -109,7 +109,9 @@ def test_history_users_carry_their_registration_year_and_every_fourth_is_heavy(l
   assert all(USERNAME_RE.match(n) for n in names) and len(set(names)) == 8
 
 
-def test_history_groups_are_full_groups_of_history_users(lt):
+def test_history_groups_are_groups_of_history_users_their_size_counting_the_owner(lt):
+  """AOTY-161: the size includes the owner, so 25 is AOTY-164's group (owner + 24 adds; its 25th add was
+  the old cap's 409) and 50 a full group now."""
   plan = lt.history_group_plan(2, 2004)
   assert [(s, o) for s, o, _ in plan] == [
     ("loadtest-hg01", "loadtest-owner-h01"),
@@ -117,8 +119,10 @@ def test_history_groups_are_full_groups_of_history_users(lt):
   ]
   members = plan[0][2]
   assert (
-    len(members) == 25 and members[0] == "loadtest-h2004-g01-m01" and members[-1] == "loadtest-h2004-g01-m25"
+    len(members) == 24 and members[0] == "loadtest-h2004-g01-m01" and members[-1] == "loadtest-hx2004-g01-m24"
   )
+  full = lt.history_group_plan(1, 2004, 50)[0][2]
+  assert len(full) == 49 == lt.grp.MAX_MEMBERS - 1 and full[-1] == "loadtest-h2004-g01-m49"
   assert members[3] == "loadtest-hx2004-g01-m04"  # every fourth heavy, as the users
   every = [o for _, o, _ in plan] + [m for _, _, ms in plan for m in ms]
   assert all(n.startswith("loadtest-") and USERNAME_RE.match(n) for n in every)
@@ -178,15 +182,48 @@ def test_probe_summary_and_the_verdict_against_the_baseline(lt):
 
 def test_the_history_report(lt):
   t = dt.datetime(2026, 12, 22, 12, 0, tzinfo=dt.UTC)
-  args = SimpleNamespace(history=20, since=2004, history_groups=1, probe=2, baseline=False)
+  args = SimpleNamespace(
+    history=20, since=2004, history_groups=1, history_members=50, probe=2, baseline=False
+  )
   probes = {"loadtest-p1-01": {"started_s": 30, "finished_s": 60, "charted_s": 90},
             "loadtest-p1-02": {"started_s": None, "finished_s": None, "charted_s": None}}  # fmt: skip
   base = {"probes": 2, "charted": 2, "p50_s": 80, "max_s": 100}
-  text = lt.history_report(args, [(t, 3, 575)], probes, base, {"history": 12, "group_visits": {202: 1}})
-  assert "| Peak history queue depth | 575 |" in text
+  answers = {"history": 12, "group_visits": {200: 1}, "add": {201: 49}}
+  lt.add_visit_members(answers, {"queued": 31, "members": {"queued": 31, "deferred": 19}, "creating": False})
+  groups = lt.group_summary(answers, {"groups_built": "3", "groups_coalesced": "47", "slowest_s": "9.5",
+                                      "biggest": "50"}, {})  # fmt: skip
+  depths = [(t, 3, 1150), (t + dt.timedelta(minutes=40), 0, 0)]
+  memory = {"max_mb": "612.4", "size_mb": "1769"}
+  text = lt.history_report(args, depths, probes, base, answers, groups, memory)
+  assert "20 history users and 1 groups of 50 since 2004" in text
+  assert "| Peak history queue depth | 1150 |" in text and "| History queue drained after | 40 min |" in text
+  assert "| Visit members (deferred = past the visit's budget) | deferred: 19, queued: 31 |" in text
+  assert "| History group adds | 201: 49 |" in text and "| Slowest group build | 9.5 s (50 members) |" in text
+  assert "| Group builds / coalesced | 3 / 47 (94% saved) |" in text
+  assert "| Chart Lambda max memory | 612 of 1769 MB (35%) |" in text
   assert "| loadtest-p1-01 | 30 | 60 | 90 |" in text and "| loadtest-p1-02 | - | - | - |" in text
   assert "baseline" in text and "FAIL" in text  # one probe never charted
-  assert "| 12:00:00 | 3 | 575 |" in text
+  assert "| 12:00:00 | 3 | 1150 |" in text
+  # Without history groups (a plain history run) the group rows are left out.
+  plain = lt.history_report(args, depths[:1], probes, base, {"history": 12})
+  assert "Slowest group build" not in plain and "| History queue drained after | not in the watch |" in plain
+
+
+def test_the_memory_cell_and_the_drain_tolerate_missing_numbers(lt):
+  assert lt.memory_cell({}) == lt.memory_cell(None) == "-"
+  assert lt.memory_cell({"max_mb": "100", "size_mb": "0"}) == "100 MB"
+  assert lt.drained_after([]) == "-"
+  t = dt.datetime(2026, 12, 22, 12, 0, tzinfo=dt.UTC)
+  assert lt.drained_after([(t, 0, None)]) == "-"  # no history queue (before AOTY-164's apply)
+
+
+def test_visit_members_are_summed_over_visits(lt):
+  answers = {}
+  lt.add_visit_members(answers, {"members": {"queued": 2, "deferred": 1}})
+  lt.add_visit_members(answers, {"members": {"queued": 1, "history_limit": 1}})
+  lt.add_visit_members(answers, {"queued": 0, "reason": "cooldown"})  # a refused visit has no tally
+  lt.add_visit_members(answers, None)
+  assert answers == {"visit_members": {"queued": 3, "deferred": 1, "history_limit": 1}}
 
 
 def test_the_flags(lt):
@@ -195,10 +232,16 @@ def test_the_flags(lt):
   assert (a.users, a.history, a.since, a.history_groups, a.probe, a.baseline) == (0, 20, 2004, 1, 5, False)
   b = lt.parse_args(["--baseline"])
   assert b.baseline and b.probe == 5 and b.users == 0
+  # AOTY-161: up to the cap, so --members 50 ends with the deployed cap's 409
+  assert lt.parse_args(["--users", "0", "--groups", "10", "--members", "50"]).members == 50
+  assert lt.parse_args([]).history_members == 25  # AOTY-164's group, for comparable numbers
   for bad in (
     ["--history", "3"],
     ["--baseline", "--history", "3", "--since", "2004"],
     ["--since", "1999", "--history", "1"],
+    ["--groups", "1", "--members", "51"],
+    ["--history", "1", "--since", "2004", "--history-groups", "1", "--history-members", "51"],
+    ["--history", "1", "--since", "2004", "--history-groups", "1", "--history-members", "1"],
   ):
     with pytest.raises(SystemExit):
       lt.parse_args(bad)
@@ -214,6 +257,11 @@ def test_a_control_baseline_has_plain_users_ahead_of_its_probes(lt):
     lt.control_users(lt.parse_args(["--history", "20", "--since", "2004", "--history-groups", "1"])) == 45
   )
   assert lt.control_users(lt.parse_args(["--history", "10", "--since", "2004"])) == 10
+  # AOTY-161: a 50-member group (owner included) is 50 current-year syncs, so its yardstick is 70
+  fifty = lt.parse_args(
+    ["--history", "20", "--since", "2004", "--history-groups", "1", "--history-members", "50"]
+  )
+  assert lt.control_users(fifty) == 70
   args = SimpleNamespace(history=0, since=None, history_groups=0, probe=2, baseline=True, users=45)
   probes = {"p1": {"charted_s": 90, "started_s": 60, "finished_s": 80}}
   text = lt.history_report(args, [], probes, None, {})

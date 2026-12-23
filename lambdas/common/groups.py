@@ -30,7 +30,7 @@ import unicodedata
 from common import yearfields as yf
 from common.config import listening_years
 
-MAX_MEMBERS = 25
+MAX_MEMBERS = 50  # 25 until AOTY-161; web/src/groupedit.js keeps a copy (tests/test_group_limits.py)
 NAME_MAX = 60
 SLUG_MAX = 50
 # Lowercase letters, digits and inner dashes, 1-50: what the page's route and the S3 key accept.
@@ -121,7 +121,7 @@ def window_state(row, year, all_, now):
 
 # ---- a group visit's sync claims (AOTY-122) -------------------------------------------------------
 # A group page for any (year, window) syncs its members, so a visitor walking the picker could queue
-# 25 members' syncs per window. User decision (2026-12-18): a group claims at most WINDOWS_PER_HOUR
+# MAX_MEMBERS members' syncs per window. User decision (2026-12-18): a group claims at most WINDOWS_PER_HOUR
 # windows an hour, at least CLAIM_SPACING_S apart, so the claims don't all land in the same minutes. The
 # spacing gives way to a window whose members haven't synced (AOTY-158): refused, it was "still loading"
 # for good. The cap and each window's cooldown still hold.

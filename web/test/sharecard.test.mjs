@@ -167,7 +167,7 @@ function extent(o) {
 test("nothing but the background is drawn in a format's covered strips, whatever the texts", () => {
   const long = {title: "Everything Everywhere All at Once and Then Some More And More Again", artist: "A".repeat(90),
                 name: "x".repeat(60), year: 2026, url: "https://kamp.fm/toys/aoty-staging/user/" + "x".repeat(40)};
-  const group = {...long, kind: "group", played: "25 of 25 members"};
+  const group = {...long, kind: "group", played: "50 of 50 members"};
   for (const [format, f] of Object.entries(FORMATS)) {
     for (const id of ["poster", "gabbie", "white-stripes"]) {
       for (const texts of [TEXTS, long, group, {...TEXTS, artist: "Godspeed You! Black Emperor"}, TOP3, LONG3,
@@ -269,7 +269,7 @@ test("a long group name is cut, never the year", () => {
 
 test("the member count sits right of the brand, inside the pad, at any length", () => {
   const t = complete(THEMES.poster);
-  for (const played of ["7 of 9 members", "25 of 25 members", "a much longer count than any group would ever have"]) {
+  for (const played of ["7 of 9 members", "50 of 50 members", "a much longer count than any group would ever have"]) {
     const ops = textOps(compose({texts: {...GROUP, played}, tokens: t, cover: true, measure}));
     const [brand, count] = ops;
     assert.equal(count.align, "right");
@@ -370,7 +370,7 @@ test("#2 and #3 sit beside #1 on the square, below it on the story", () => {
 
 test("no two texts and no text and cover overlap, at any length, in any format", () => {
   for (const format of Object.keys(FORMATS)) {
-    for (const texts of [TEXTS, TOP3, LONG3, {...LONG3, kind: "group", name: "y".repeat(50), played: "25 of 25 members"},
+    for (const texts of [TEXTS, TOP3, LONG3, {...LONG3, kind: "group", name: "y".repeat(50), played: "50 of 50 members"},
                          TOP10, LONG10]) {
       for (const covers of COVER_MIXES) {
         const ops = compose({format, texts, tokens: complete(THEMES.gabbie), covers, measure});

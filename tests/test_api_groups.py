@@ -7,6 +7,7 @@ The race between real concurrent transactions is checked in sandbox (the PR's ma
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import api_core
@@ -78,8 +79,34 @@ CONDITIONS = {
 }  # fmt: skip
 
 
+FUNCTIONS_TF = Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf"
+
+
+def api_groups_grant():
+  """The api role's DynamoDB actions on the groups table, read from functions.tf (AOTY-161): the
+  statement after the "Groups (AOTY-48)" comment. The fake refuses any call outside it, as IAM would."""
+  text = FUNCTIONS_TF.read_text()
+  start = text.index("# Groups (AOTY-48).")
+  block = text[start : text.index("resources", start)]
+  return set(re.findall(r'"dynamodb:(\w+)"', block))
+
+
+# TransactWriteItems has no IAM action: each item authorizes as its own kind (functions.tf says so too).
+TRANSACT_ACTIONS = {"Put": "PutItem", "Update": "UpdateItem", "Delete": "DeleteItem",
+                    "ConditionCheck": "ConditionCheckItem"}  # fmt: skip
+TRANSACT_MAX = 100  # DynamoDB's TransactWriteItems limit
+
+
 class FakeGroupsDDB(FakeDDB):
-  """The users and guard tables (FakeDDB), plus the groups table: (pk, sk) -> plain item."""
+  """The users and guard tables (FakeDDB), plus the groups table: (pk, sk) -> plain item.
+
+  It holds the groups table to DynamoDB's real limits (AOTY-161): at most 100 items per transaction,
+  never the same item twice in one, and only the actions the api role is granted there."""
+
+  GRANT = api_groups_grant()
+
+  def _granted(self, action):
+    assert action in self.GRANT, f"the api role has no dynamodb:{action} on the groups table"
 
   def __init__(self, **kw):
     super().__init__(**kw)
@@ -122,7 +149,17 @@ class FakeGroupsDDB(FakeDDB):
       item[names.get(field, field)] = values[value]
 
   # -- the DynamoDB calls the handler makes on the groups table
+  @classmethod
+  def _op_key(cls, spec):
+    return cls._k(spec["Key"]) if "Key" in spec else (spec["Item"]["pk"]["S"], spec["Item"]["sk"]["S"])
+
   def transact_write_items(self, TransactItems):
+    # DynamoDB validates the request before it looks at any item: a ValidationException, never a partial write.
+    assert len(TransactItems) <= TRANSACT_MAX, f"TransactWriteItems of {len(TransactItems)} items (max 100)"
+    keys = [self._op_key(next(iter(op.values()))) for op in TransactItems]
+    assert len(keys) == len(set(keys)), "a transaction can't touch the same item twice"
+    for op in TransactItems:
+      self._granted(TRANSACT_ACTIONS[next(iter(op))])
     self.transactions.append(TransactItems)
     if self.before_transact:
       hook, self.before_transact = self.before_transact, None
@@ -130,12 +167,11 @@ class FakeGroupsDDB(FakeDDB):
     if self.conflicts:
       self.conflicts -= 1
       raise Cancelled([{"Code": "TransactionConflict"} for _ in TransactItems])
-    assert len(TransactItems) <= 100
     reasons, plans = [], []
     for op in TransactItems:
       ((kind, spec),) = op.items()
       assert spec["TableName"] == "groups"
-      key = self._k(spec["Key"]) if "Key" in spec else (spec["Item"]["pk"]["S"], spec["Item"]["sk"]["S"])
+      key = self._op_key(spec)
       current = self.groups.get(key)
       values = dynamo.from_item(spec.get("ExpressionAttributeValues") or {})
       ok = CONDITIONS[spec.get("ConditionExpression")](current, values)
@@ -151,6 +187,8 @@ class FakeGroupsDDB(FakeDDB):
         self.groups[key] = dynamo.from_item(spec["Item"])
       elif kind == "Delete":
         self.groups.pop(key, None)
+      elif kind == "ConditionCheck":
+        pass
       else:
         self._apply_update(self.groups.setdefault(key, {}), spec["UpdateExpression"],
                            spec.get("ExpressionAttributeNames"), values)  # fmt: skip
@@ -158,6 +196,7 @@ class FakeGroupsDDB(FakeDDB):
   def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, IndexName=None,
             ExpressionAttributeNames=None, **kw):  # fmt: skip
     assert TableName == "groups"
+    self._granted("Query")
     v = dynamo.from_item(ExpressionAttributeValues)
     if IndexName == "by_owner":
       assert KeyConditionExpression == "#o = :o"
@@ -174,6 +213,7 @@ class FakeGroupsDDB(FakeDDB):
 
   def get_item(self, TableName, Key, **kw):
     if TableName == "groups":
+      self._granted("GetItem")
       item = self.groups.get(self._k(Key))
       return {"Item": dynamo.to_item(item)} if item else {}
     return super().get_item(TableName, Key, **kw)
@@ -183,6 +223,7 @@ class FakeGroupsDDB(FakeDDB):
     if TableName != "groups":
       return super().update_item(TableName, Key, UpdateExpression, ExpressionAttributeNames,
                                  ExpressionAttributeValues, ConditionExpression, **kw)  # fmt: skip
+    self._granted("UpdateItem")
     key, values = self._k(Key), dynamo.from_item(ExpressionAttributeValues or {})
     current = self.groups.get(key)
     if not CONDITIONS[ConditionExpression](current, values):
@@ -201,6 +242,7 @@ class FakeGroupsDDB(FakeDDB):
     ((table, req),) = RequestItems.items()
     assert len(req["Keys"]) <= 100
     if table == "groups":  # the metas of a member's groups (AOTY-49)
+      self._granted("BatchGetItem")
       self.group_batches.append(len(req["Keys"]))
       keys = [self._k(k) for k in req["Keys"]]
       if self.unprocessed:
@@ -232,6 +274,25 @@ def deps(h, ddb=None, sqs=None, fm=None, env=None, auth=None, chart_fail=False, 
                 lastfm_client=fm or FakeLastfm(), clock=lambda: NOW, settings=lambda: s,
                 auth_secrets=lambda: ({"session_key": KEY} if auth is None else auth),
                 sleep=lambda s: None)  # fmt: skip
+
+
+def test_the_fake_holds_the_groups_table_to_the_roles_grant_and_dynamodbs_limits():
+  """AOTY-161: a write path the fake allows must be one DynamoDB and the api role allow."""
+  assert FakeGroupsDDB.GRANT == {"GetItem", "Query", "PutItem", "UpdateItem", "DeleteItem",
+                                 "ConditionCheckItem", "BatchGetItem"}  # fmt: skip
+  ddb = FakeGroupsDDB()
+  assert not hasattr(ddb, "batch_write_item")  # not granted: BatchWriteItem would be AccessDenied
+  delete = lambda i: {"Delete": {"TableName": "groups", "Key": groups_store._key("g", f"member#m{i}")}}  # noqa: E731
+  with pytest.raises(AssertionError, match="max 100"):
+    ddb.transact_write_items(TransactItems=[delete(i) for i in range(101)])
+  with pytest.raises(AssertionError, match="same item twice"):
+    ddb.transact_write_items(TransactItems=[delete(1), delete(1)])
+  ddb.GRANT = FakeGroupsDDB.GRANT - {"DeleteItem"}
+  with pytest.raises(AssertionError, match="DeleteItem"):
+    ddb.transact_write_items(TransactItems=[delete(1)])
+  del ddb.GRANT
+  ddb.transact_write_items(TransactItems=[delete(i) for i in range(100)])  # at the limit is fine
+  assert ddb.transactions == [[delete(i) for i in range(100)]]
 
 
 def test_the_api_has_no_lambda_client_any_more(h):
@@ -431,25 +492,41 @@ def test_unknown_lastfm_user_is_404_and_not_added(h):
   assert d.ddb.members("g") == ["alice"]
 
 
-def test_the_26th_member_is_refused_before_any_lastfm_call(h):
+def test_the_cap_is_50_since_aoty_161():
+  assert grp.MAX_MEMBERS == 50
+
+
+def test_one_past_the_cap_is_refused_before_any_lastfm_call(h):
   d = deps(h)
-  d.ddb.seed("g", "alice", [f"m{i:02}" for i in range(25)])
-  assert call(h, d, "POST", "groups/g/members", {"username": "late"}) == (409, {"error": "full", "max": 25})
+  d.ddb.seed("g", "alice", [f"m{i:02}" for i in range(grp.MAX_MEMBERS)])
+  assert call(h, d, "POST", "groups/g/members", {"username": "late"}) == (
+    409, {"error": "full", "max": grp.MAX_MEMBERS}
+  )  # fmt: skip
   assert d.lastfm.calls == 0 and d.ddb.guard == {}
 
 
-def test_a_concurrent_add_at_24_cant_push_the_count_past_25(h):
+def test_the_last_place_can_be_filled(h):
   d = deps(h)
-  d.ddb.seed("g", "alice", [f"m{i:02}" for i in range(24)])
+  d.ddb.seed("g", "alice", ["alice"] + [f"m{i:02}" for i in range(grp.MAX_MEMBERS - 2)])
+  known(d.ddb, "last")
+  assert call(h, d, "POST", "groups/g/members", {"username": "last"})[0] == 201
+  assert len(d.ddb.members("g")) == grp.MAX_MEMBERS == d.ddb.meta("g")["member_count"]
+
+
+def test_a_concurrent_add_one_short_of_the_cap_cant_push_the_count_past_it(h):
+  d = deps(h)
+  d.ddb.seed("g", "alice", [f"m{i:02}" for i in range(grp.MAX_MEMBERS - 1)])
   known(d.ddb, "late", "racer")
 
   def racer(ddb):  # another tab's add lands between our read and our transaction
     ddb.groups[(grp.pk("g"), "member#racer")] = {"pk": grp.pk("g"), "sk": "member#racer", "username": "racer"}
-    ddb.groups[(grp.pk("g"), "meta")]["member_count"] = 25
+    ddb.groups[(grp.pk("g"), "meta")]["member_count"] = grp.MAX_MEMBERS
 
   d.ddb.before_transact = racer
-  assert call(h, d, "POST", "groups/g/members", {"username": "late"}) == (409, {"error": "full", "max": 25})
-  assert len(d.ddb.members("g")) == 25 and "late" not in d.ddb.members("g")
+  assert call(h, d, "POST", "groups/g/members", {"username": "late"}) == (
+    409, {"error": "full", "max": grp.MAX_MEMBERS}
+  )  # fmt: skip
+  assert len(d.ddb.members("g")) == grp.MAX_MEMBERS and "late" not in d.ddb.members("g")
 
 
 def test_a_transaction_conflict_is_retried(h):
@@ -550,7 +627,7 @@ def test_the_add_cap_is_counted_before_any_lastfm_call(h):
 def test_cheap_refusals_spend_no_add_allowance(h):
   d = deps(h, max_group_member_adds_per_hour=1)
   d.ddb.seed("g", "alice", ["alice", "bob"])
-  d.ddb.seed("full", "alice", [f"m{i:02}" for i in range(25)])
+  d.ddb.seed("full", "alice", [f"m{i:02}" for i in range(grp.MAX_MEMBERS)])
   call(h, d, "POST", "groups/g/members", {"username": "bob"})  # already a member
   call(h, d, "POST", "groups/full/members", {"username": "late"})  # full
   call(h, d, "POST", "groups/g/members", {"username": "x"}, user="mallory")  # not theirs
@@ -760,6 +837,100 @@ def test_rename_moves_the_group_to_the_new_names_slug(h):
   ]
 
 
+def test_a_full_group_renames_within_dynamodbs_transaction_limit(h):
+  """AOTY-161: one transaction of 2 + 2n items was 102 at 50 members, which DynamoDB refuses. The move is
+  now the metas and the new members (2 + n), then the old members' deletes (n)."""
+  d = deps(h)
+  names = [f"m{i:02}" for i in range(grp.MAX_MEMBERS)]
+  d.ddb.seed("full-house", "m00", names, name="Full House", theme="kamp", theme_set_at=NOW - 50)
+  status, body = call(h, d, "PATCH", "groups/full-house", {"name": "Fuller House"}, user="m00")
+  assert (status, body) == (200, {"id": "fuller-house"})
+  assert d.ddb.meta("full-house") is None and d.ddb.members("full-house") == []
+  assert d.ddb.members("fuller-house") == names
+  meta = d.ddb.meta("fuller-house")
+  assert (meta["member_count"], meta["theme"]) == (grp.MAX_MEMBERS, "kamp")
+  assert [len(t) for t in d.ddb.transactions] == [2 + grp.MAX_MEMBERS, grp.MAX_MEMBERS]
+
+
+def _crash_the_clean_up(ddb):
+  """The rename's second transaction (the old members' deletes) fails, as a Lambda dying there would."""
+  real = ddb.transact_write_items
+
+  def transact(TransactItems):
+    if all("Delete" in op for op in TransactItems) and len(ddb.transactions) >= 1:
+      raise RuntimeError("the clean-up never ran")
+    return real(TransactItems=TransactItems)
+
+  ddb.transact_write_items = transact
+
+
+def _renamed_with_leftovers(h):
+  d = deps(h)
+  names = [f"m{i:02}" for i in range(grp.MAX_MEMBERS)]
+  d.ddb.seed("full-house", "m00", names, name="Full House")
+  known(d.ddb, "bob", *names)
+  _crash_the_clean_up(d.ddb)
+  assert call(h, d, "PATCH", "groups/full-house", {"name": "Fuller House"}, user="m00") == (
+    200, {"id": "fuller-house"}
+  )  # fmt: skip
+  assert d.ddb.meta("full-house") is None and d.ddb.members("full-house") == names  # the leftovers
+  return d, names
+
+
+def test_a_renames_leftover_members_are_not_a_group(h):
+  """AOTY-161: if the clean-up fails, the move still stands, and the old slug's member items count for
+  nothing: no group, no membership."""
+  d, names = _renamed_with_leftovers(h)
+  assert d.ddb.members("fuller-house") == names
+  assert call(h, d, "GET", "groups/full-house", user=None)[0] == 404
+  memberships = call(h, d, "GET", "me/memberships", user="m01")[1]["groups"]
+  assert [g["id"] for g in memberships] == ["fuller-house"]
+  assert groups_store.is_member(d, "fuller-house", "m01") is True
+  assert groups_store.is_member(d, "full-house", "m01") is False  # it read the item alone before
+  assert call(h, d, "POST", "groups/full-house/members", {"username": "bob"}, user="m00")[0] == 404
+
+
+def test_a_create_at_a_renames_old_slug_starts_with_only_its_owner(h):
+  d, _ = _renamed_with_leftovers(h)
+  status, body = call(h, d, "POST", "groups", {"name": "Full House"}, user="bob")
+  assert (status, body["id"]) == (201, "full-house")
+  assert d.ddb.members("full-house") == ["bob"] and d.ddb.meta("full-house")["member_count"] == 1
+  assert len(d.ddb.transactions[-1]) == 2 + grp.MAX_MEMBERS  # meta, owner, the 50 leftovers' deletes
+
+
+def test_control_without_the_sweep_a_create_inherits_the_leftovers(h, monkeypatch):
+  """Positive control for the test above: with _strays answering nothing, the new group's partition
+  holds the old group's members beside its owner (member_count 1, 51 member items)."""
+  d, names = _renamed_with_leftovers(h)
+  monkeypatch.setattr(groups_store, "_strays", lambda deps, slug: [])
+  assert call(h, d, "POST", "groups", {"name": "Full House"}, user="bob")[0] == 201
+  assert d.ddb.members("full-house") == sorted(["bob", *names])
+
+
+def test_a_leftover_owner_item_is_overwritten_by_the_create(h):
+  d, _ = _renamed_with_leftovers(h)
+  status, body = call(h, d, "POST", "groups", {"name": "Full House"}, user="m07")
+  assert (status, body["id"]) == (201, "full-house")
+  assert d.ddb.members("full-house") == ["m07"]
+
+
+def test_a_rename_onto_a_slug_with_leftovers_sweeps_them_first(h):
+  d, _ = _renamed_with_leftovers(h)
+  d.ddb.seed("small", "m00", ["m00", "zed"])
+  out = call(h, d, "PATCH", "groups/small", {"name": "Full House"}, user="m00")
+  assert out == (200, {"id": "full-house"})
+  assert d.ddb.members("full-house") == ["m00", "zed"]
+
+
+def test_control_without_the_sweep_a_rename_inherits_the_leftovers(h, monkeypatch):
+  """Positive control for the test above: with _sweep doing nothing, the moved group gains the leftovers."""
+  d, names = _renamed_with_leftovers(h)
+  d.ddb.seed("small", "m00", ["m00", "zed"])
+  monkeypatch.setattr(groups_store, "_sweep", lambda deps, slug: "clean")
+  assert call(h, d, "PATCH", "groups/small", {"name": "Full House"}, user="m00")[0] == 200
+  assert d.ddb.members("full-house") == sorted({*names, "zed"})
+
+
 def test_rename_to_the_same_slug_changes_only_the_name(h):
   d = deps(h)
   d.ddb.seed("best-group", "alice", ["alice"], name="Best Group")
@@ -964,7 +1135,7 @@ def test_one_members_error_doesnt_stop_the_rest(h):
 
 
 def test_a_full_group_visit_stays_lean(h):
-  """25 members in one request: one batch read of the rows, no per-member re-read or status."""
+  """MAX_MEMBERS (50) in one request: one batch read of the rows, no per-member re-read or status."""
   d = deps(h)
   names = [f"m{i:02d}" for i in range(grp.MAX_MEMBERS)]
   d.ddb.seed("g", "m00", names)

@@ -450,7 +450,7 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   """Steps 2-5 of POST sync (the module docstring), for a name check_new_user accepted, shared
   with a group's member add (AOTY-48) and a group visit (AOTY-55). (status, body). info gets
   "new" (a first sync). lean: no "status" in the body (it costs a re-read and the queue's
-  counters), for a group visit that asks for up to 25 members in one request.
+  counters), for a group visit that asks for up to MAX_MEMBERS (50) in one request.
 
   years (AOTY-117): the listening years to sync, in queue order (api_core.listening_years); the
   default year when None. One year answers as it always has. Several queue one message each, in
@@ -1008,7 +1008,11 @@ def group_get(deps, slug, year=None, all_=False):
   return _response(200, out)
 
 
-GROUP_VISIT_BUDGET_S = 20  # of the api's 30 s: members left over wait for the next claim (AOTY-122)
+# Of the api's 30 s: members left over wait for the next claim (AOTY-122). It's checked before each member,
+# so the worst case is 20 s plus one member in flight (23 sends since release from 2004, about 1 s). A full
+# 50-member visit to 2004/all is 1,150 messages, ~22-46 s at AOTY-122's rate, so some members are deferred
+# (AOTY-161; the load test reports how many).
+GROUP_VISIT_BUDGET_S = 20
 
 
 def group_sync(deps, slug, info, year=None, all_=False):
@@ -1426,7 +1430,7 @@ RETRIES = 4
 
 
 # Past this many years a status read takes whole rows (AOTY-137). The real ceiling is the 4 KB
-# projection expression, about 130 years of placeholders; 25 whole rows stay far under BatchGetItem's
+# projection expression, about 130 years of placeholders; 50 whole rows stay far under BatchGetItem's
 # 16 MB, and unprocessed keys are retried below.
 PROJECT_MAX_YEARS = 8
 
@@ -1434,8 +1438,8 @@ PROJECT_MAX_YEARS = 8
 def _get_users(deps, names, full=False, years=None):
   """{name: row} for the users rows that exist, with the fields groups.window_state and decide_sync
   read for each of `years` (default: the default year), plus registered_year (whole rows when full,
-  for request_sync, or past PROJECT_MAX_YEARS years). BatchGetItem (at most 25 names, under its 100),
-  retrying unprocessed keys. Eventually consistent: a group visit's rows may be a moment old, and
+  for request_sync, or past PROJECT_MAX_YEARS years). BatchGetItem (at most MAX_MEMBERS, 50 names, under
+  its 100), retrying unprocessed keys. Eventually consistent: a group visit's rows may be a moment old, and
   _mark_queued's condition is what stops a double queue."""
   table, found = deps.env["USERS_TABLE"], {}
   if not names:
