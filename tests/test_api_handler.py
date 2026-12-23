@@ -4,6 +4,7 @@ import calendar
 import importlib.util
 import json
 import re
+import threading
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -34,13 +35,28 @@ class ConditionFailed(Exception):
 
 
 class FakeDDB:
-  """The users table. Conditional updates evaluate the handler's condition with Python."""
+  """The users table. Conditional updates evaluate the handler's condition with Python.
+
+  A group visit calls it from several threads (AOTY-174), so each call's read-modify-write runs under
+  one lock, as DynamoDB applies each request atomically. Only the data is locked: a test's delay hook
+  (a barrier, a sleep) belongs outside it, or it would serialize the threads it means to measure."""
 
   def __init__(self, race=None):
+    self.lock = threading.RLock()
     self.rows, self.race = {}, race  # race(rows) runs just before a conditional update
     self.guard = {}  # the guard table: id -> item (plain values)
     self.groups = {}  # the groups table: (pk, sk) -> item (plain values); here only session# cutoffs
     self.hist_race, self.guard_reads = None, []  # AOTY-163: a racing history write; guard reads' consistency
+
+  def get_item(self, TableName, Key, **kw):
+    with self.lock:
+      return self._get_item(TableName, Key, **kw)
+
+  def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
+                  ExpressionAttributeValues=None, ConditionExpression=None, **kw):  # fmt: skip
+    with self.lock:
+      return self._update_item(TableName, Key, UpdateExpression, ExpressionAttributeNames,
+                               ExpressionAttributeValues, ConditionExpression, **kw)  # fmt: skip
 
   def _guard_update(self, Key, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues,
                     ConditionExpression=None, **kw):  # fmt: skip
@@ -74,7 +90,7 @@ class FakeDDB:
     item.setdefault("expires_at", int(v[":exp"]["N"]))
     return {}
 
-  def get_item(self, TableName, Key, **kw):
+  def _get_item(self, TableName, Key, **kw):
     if TableName == "groups":
       item = self.groups.get((Key["pk"]["S"], Key["sk"]["S"]))
       return {"Item": dynamo.to_item(item)} if item else {}
@@ -92,8 +108,8 @@ class FakeDDB:
       item[k] = {"M": dynamo.to_item(row[k])}
     return {"Item": item}
 
-  def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
-                  ExpressionAttributeValues=None, ConditionExpression=None, **kw):  # fmt: skip
+  def _update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
+                   ExpressionAttributeValues=None, ConditionExpression=None, **kw):  # fmt: skip
     if TableName == "guard":
       return self._guard_update(Key, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues,
                                 ConditionExpression)  # fmt: skip
@@ -133,7 +149,11 @@ class FakeDDB:
 
 
 class FakeSQS:
+  """Sends are recorded under a lock (a group visit sends from several threads, AOTY-174). A test's
+  delay hook goes in a subclass before super().send_message, outside the lock."""
+
   def __init__(self, depth=0, fail=False, depths=None):
+    self.lock = threading.Lock()
     self.sent, self.depth, self.fail = [], depth, fail
     self.depths = dict(depths or {})  # per queue URL (AOTY-164); any other queue answers depth
     # The chart queue (AOTY-144): its requests, parsed, and whether sends to it fail.
@@ -146,11 +166,13 @@ class FakeSQS:
       )  # one group; never content-deduped
       if self.chart_fail:
         raise RuntimeError("SQS down")
-      self.chart.append(json.loads(kw["MessageBody"]))
+      with self.lock:
+        self.chart.append(json.loads(kw["MessageBody"]))
       return
     if self.fail:
       raise RuntimeError("SQS down")
-    self.sent.append(kw)
+    with self.lock:
+      self.sent.append(kw)
 
   def get_queue_attributes(self, QueueUrl, AttributeNames):
     return {"Attributes": {"ApproximateNumberOfMessages": str(self.depths.get(QueueUrl, self.depth))}}

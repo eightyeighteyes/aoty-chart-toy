@@ -207,8 +207,8 @@ def test_the_history_report(lt):
   probes = {"loadtest-p1-01": {"started_s": 30, "finished_s": 60, "charted_s": 90},
             "loadtest-p1-02": {"started_s": None, "finished_s": None, "charted_s": None}}  # fmt: skip
   base = {"probes": 2, "charted": 2, "p50_s": 80, "max_s": 100}
-  answers = {"history": 12, "group_visits": {200: 1}, "add": {201: 49}}
-  lt.add_visit_members(answers, {"queued": 31, "members": {"queued": 31, "deferred": 19}, "creating": False})
+  answers = {"history": 12, "add": {201: 49}}
+  lt.record_visit(answers, 200, {"queued": 31, "members": {"queued": 31, "deferred": 19}, "creating": False}, 20.04)
   groups = lt.group_summary(answers, {"built": "3", "coalesced": "47", "slowest_s": "9.5",
                                       "biggest": "50"}, {})  # fmt: skip
   depths = [(t, 3, 1150), (t + dt.timedelta(minutes=40), 0, 0)]
@@ -216,7 +216,10 @@ def test_the_history_report(lt):
   text = lt.history_report(args, depths, probes, base, answers, groups, memory)
   assert "20 history users and 1 groups of 50 since 2004" in text
   assert "| Peak history queue depth | 1150 |" in text and "| History queue drained after | 40 min |" in text
-  assert "| Visit members (deferred = past the visit's budget) | deferred: 19, queued: 31 |" in text
+  assert "| deferred: 19, queued: 31 |" in text and "| History group visits | 200: 1 |" in text
+  # AOTY-174: the visit's seconds, and the verdict on queued == members (the owner counts)
+  assert "| Visit seconds (api limit 30 s) | 20.0 |" in text
+  assert "| Visit verdict | FAIL: queued 31 of 50, slowest visit 20.0 s (" in text
   assert "| History group adds | 201: 49 |" in text and "| Slowest group build | 9.5 s (50 members) |" in text
   assert "| Group builds / coalesced | 3 / 47 (94% saved) |" in text
   assert "| Chart Lambda max memory | 612 of 1769 MB (35%) |" in text
@@ -243,6 +246,69 @@ def test_visit_members_are_summed_over_visits(lt):
   lt.add_visit_members(answers, {"queued": 0, "reason": "cooldown"})  # a refused visit has no tally
   lt.add_visit_members(answers, None)
   assert answers == {"visit_members": {"queued": 3, "deferred": 1, "history_limit": 1}}
+
+
+def test_a_visit_that_timed_out_is_a_result_not_a_crash(lt, monkeypatch):
+  """AOTY-174: a client timeout used to raise out of http() and lose the run. It answers TIMEOUT, the
+  visit is recorded with no tally, and the report still sorts its mixed status codes."""
+  import urllib.error
+
+  def timed_out(req, timeout):
+    raise urllib.error.URLError(TimeoutError("timed out"))
+
+  monkeypatch.setattr(lt.urllib.request, "urlopen", timed_out)
+  assert lt.http("POST", "https://x.invalid/api/groups/g/sync", b"{}") == (lt.TIMEOUT, {})
+
+  def socket_timeout(req, timeout):
+    raise TimeoutError("The read operation timed out")
+
+  monkeypatch.setattr(lt.urllib.request, "urlopen", socket_timeout)
+  assert lt.http("POST", "https://x.invalid/api/groups/g/sync", b"{}") == (lt.TIMEOUT, {})
+
+  def refused(req, timeout):
+    raise urllib.error.URLError(ConnectionRefusedError())
+
+  monkeypatch.setattr(lt.urllib.request, "urlopen", refused)
+  with pytest.raises(urllib.error.URLError):  # anything else still stops the run
+    lt.http("GET", "https://x.invalid/")
+
+  answers = {}
+  lt.record_visit(answers, lt.TIMEOUT, {}, 30.01)
+  lt.record_visit(answers, 504, {"message": "Service Unavailable"}, 30.0)
+  assert answers["group_visits"] == {lt.TIMEOUT: 1, 504: 1}
+  assert answers["visit_members"] == {"no tally": 2} and answers["visit_seconds"] == [30.0, 30.0]
+  args = SimpleNamespace(history=20, since=2004, history_groups=1, history_members=50, probe=0, baseline=False)
+  text = lt.history_report(args, [], {}, None, answers)
+  assert "| History group visits | 504: 1, timeout: 1 |" in text and "no tally: 2" in text
+  assert "| Visit verdict | FAIL: queued 0 of 50, slowest visit 30.0 s" in text
+
+
+def test_the_visit_verdict(lt):
+  """queued == members governs (a missing tally can't pass); then pass <= 20 s, marginal to 25, fail at 25."""
+  args = SimpleNamespace(history_groups=1, history_members=50)
+
+  def verdict(members, seconds):
+    return lt.visit_verdict(args, {"visit_members": members, "visit_seconds": [seconds]})
+
+  assert verdict({"queued": 50}, 9.8)[0] is True and verdict({"queued": 50}, 20.0)[0] is True
+  assert verdict({"queued": 50}, 22.0) == (None, verdict({"queued": 50}, 22.0)[1])
+  assert verdict({"queued": 50}, 22.0)[1].startswith("MARGINAL (re-run once): queued 50 of 50")
+  assert verdict({"queued": 50}, 25.0)[0] is False
+  assert verdict({"queued": 25, "deferred": 25}, 19.0)[0] is False
+  assert verdict({"queued": 50, "no tally": 1}, 5.0)[0] is False
+  assert lt.visit_verdict(args, {})[0] is False  # no visit at all
+
+
+def test_the_visited_window_at_the_end(lt):
+  """AOTY-174's end-to-end check: the group's 2004/all fills (waiting 0) without a second visit."""
+  done = {"ready": 50, "waiting": 0, "unavailable": 0, "total": 50, "complete": [{"year": 2004, "all": True}]}
+  assert lt.window_cell(2004, done) == "ready 50, waiting 0, unavailable 0 of 50; chart complete"
+  part = {"ready": 30, "waiting": 20, "unavailable": 0, "total": 50, "complete": [{"year": 2004, "all": False}]}
+  assert lt.window_cell(2004, part).endswith("waiting 20, unavailable 0 of 50; chart not complete")
+  assert lt.window_cell(2004, {"error": 503}) == "no answer (503)"
+  args = SimpleNamespace(history=20, since=2004, history_groups=1, history_members=50, probe=0, baseline=False)
+  text = lt.history_report(args, [], {}, None, {"window_end": {"loadtest-hg01": done}})
+  assert "| loadtest-hg01 2004/all at the end (pass: waiting 0) | ready 50, waiting 0" in text
 
 
 def test_the_flags(lt):
