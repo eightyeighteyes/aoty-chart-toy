@@ -775,10 +775,12 @@ the set, and its description links here. `alarms` per env: prod `full`, staging 
 (sandbox's deploy role can't write alarms: any branch can use it). `basic` (the DLQs and the uptime
 check) is still a valid value, used by no env.
 
-**Prod has exactly ten** (AOTY-171, AOTY-155's option F1, user decision 2026-12-22), the account's free
-10 alarm units: `dlq-chart`, `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`,
-`chart-backlog`, `api-5xx`, `chart-failures`, `mb-hot-age`. An 11th costs about $0.10 a month, and a
-metric-math alarm bills one unit per inner metric. `tests/test_alarm_set.py` holds each env to the list.
+**Prod has eleven**: F1's ten (AOTY-171, AOTY-155's option F1, user decision 2026-12-22), the account's
+free 10 alarm units: `dlq-chart`, `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`,
+`chart-backlog`, `api-5xx`, `chart-failures`, `mb-hot-age`; plus `dlq-sync-history` (AOTY-164, user
+decision 2026-12-22, option A), the one deliberate 11th, about $0.10 a month. A metric-math alarm bills one
+unit per inner metric, so folding it into `dlq-sync` would have cost the same. `tests/test_alarm_set.py`
+holds each env to the list.
 `alarms` is also the functions' metric tier (`AOTY_METRICS`): `full` writes `ChartFailures` and
 `UptimeFailures`, `basic` `UptimeFailures`, `none` nothing (`common/emf.py`).
 
@@ -792,7 +794,7 @@ What to do, per alarm:
 
 `dlq-sync`, `dlq-sync-history`, `dlq-mb-hot`, `dlq-mb-cold`: a message failed 5 receives. For sync,
 the users row is `error` and the logs (`/aws/lambda/kamp-aoty-<env>-sync`, "sync failed for") say why.
-`dlq-sync-history` (AOTY-164, staging and prod) is a past year's sync: that year's page says it couldn't
+`dlq-sync-history` (AOTY-164, prod only, like every alarm since AOTY-171) is a past year's sync: that year's page says it couldn't
 build, while the user's current year is unaffected. Its DLQ is `kamp-aoty-<env>-sync-history-dlq.fifo`,
 and a redrive goes back to `sync-history.fifo`. Read the message, fix the cause, then redrive or purge:
 

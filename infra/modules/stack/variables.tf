@@ -40,7 +40,7 @@ variable "index_schedule_enabled" {
 variable "alarms" {
   description = <<-EOT
     Which CloudWatch alarms to create (AOTY-27, alarms.tf), all emailing the global kamp-aoty-alerts
-    topic: "full" (prod: AOTY-171's ten), "basic" (DLQs and the uptime check; no env since AOTY-171) or
+    topic: "full" (prod: AOTY-171's ten plus AOTY-164's dlq-sync-history), "basic" (DLQs and the uptime check; no env since AOTY-171) or
     "none" (staging, and sandbox, whose deploy role may not write alarms at all). The first 10 alarms
     in the account are free. It is also the functions' metric tier (AOTY_METRICS, functions.tf): an env
     writes only the metrics its alarms read.

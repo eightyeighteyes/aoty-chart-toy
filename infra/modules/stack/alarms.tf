@@ -1,12 +1,14 @@
 # CloudWatch alarms (AOTY-27). Every one emails the global kamp-aoty-alerts topic (infra/global/
 # alerts.tf; the subscription is made by hand, so no address is in this public repo), on ALARM and
-# on OK. var.alarms picks the set: "full" (prod) is the ten below, "basic" the DLQs and the uptime
+# on OK. var.alarms picks the set: "full" (prod) is the eleven below, "basic" the DLQs and the uptime
 # check (no env uses it since AOTY-171), "none" (staging, sandbox) nothing. Each description links to
 # its runbook entry in infra/README.md, "Alarms".
 #
 # The set is AOTY-155's option F1 (AOTY-171, user decision 2026-12-22): the account's first 10 alarm
-# units are free, so prod keeps exactly ten, the ones that guard real failures users would meet. A
-# metric-math alarm bills one unit per inner metric, so none is left. tests/test_alarm_set.py holds
+# units are free, so prod keeps ten, the ones that guard real failures users would meet, plus one
+# deliberate eleventh: dlq-sync-history (AOTY-164, user decision 2026-12-22, ~$0.10/month), from the DLQ
+# for_each. A metric-math alarm bills one unit per inner metric, so none is left (a combined dlq-sync
+# would have cost the same unit). tests/test_alarm_set.py holds
 # each env to the list, and tests/test_metric_budget.py each metric tier (AOTY_METRICS, functions.tf)
 # to the metrics its alarms read. Removed with F1: staging's six, the Lambda *-errors, the
 # *-recursion-dropped (mb no longer self-invokes; sync's continuations are capped at 20 and end in the
@@ -18,7 +20,7 @@
 #   calls (about 6 h), even with messages in it, and that mustn't read as "resolved".
 # - uptime-silent counts UptimeFailures' samples: every run writes it (0 when fine), so fewer than one
 #   an hour, three hours running, means the schedule or the function stopped (AOTY-171: one uptime metric).
-# - The history sync queue (AOTY-164) has no age alarm (AOTY-123's decision): a long history backlog is
+# - The history sync queue (AOTY-164) has its DLQ alarm (dlq-sync-history) and no age alarm (AOTY-123's decision): a long history backlog is
 #   expected and holds up no one else.
 # - The api's own 503s (busy, paused) are deliberate, so API Gateway's 5xx metric isn't used: a
 #   metric filter on the access log counts 5xx that aren't the api's 503 (api.tf).

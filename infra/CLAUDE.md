@@ -7,12 +7,16 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
 - **One SNS topic for everything**, `kamp-aoty-alerts` in `infra/global/`: every env's alarms,
   the budget, and AOTY-37's stale-index alarms when they come. The email subscription is made by
   hand (`infra/README.md`, "Alerts"): the repo is public, so the address must never be in it.
-- **Ten alarms, all prod (AOTY-171, AOTY-155's option F1, user decision 2026-12-22):** `dlq-chart`,
+- **Ten alarms plus one, all prod (AOTY-171, AOTY-155's option F1, user decision 2026-12-22):** `dlq-chart`,
   `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`, `chart-backlog`, `api-5xx`,
   `chart-failures`, `mb-hot-age`. That's the account's free 10 alarm units; an 11th is ~$0.10/month, and a
   metric-math alarm bills a unit per inner metric (none is left). `tests/test_alarm_set.py` holds each env
   to the list, so **adding an alarm is a cost decision for the user**, and it fails the test until the
   list changes.
+  - **Eleven since AOTY-164 (user decision 2026-12-22, option A):** `dlq-sync-history`, the history sync
+    queue's own DLQ alarm (from the DLQ for_each), is the one deliberate unit past the free ten (~$0.10/month).
+    A combined metric-math `dlq-sync` would have billed the same two units, and a shared DLQ would have lost
+    history's own redrive target.
   - Tiers (`alarms`): prod `full`, staging and sandbox `none`. `basic` (DLQs + uptime) is valid but unused.
     The sandbox deploy role gets **no** alarm writes: any branch can use it.
   - Gone: staging's six, the Lambda `*-errors`, the `*-recursion-dropped`, `sync-queue-age`,
@@ -31,7 +35,7 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
 - **Thresholds come from measurements, not "any wait":** the mb lane's normal (1.5–2.3 albums/s per
   client; 45–61% 503s for one client, 72–78% at 1–8) is now only the dashboard's, since `mb-slow` and
   `mb-throttled` went.
-- **The history sync queue (AOTY-164)** has **no age alarm** (AOTY-123's decision 5). The dashboard has
+- **The history sync queue (AOTY-164)** has its DLQ alarm (`dlq-sync-history`, prod) and **no age alarm** (AOTY-123's decision 5). The dashboard has
   its depth and age (two AWS/SQS metrics, well inside the 50 since AOTY-170's trim) and a "Syncs by
   queue" Logs Insights table (`queue`, `queue_wait_s`).
 - **The DLQ alarms keep their state on missing data.** SQS stops publishing for an untouched queue
@@ -93,7 +97,7 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
     exactly the names its alarms read; an alarm or metric widget naming a metric nothing emits fails, as
     do a query reading a field nothing writes and a new EMF-printing file the harness doesn't run.
   - **Adding an alarm on a new value** means adding its name to `common/emf.TIERS` (and declaring it in
-    its emitter), and the alarm to `tests/test_alarm_set.py`'s list: a user decision past ten.
+    its emitter), and the alarm to `tests/test_alarm_set.py`'s list: a user decision past eleven.
   - Logs Insights queries are checked only by running them (`aws logs start-query`), not by `validate`.
 - **`LastfmCalls` is one field that every function's line carries with its own run's calls**; the
   dashboard sums it across log groups. `Client.calls` is a running total for the warm container, so

@@ -437,7 +437,7 @@ Notes:
 
 Part A of AOTY-123. Runbook and knobs: `infra/README.md`, "Guardrails". User decisions: per IP 3 new
 names an hour asking for a past year, per user 30 history years an hour, `pause_history` refuses a whole
-window, no history-queue alarm, the windows are constants (an hour), not knobs.
+window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), the windows are constants (an hour), not knobs.
 - **History** = any listening year but the default and current ones, not before the user's registration
   (`config.history_years`: those years are empty and free). **Hot years** = the default and current years
   plus the chart's own year (`config.hot_years`).
