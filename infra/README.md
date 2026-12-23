@@ -426,13 +426,14 @@ aws sqs send-message --queue-url "$(aws sqs get-queue-url --queue-name kamp-aoty
 aws s3 cp s3://kamp-aoty-staging-site/toys/aoty-staging/data/users/alice/2026/chart.json -
 ```
 
-**Legacy files (AOTY-126).** Nothing writes or reads the yearless `data/users/<u>/chart.json` and
-`data/groups/<slug>/chart.json` any more. The default chart's legacy `og.html` and `og.png` are still
-written, because kamp-site's bot rewrite of a bare `user/<name>` or `group/<slug>` reads them. To
-delete the leftover chart.json files (harmless, so it's tidying): `tools/delete_legacy_charts.py
---env <env>` (a dry run: check it reports 0 orphans), then again with `--yes` (prod asks for the env
-name typed back). An orphan (no `<default year>/chart.json` beside it) is kept: run
-`tools/rebuild_charts.py --env <env>` first. `--og` waits for kamp-site to stop reading the og files.
+**Legacy files (AOTY-126, AOTY-173).** Nothing writes or reads the yearless `data/users/<u>/chart.json`
+and `data/groups/<slug>/chart.json` any more, nor (since AOTY-173) the yearless `og.html` and `og.png`:
+kamp-site's bot rewrite of a bare `user/<name>` or `group/<slug>` reads the default year's
+`<year>/og.html` (kamp-site #32). To delete the leftovers (harmless, so it's tidying):
+`tools/delete_legacy_charts.py --env <env> --og` (a dry run: check it reports 0 orphans), then again
+with `--yes` (prod asks for the env name typed back). An orphan (no `<default year>/chart.json` beside
+it) is kept: run `tools/rebuild_charts.py --env <env>` first. Leave `--og` off in an env until both the
+release carrying AOTY-173 and kamp-site #32 are deployed there.
 
 Each run logs one EMF line. Its one metric is `ChartFailures` (the `chart-failures` alarm's,
 AOTY-170), declared in prod only (the `full` tier, AOTY-171); `ChartsBuilt`, `ChartsSkipped`, `ChartSeconds`, `CoverLookups`, `LastfmCalls`, `og_failed`

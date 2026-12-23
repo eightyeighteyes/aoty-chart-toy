@@ -1,4 +1,4 @@
-"""Delete the yearless legacy chart.json files from an env's site bucket (AOTY-126).
+"""Delete the yearless legacy chart.json (AOTY-126) and og files (AOTY-173) from an env's site bucket.
 
   .venv/bin/python tools/delete_legacy_charts.py --env staging            # dry run: what would go
   .venv/bin/python tools/delete_legacy_charts.py --env staging --yes      # do it
@@ -11,8 +11,9 @@ every chart lives at <id>/<year>[/all]/chart.json. Leftover legacy files are har
   - Only a legacy file whose default year's chart (<id>/<default year>/chart.json) exists is deleted.
     One without is an **orphan** (a user or group whose rebuild never wrote the per-year chart): it's
     reported and kept. Run tools/rebuild_charts.py for that env, then this again.
-  - --og also deletes the legacy og.html and og.png. Leave it off until kamp-site's bot rewrite of a
-    bare user/<name> or group/<slug> stops reading them (the chart builder still writes them).
+  - --og also deletes the legacy og.html and og.png. Since AOTY-173 the chart builder no longer writes
+    them and kamp-site's bot rewrite of a bare user/<name> or group/<slug> reads the default year's
+    og.html (kamp-site #32), so run it only once both of those are deployed to the env.
   - Dry run unless --yes. In prod, --yes also asks for the env name typed back.
 
 Reads list the site bucket (s3api list-objects-v2); deletes are s3api delete-objects. Admin credentials

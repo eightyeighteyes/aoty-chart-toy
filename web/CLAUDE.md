@@ -696,8 +696,8 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   `user/<name>/<year>[/all]` rewrite to each chart's og.html. **Release order: the toy, then
   `rebuild_charts --env prod`, then kamp-site's merge**, before people share year links: until then prod's
   `aoty.kamp.fm/<Name>/<year>` lands on the intro. People already get the shell on year pages (the `<base>*`
-  behaviour; kamp-site now has a test for it). The bare `user/<name>` keeps the default year's og.html: the legacy `data/users/<u>/og.html`, which
-  the chart builder still writes for it after AOTY-126 dropped the legacy chart.json.
+  behaviour; kamp-site now has a test for it). The bare `user/<name>` goes to the default year's
+  `<year>/og.html` since kamp-site #32, so the chart builder writes no yearless og files (AOTY-173).
 
 ## The year picker (AOTY-120, 2026-12-18)
 
