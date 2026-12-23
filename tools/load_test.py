@@ -2,7 +2,7 @@
 
   .venv/bin/python tools/load_test.py --users 300            # about 15 min with the default rates
   .venv/bin/python tools/load_test.py --users 20 --watch 5   # a quick dry run
-  .venv/bin/python tools/load_test.py --users 0 --groups 10 --members 25   # groups (AOTY-53)
+  .venv/bin/python tools/load_test.py --users 0 --groups 10 --members 50   # groups (AOTY-53, AOTY-161)
   .venv/bin/python scripts/sandbox_reset.py --yes --keep-albums   # afterwards
 
 What it checks: the queue grows while sync concurrency, Last.fm's request rate and spend stay flat.
@@ -22,26 +22,36 @@ What it checks: the queue grows while sync concurrency, Last.fm's request rate a
      values back as they were.
 
 With --groups (AOTY-53), after the users: synthetic owners loadtest-owner-NN each create one group
-loadtest-gNN and add --members members loadtest-gNN-mMM, at --rate requests per second. The owners
+loadtest-gNN and add --members members loadtest-gNN-mMM, at --rate requests per second (the owner is
+member one, so --members 50 makes a full group of 50 and its last add answers 409 full). The owners
 are signed in with cookies minted here from sandbox's own session_key (read from SSM with the same
 admin credentials and sandbox guard), so no deployed code has a fake sign-in. The report adds the
 group answers, and from the chart builder's EMF fields (Logs Insights) its builds of groups against
-the ones coalesced (AOTY-55), the slowest and biggest group build, and the chart and card GB-s.
+the ones coalesced (AOTY-55), the slowest and biggest group build, the chart and card GB-s, and the
+chart Lambda's peak memory (its REPORT lines, AOTY-161).
 
 History and probes (AOTY-164): does a past-years backlog slow a new current-year user down?
 
   .venv/bin/python tools/load_test.py --baseline --users 45      # 5 probes behind 45 plain users: the yardstick
   .venv/bin/python tools/load_test.py --history 20 --since 2004 --history-groups 1 --probe 5
+  # a 50-member group (AOTY-161): its own yardstick, 20 + 50
+  .venv/bin/python tools/load_test.py --baseline --users 70
+  .venv/bin/python tools/load_test.py --history 20 --since 2004 --history-groups 1 --history-members 50 --probe 5
 
-The yardstick's --users matches the history run's current-year syncs (20 + 25 per group = 45), because
-each history user and group member also queues one, and the probes wait behind them. Without them the
-yardstick is the probes alone (--baseline), which a history run can't be fairly measured against.
+The yardstick's --users matches the history run's current-year syncs (20 + --history-members per group,
+control_users), because each history user and group member also queues one, and the probes wait behind
+them. Without them the yardstick is the probes alone (--baseline), which a history run can't be fairly
+measured against.
 
   --history N --since YEAR  N new users loadtest-h<YEAR>-NNNN (every fourth heavy, loadtest-hx...: its
                             years hit Last.fm's row cap and split) each ask for YEAR since release, which
                             queues YEAR..now, the past years on the history queue
-  --history-groups G        G groups of 25 such members, then one visit each to YEAR since release
-                            (25 x the years: 575 messages from 2004)
+  --history-groups G        G groups of such members, then one visit each to YEAR since release
+                            (members x the years: 575 messages from 2004 at 25, 1,150 at 50)
+  --history-members M       a history group's size, owner included (default 25, AOTY-164's; up to 50).
+                            The report adds the visit's members tally (queued, deferred, ...), the
+                            group builds, the slowest one, the chart Lambda's peak memory and when the
+                            history queue drained
   --probe P                 P new current-year users, posted --probe-delay s after the backlog, polled
                             until each has its first chart
   --baseline                probes alone, saved to data/load_test/baseline.json for later runs
@@ -69,6 +79,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "lambdas"))
 
+from common import groups as grp  # noqa: E402
 from common import session  # noqa: E402
 from scripts import sandbox_reset as sb  # noqa: E402
 
@@ -132,8 +143,18 @@ def group_summary(answers, builds, minutes):
   }
 
 
-def group_report(args, summary):
-  """The report's groups section (AOTY-53), or "" for a run without groups."""
+def memory_cell(memory):
+  """The chart Lambda's peak memory against its size, from chart_memory's row (AOTY-161)."""
+  try:
+    used, size = float(memory["max_mb"]), float(memory["size_mb"])
+  except (KeyError, TypeError, ValueError):
+    return "-"
+  return f"{used:.0f} of {size:.0f} MB ({100 * used / size:.0f}%)" if size else f"{used:.0f} MB"
+
+
+def group_report(args, summary, memory=None):
+  """The report's groups section (AOTY-53), or "" for a run without groups. --members counts the adds
+  (the owner is member one), so --members MAX_MEMBERS ends with one 409 full: the deployed cap."""
   if not args.groups:
     return ""
   fmt = lambda d: ", ".join(f"{k}: {v}" for k, v in sorted(d.items())) or "none"  # noqa: E731
@@ -141,7 +162,7 @@ def group_report(args, summary):
   return "\n".join([
     "## Groups",
     "",
-    f"{args.groups} groups of {args.members}, one owner each.",
+    f"{args.groups} groups, one owner each adding {args.members} members.",
     "",
     "| | |",
     "|---|---|",
@@ -151,8 +172,17 @@ def group_report(args, summary):
     f"| Group builds / coalesced | {s['group_builds']} / {s['coalesced']} ({s['coalesced_pct']}% saved) |",
     f"| Slowest group build | {s['slowest_group_s']} s ({s['biggest_group']} members) |",
     f"| Chart builder, card GB-s | {s['chart_gb_s']}, {s['card_gb_s']} |",
+    f"| Chart Lambda max memory | {memory_cell(memory)} |",
     "",
   ])
+
+
+def add_visit_members(answers, body):
+  """Sum a group visit's members tally (queued, deferred, history_limit, ...: AOTY-161's criterion-3
+  number is `deferred`) into answers["visit_members"]."""
+  for word, n in ((body or {}).get("members") or {}).items():
+    by_word = answers.setdefault("visit_members", {})
+    by_word[word] = by_word.get(word, 0) + (n if isinstance(n, int) else 0)
 
 
 def _history_name(since, tail, i):
@@ -165,11 +195,13 @@ def history_names(n, since):
   return [_history_name(since, f"{i:04d}", i) for i in range(1, n + 1)]
 
 
-def history_group_plan(groups, since, members=25):
-  """[(slug, owner, [members])] for the history groups: full groups of history users, with names no
-  other part of the test uses."""
+def history_group_plan(groups, since, size=25):
+  """[(slug, owner, [members])] for the history groups: groups of history users, with names no other
+  part of the test uses. size (--history-members, AOTY-161) counts the owner, who is member one, so each
+  owner adds size - 1 names: 25 is AOTY-164's group exactly (owner + 24; its 25th add was the old cap's
+  409), 50 a full group now. The deployed cap's 409 is the groups run's (--members MAX_MEMBERS)."""
   return [(f"loadtest-hg{g:02d}", f"loadtest-owner-h{g:02d}",
-           [_history_name(since, f"g{g:02d}-m{m:02d}", m) for m in range(1, members + 1)])
+           [_history_name(since, f"g{g:02d}-m{m:02d}", m) for m in range(1, size)])
           for g in range(1, groups + 1)]  # fmt: skip
 
 
@@ -226,14 +258,28 @@ def probe_verdict(baseline, run):
 
 def control_users(args):
   """How many plain current-year users a control baseline needs to match a history run's sync queue:
-  each history user and each history-group member also queues one current-year sync."""
-  return args.history + 25 * args.history_groups
+  each history user and each history-group member also queues one current-year sync, the owner included
+  (a new loadtest name: create queues their sync). --history-members is the group's size, owner included
+  (AOTY-161), so 20 users and one group of 25 is 45 (AOTY-164's), of 50 is 70."""
+  return args.history + args.history_members * args.history_groups
 
 
-def history_report(args, depths, probes, baseline, answers):
+def drained_after(depths):
+  """Minutes from the first sample to the history queue's first empty sample after it held messages, or
+  "not in the watch" (AOTY-161: criterion 3 asks that it drains)."""
+  start, seen = (depths[0][0] if depths else None), False
+  for t, _, h in depths:
+    seen = seen or bool(h)
+    if seen and h == 0:
+      return f"{(t - start).total_seconds() / 60:.0f} min"
+  return "not in the watch" if seen else "-"
+
+
+def history_report(args, depths, probes, baseline, answers, groups=None, memory=None):
   """The report's history section (AOTY-164). depths: [(time, main depth, history depth)]; probes:
   {name: probe_times}; baseline: probe_summary of a --baseline run, or None; answers: {"history": {code:
-  n}, "group_visits": {code: n}}."""
+  n}, "group_visits": {code: n}, "visit_members": {word: n}}. groups: group_summary for the history
+  groups' builds, and memory chart_memory's row (AOTY-161), when the run had history groups."""
   def fmt(v):
     if not isinstance(v, dict):
       return str(v)
@@ -249,15 +295,27 @@ def history_report(args, depths, probes, baseline, answers):
     "",
     ((f"Baseline: {args.probe} probes behind {args.users} plain users, no history." if args.users else
       f"Baseline: {args.probe} probes, no backlog.") if args.baseline else
-     f"{args.history} history users and {args.history_groups} groups of 25 since {args.since}; "
-     f"{args.probe} probes."),  # fmt: skip
+     f"{args.history} history users and {args.history_groups} groups of {args.history_members} since "
+     f"{args.since}; {args.probe} probes."),  # fmt: skip
     "",
     "| | |",
     "|---|---|",
     f"| History POST answers | {fmt(answers.get('history', {}))} |",
     f"| History group visits | {fmt(answers.get('group_visits', {}))} |",
+    f"| Visit members (deferred = past the visit's budget) | {fmt(answers.get('visit_members', {}))} |",
+  ]
+  if groups is not None:
+    g = groups
+    lines += [
+      f"| History group adds | {fmt(g['adds'])} |",
+      f"| Group builds / coalesced | {g['group_builds']} / {g['coalesced']} ({g['coalesced_pct']}% saved) |",
+      f"| Slowest group build | {g['slowest_group_s']} s ({g['biggest_group']} members) |",
+      f"| Chart Lambda max memory | {memory_cell(memory)} |",
+    ]
+  lines += [
     f"| Peak sync queue depth | {max((m for _, m, _ in depths), default=0)} |",
     f"| Peak history queue depth | {max((h or 0 for _, _, h in depths), default=0)} |",
+    f"| History queue drained after | {drained_after(depths)} |",
     f"| Probes charted | {s['charted']} of {s['probes']} |",
     f"| Probe first chart, p50 / max | {cell(s['p50_s'])} / {cell(s['max_s'])} s |",
     f"| Baseline p50 / max | {cell((baseline or {}).get('p50_s'))} / {cell((baseline or {}).get('max_s'))} s |",
@@ -481,6 +539,17 @@ def group_builds(stack, started, ended):
   return rows[0] if rows else {}
 
 
+def chart_memory(stack, started, ended):
+  """{max_mb, size_mb} from the chart Lambda's REPORT lines (AOTY-161: criterion 3's memory check)."""
+  rows = logs_query(
+    f"/aws/lambda/{stack['function_names']['chart']}",
+    'filter @type = "REPORT" | stats max(@maxMemoryUsed / 1000 / 1000) as max_mb, '
+    "max(@memorySize / 1000 / 1000) as size_mb",
+    started, ended,
+  )  # fmt: skip
+  return rows[0] if rows else {}
+
+
 # ---- the run ------------------------------------------------------------------------------
 
 
@@ -495,7 +564,7 @@ def run(args):
   posts, depths, places, answers = {}, [], [], {}
   hdepths, probe_samples, probe_posted = [], {}, {}
   history = history_names(args.history, args.since) if args.history else []
-  hplan = history_group_plan(args.history_groups, args.since) if args.history_groups else []
+  hplan = history_group_plan(args.history_groups, args.since, args.history_members) if args.history_groups else []
   if args.groups or hplan:
     session_cookie(stack, "loadtest-owner-01")  # sign-in set up in sandbox? Fail before changing anything.
   params = raised(args)
@@ -525,6 +594,7 @@ def run(args):
       for slug, _, _ in hplan:
         code, body = http("POST", f"{root}groups/{slug}/sync", window)
         tally(answers, "group_visits", code)
+        add_visit_members(answers, body)
         print(f"  {slug}: visit {code} {body}")
     if probes and (history or hplan or (args.baseline and names)):
       print(f"waiting {args.probe_delay:.0f} s for the backlog to build")
@@ -567,12 +637,15 @@ def run(args):
   out.mkdir(parents=True, exist_ok=True)
   minutes = metrics(stack, started, ended)
   text = report(stack, args, posts, depths, places, minutes, started, ended)
+  builds = group_builds(stack, started, ended) if args.groups or hplan else {}
+  memory = chart_memory(stack, started, ended) if args.groups or hplan else {}
   if args.groups:
-    text += "\n" + group_report(args, group_summary(answers, group_builds(stack, started, ended), minutes))
+    text += "\n" + group_report(args, group_summary(answers, builds, minutes), memory)
   if probes or history or hplan:
     times = {n: probe_times(probe_posted[n], probe_samples[n]) for n in probes}
     baseline = None if args.baseline or not BASELINE.exists() else json.loads(BASELINE.read_text())
-    text += "\n" + history_report(args, hdepths, times, baseline, answers)
+    groups = group_summary(answers, builds, minutes) if hplan else None
+    text += "\n" + history_report(args, hdepths, times, baseline, answers, groups, memory)
     if args.baseline:
       BASELINE.write_text(json.dumps({**probe_summary(list(times.values())), "users": len(names), "run": out.name}, indent=2) + "\n")
       print(f"wrote {BASELINE}")
@@ -586,16 +659,23 @@ def parse_args(argv=None):
   ap.add_argument("--rate", type=float, default=1.5, help="POSTs per second (the POST route allows 2)")
   ap.add_argument("--watch", type=float, default=30, help="minutes to watch the queue drain")
   ap.add_argument("--groups", type=int, default=0, help="synthetic groups to create (AOTY-53)")
-  ap.add_argument("--members", type=int, default=25, help="members per group (25 at most)")
+  ap.add_argument("--members", type=int, default=25,
+                  help=f"members each owner adds, the owner being one already ({grp.MAX_MEMBERS} at most: "
+                       "that many ends with one 409 full, the deployed cap)")  # fmt: skip
   ap.add_argument("--history", type=int, default=0, help="history users, each asking for --since since release")
   ap.add_argument("--since", type=int, default=None, help="the history users' registration and release year")
-  ap.add_argument("--history-groups", type=int, default=0, help="groups of 25 history users, each visited once")
+  ap.add_argument("--history-groups", type=int, default=0,
+                  help="groups of --history-members history users, each visited once")
+  ap.add_argument("--history-members", type=int, default=25,
+                  help=f"a history group's size, owner included (AOTY-161; 25, AOTY-164's, to {grp.MAX_MEMBERS})")
   ap.add_argument("--probe", type=int, default=0, help="new current-year users timed to their first chart")
   ap.add_argument("--probe-delay", type=float, default=60, help="seconds between the backlog and the probes")
   ap.add_argument("--baseline", action="store_true", help="probes alone (5 by default), saved as the baseline")
   args = ap.parse_args(argv)
-  if not 1 <= args.members <= 25 or not 0 <= args.groups <= 99:
-    ap.error("--members is 1-25 (the group cap) and --groups 0-99")
+  if not 1 <= args.members <= grp.MAX_MEMBERS or not 0 <= args.groups <= 99:
+    ap.error(f"--members is 1-{grp.MAX_MEMBERS} (the group cap) and --groups 0-99")
+  if not 2 <= args.history_members <= grp.MAX_MEMBERS:
+    ap.error(f"--history-members is 2-{grp.MAX_MEMBERS}: the owner and at least one member")
   if not 0 <= args.history <= 500 or not 0 <= args.history_groups <= 9 or not 0 <= args.probe <= 25:
     ap.error("--history is 0-500, --history-groups 0-9 and --probe 0-25")
   if args.baseline:
