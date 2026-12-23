@@ -2,6 +2,7 @@
 
 import datetime as dt
 import importlib.util
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -87,6 +88,24 @@ def test_the_group_summary_shows_coalescing(lt):
   assert "| Group builds / coalesced | 40 / 210 (84% saved) |" in text
   assert "| Member add answers | 201: 250 |" in text
   assert lt.group_report(SimpleNamespace(groups=0, members=25), s) == ""
+
+
+def test_the_group_build_query_feeds_the_summary_and_no_alias_hides_its_field(lt, monkeypatch):
+  """AOTY-175: Logs Insights drops a column whose alias equals the field it sums, so the row read 0 / 0."""
+  seen = []
+
+  def fake_query(log_group, query, started, ended, sleep=None):
+    seen.append(query)
+    return [{"charts_built": "722", "built": "610", "coalesced": "2", "slowest_s": "3.17", "biggest": "50"}]
+
+  monkeypatch.setattr(lt, "logs_query", fake_query)
+  t0 = dt.datetime(2026, 12, 23, 15, 0, tzinfo=dt.UTC)
+  row = lt.group_builds({"function_names": {"chart": "chart-fn"}}, t0, t0 + dt.timedelta(minutes=46))
+  s = lt.group_summary({}, row, {})
+  assert (s["group_builds"], s["coalesced"], s["coalesced_pct"], s["member_builds"]) == (610, 2, 0, 112)
+  aliases = re.findall(r"sum\((\w+)\) as (\w+)", seen[0])
+  assert aliases
+  assert [a for a in aliases if a[0] == a[1]] == []
 
 
 def test_a_group_summary_with_no_logs_yet_is_zeros(lt):
