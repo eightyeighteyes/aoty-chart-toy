@@ -271,7 +271,7 @@ not daily totals from paging scrobbles (the story text was revised to match).
     - The pass Queries it after the users (skipping groups `_groups_with` just rebuilt) and runs
       `_rebuild_pending_group`: entries `stale`, or whose keys got an item or count. A landed key in
       `top` rebuilds at once; one only in the cold tail waits until the chart's `read_at` is
-      `GROUP_PENDING_MIN_S` (300 s) old, since a 25-member since-release build is the costliest build
+      `GROUP_PENDING_MIN_S` (300 s) old, since a full group's since-release build is the costliest build
       and the cold tail moves on nearly every mb poke.
     - **It never saves its own copy of the index** (`build_group` reads and saves its own; saving the
       pass's older copy would undo each build's stamps and loop). It only unmarks a group with
@@ -428,7 +428,8 @@ Notes:
   exception, so the Lambda's own `Errors` never sees one.
 - **The load test's owners are signed in with cookies minted locally** from sandbox's
   `session_key` (admin credentials, after `sb.guard`). No deployed code gained a fake sign-in.
-  `--users 0 --groups 10 --members 25`; the report's coalescing comes from the chart line's fields.
+  `--users 0 --groups 10 --members 50` (25 before AOTY-161); the report's coalescing comes from the
+  chart line's fields.
 - New members from a group already went through the new-user checks (`check_new_user`,
   `max_queue_for_new`), and coalescing was AOTY-55's: this story only measures it.
 - Preview: create a group named `too many…` or `paused group…`; add `adds-max1` or `paused-adds1`.
@@ -524,16 +525,16 @@ window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), t
   `username`, because `user` is a reserved word. `by_owner` is sparse, on meta items only, because
   an owner may remove themselves and still owns the group.
 - **The cap holds under concurrency:** every membership change is one `TransactWriteItems` with the
-  meta (`member_count < 25`, owner check). Cancellation reasons (with `ALL_OLD`) say which condition
-  failed; `TransactionConflict` is retried.
-- **Renaming moves the slug** (user decision 2026-11-24): one transaction moves the meta and members
-  to the new pk (at most 52 items, under the 100 limit); the old URL then 404s, and its chart is
-  deleted. The meta's theme moves with it, guarded by `theme_set_at` (AOTY-76, "User themes").
+  meta (`member_count < MAX_MEMBERS`, 50 since AOTY-161, owner check). Cancellation reasons (with
+  `ALL_OLD`) say which condition failed; `TransactionConflict` is retried.
+- **Renaming moves the slug** (user decision 2026-11-24): the old URL then 404s, and its chart is
+  deleted. The meta's theme moves with it, guarded by `theme_set_at` (AOTY-76, "User themes"). Two
+  transactions since AOTY-161 (below, "Group cap 50"): the move, then the old member items' deletes.
 - **Chart deletes go through the chart Lambda** (`{"group", "deleted": true}`), not the api, so the
   Lambda's single concurrency orders them after any build in flight; a delete on a slug that's a
   group again by then rebuilds it instead.
 - **`chart_built_at` is the `chart_requested_at` read before the build**, not its end time;
-  otherwise a member change made during a 25-member build would be skipped.
+  otherwise a member change made during a 50-member build would be skipped.
 - **Member adds reuse POST sync**, split into `check_new_user` (the new-user pause, the per-IP
   limit, `user.getInfo`) and `request_sync` (cooldown, `pause_syncs`, busy, queue). A new member is
   refused before anything is written while new users are paused or the queue is busy. A failed SQS
@@ -543,12 +544,36 @@ window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), t
 - **Migration:** the beta's S3 groups move with `tools/beta_group.py migrate` right after each
   env's deploy; until then their charts serve but don't rebuild.
 
+## Group cap 50 (AOTY-161, 2026-12-23)
+
+- **`common/groups.MAX_MEMBERS` is 50** (was 25), a constant like `NAME_MAX`, no SSM knob. The page's copy
+  (`web/src/groupedit.js`) is kept equal by `tests/test_group_limits.py`. Sync, the chart builder and the mb
+  lane hold no cap: they only have to cope with 50. `WINDOWS_PER_HOUR` stays 3 for every size.
+- **Rename at 50 broke DynamoDB's 100-item transaction limit** (2 + 2n = 102). `groups_store.rename` is now
+  two TransactWriteItems: (1) the new meta, the old meta's guarded delete and the members under the new
+  key (2 + n), which is the move; (2) the old member items' deletes (n). Both authorize as PutItem and
+  DeleteItem, which the api role already had: **no BatchWriteItem, no Terraform change**.
+  - A failed step 2 is logged, not raised (the move stands). The leftovers have no meta: `load` 404s,
+    `member_of` drops them, `is_member` now checks the meta too, and the chart builder's `_member_groups`
+    lists the old slug but `_group_charts` stops at the missing meta (one wasted Query per member sync).
+  - `create` Queries the slug first and deletes leftovers in its own transaction (at most 2 + 50 items: one
+    Query per create), and a rename onto a slug with leftovers sweeps them first, under a ConditionCheck
+    that the slug still has no meta. Otherwise the new group would inherit them.
+  - The tests' fake (`FakeGroupsDDB`) now refuses a transaction over 100 items or touching an item twice,
+    and any groups-table call outside the api role's grant, read from `functions.tf`. Positive control: the
+    rename test fails on the one-transaction code with "TransactWriteItems of 102 items (max 100)".
+- **Load test:** `--members 50` (its 50th add is the deployed cap's 409); `--history-members` (default 25,
+  owner included, AOTY-164's group) for the history run, whose yardstick is `--baseline --users 70` at 50.
+  The history report adds the visit's `deferred` count, the group builds and the chart Lambda's peak memory.
+- Criterion 3's thresholds and results: the PR (slowest group build extrapolated from staging's real logs,
+  peak chart memory under 80%, the visit's `deferred`, the probe verdict, the history queue drain).
+
 ## Group visit sync (AOTY-55, also AOTY-60, 2026-11-24)
 
 - **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per window shown (a page load, or a year
   or window changed in place, AOTY-130). It's
   **public and on in prod** (it's syncs, not edits), so it branches out in `_group_dispatch` before the
-  session check. Each member goes through `request_sync` (`lean=True`: no status re-read, so 25
+  session check. Each member goes through `request_sync` (`lean=True`: no status re-read, so 50
   members fit the api's 30 s). This is also how members who never visit stay fresh (AOTY-60).
 - **Group cooldown** `group_sync_cooldown_seconds` (SSM, 1 h): the meta's `sync_requested_at`,
   claimed with a conditional update. It's given back only when nobody was queued because every send
@@ -615,7 +640,8 @@ window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), t
   for the window with `chart: {year, all, origin: "group"}`: sync's track check covers a since-release year,
   and the chart builder rebuilds only the member's existing charts, **never making a user chart they didn't
   ask for**. Dedup tag `g<year>[a]`. A visit stops starting members after `GROUP_VISIT_BUDGET_S` (20 s,
-  `deferred`): a 25-member visit to 2004/all is 575 messages, about 11-23 s of DynamoDB and SQS calls.
+  `deferred`): a 25-member visit to 2004/all is 575 messages, about 11-23 s of DynamoDB and SQS calls; a
+  50-member one (AOTY-161) is 1,150, ~22-46 s, so some members wait for the window's next claim.
 - **The claim bound** (user decision 2026-12-18): a group claims at most **3 windows an hour, at least 20
   minutes apart** (`common/groups.WINDOWS_PER_HOUR`, `CLAIM_SPACING_S`), each window with its own
   cooldown (`sync_requested_at[_<X>][a]`, 2026 listened keeping the old name). On the meta: `claims` (a
