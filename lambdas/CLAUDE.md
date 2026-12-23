@@ -272,7 +272,7 @@ not daily totals from paging scrobbles (the story text was revised to match).
     (`_write_dump_counts`, `tracks_source: "dump"`, no MusicBrainz request) only onto an item that
     still `needs_tracks` with the same `rg_mbid`; anything else drops the message. A key that also
     has a sync or re-check message in the batch takes the usual path. The free path's time is kept out
-    of `RunSeconds`, which `mb-slow` divides live answers by.
+    of `RunSeconds`, which the dashboard's albums/s divides live answers by (`mb-slow` until AOTY-171).
   - **The pick is `mbmatch.pick_release` itself** over the group's dump releases, shaped like search
     results (the media's `track-count`s summed), so the title and artist tiers, Official, date and
     count tiebreak match the live lane. A release with no counted medium is never picked: a stored 0
@@ -303,20 +303,19 @@ not daily totals from paging scrobbles (the story text was revised to match).
   - An EventBridge Scheduler start every 5 minutes (`schedule.tf`) is outside any chain.
   - Its role has no `lambda:InvokeFunction` and its `Deps` no Lambda client (AOTY-167).
   - Don't set `RecursiveLoop: Allow`: it removes the guard.
-  - The `*-recursion-dropped` prod alarms watch `RecursiveInvocationsDropped`.
+  - The `*-recursion-dropped` alarms went with AOTY-171 (F1); AWS Health still notifies a drop.
   - sync's continuations (sync → SQS → sync, up to 20) are a chain too, and the pokes they send to
     mb and chart carry it.
 - While a run goes, every other start is throttled and retried by Lambda until the 1 h max event
   age. Harmless: each one exits fast on empty queues. The empty check long-polls both queues. So a
   backlog's runs follow each other within about 5 minutes (retry backoff or the next tick).
 - An empty run (most scheduled starts) leaves `RunSeconds` and `AlbumsPerSecond` out of its EMF.
-  Otherwise its ~2 s of polling would drag down `mb-slow`'s albums per second in a light hour.
-- **The lane's metrics are only the six mb-slow and mb-throttled read** (`MbRequests`, `MbThrottled`,
-  `AlbumsResolved`/`Missed`/`Failed`, `RunSeconds`; AOTY-170), and **an empty run declares none**: its
-  zeros, every 5 minutes in every env, were ~82% of the CloudWatch bill. Every other value (`YearWasted`,
-  `IndexErrors`, `MbDeadlineStops`, queue depths, ...) is a plain field under the same name. The chart
-  line's one metric is `ChartFailures`; sync's, the api's sync and group lines and the index build's
-  declare none (see `infra/CLAUDE.md`, "Dashboard and metrics").
+  Otherwise its ~2 s of polling would drag down the dashboard's albums per second in a light hour.
+- **The lane declares no metric** (AOTY-171; AOTY-170 had kept the six `mb-slow` and `mb-throttled` read,
+  and those alarms went with F1). Every value (`MbRequests`, `RunSeconds`, `YearWasted`, `IndexErrors`,
+  `MbDeadlineStops`, queue depths, ...) is a plain field under the same name. The chart line's one metric
+  is `ChartFailures` (prod's `full` tier only); sync's, the api's lines and the index build's declare none
+  (see `infra/CLAUDE.md`, "Monitoring" and "Dashboard and metrics").
 - **Parity (`tools/mb_parity.py`, 2026-11-22 12:15 ET, laptop):** all 1,536 M0 cold-run candidates
   resolved with none failed. Years were the same for all 1,530 that M0's cache had. The other 6 were
   never looked up by M0; the new answers look right. Track counts and types were the same for all
@@ -367,7 +366,8 @@ stop through `pause_syncs` at the api, plus disabling the sync mapping as the ha
 ## Group guardrails (AOTY-53, 2026-11-27)
 
 Runbook: `infra/README.md`, "Guardrails" and "Alarms". User decisions:
-- **New metric names only where an alarm needs one.** `AuthFailures` is the only new metric. Group
+- **New metric names only where an alarm needs one.** `AuthFailures` was the only new metric (a plain
+  field since AOTY-171, when `auth-failures` went). Group
   creates and adds are the api line's `outcome` (`created`, `added`), and group builds are plain
   fields on the chart line (`groups_built`, `groups_coalesced`, `group_seconds_max`,
   `group_members_max`), shown by two free Logs Insights tables on the dashboard.
@@ -386,9 +386,9 @@ Notes:
 - **`AuthFailures` counts only failures of ours** (`api_core.auth_failure`): `unavailable`,
   `bad_name`, and `lastfm_failed` unless the code is a token error (`lastfm.TOKEN_CODES`, 4/14/15).
   A forged callback, a missing state or token, or a made-up token never counts, so a stranger can't
-  trip `auth-failures`. Every auth line carries it, 0 or 1, `api/me` included.
+  inflate it. Every auth line carries it, 0 or 1, `api/me` included.
 - **`chart-failures` alarms on `ChartFailures`**: `_guarded` catches each user or group build's
-  exception, so the `chart-errors` Lambda alarm never sees one.
+  exception, so the Lambda's own `Errors` never sees one.
 - **The load test's owners are signed in with cookies minted locally** from sandbox's
   `session_key` (admin credentials, after `sb.guard`). No deployed code gained a fake sign-in.
   `--users 0 --groups 10 --members 25`; the report's coalescing comes from the chart line's fields.
@@ -428,7 +428,8 @@ window, no history-queue alarm, the windows are constants (an hour), not knobs.
   re-sends of those stores' top 150 still go hot, at most once per `REQUEUE_AFTER` (follow-up).
   `chart_core.hot_keys(…, years=)` skips the same stores, so `pending_top` (users and groups) doesn't wait
   on tops that went cold.
-- **mb:** the plain EMF field `index_only` (answers no live year search made); `mb-slow` unchanged.
+- **mb:** the plain EMF field `index_only` (answers no live year search made); `mb-slow` unchanged (it
+  went with AOTY-171).
 - EMF: the api's sync line gains `history` (0/1) and, on a limit, `wait_s`; outcomes `history_paused`,
   `history_limit`. A group visit's line has outcome `history_paused`.
 - `guardrails.NAMES` is 12, read in chunks of 10; a failed chunk keeps all the last good settings.

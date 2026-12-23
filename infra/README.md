@@ -389,11 +389,9 @@ The sync queues every undated album to `mb-hot`/`mb-cold` and starts the mb Lamb
 aws lambda invoke --function-name kamp-aoty-staging-mb --invocation-type Event --payload '{}' /dev/null
 ```
 
-Each run logs one EMF line (namespace `kamp-aoty`, dimension `Environment`). **Metrics** (only the
-ones `mb-slow` and `mb-throttled` read, AOTY-170): `MbRequests`, `MbThrottled`,
-`AlbumsResolved`/`Missed`/`Failed`, `RunSeconds`. A run that received no messages (most of the
-5-minute starts) declares no metric at all. **Plain fields** (Logs Insights, the dashboard):
-`MbErrors`, `MbRetryAfterSeconds`, `MbDeadlineStops`, `AlbumsAlreadyResolved`, `YearWasted`,
+Each run logs one EMF-shaped line (dimension `Environment`) with **no metric** (AOTY-171: `mb-slow` and
+`mb-throttled`, which read its values, went with F1). **Plain fields** (Logs Insights, the dashboard):
+`MbRequests`, `MbThrottled`, `AlbumsResolved`/`Missed`/`Failed`, `RunSeconds` (busy runs only), `MbErrors`, `MbRetryAfterSeconds`, `MbDeadlineStops`, `AlbumsAlreadyResolved`, `YearWasted`,
 `AlbumsPerSecond`, `HotQueueDepth`, `ColdQueueDepth`, for the release index
 `IndexHits`/`Untrusted`/`Misses`/`Errors`, `IndexAgeHours` (absent with no usable index), `Rechecks`,
 `TracksReused`, `LastfmCalls` (its track-count fallback), and the lowercase counters.
@@ -436,7 +434,7 @@ name typed back). An orphan (no `<default year>/chart.json` beside it) is kept: 
 `tools/rebuild_charts.py --env <env>` first. `--og` waits for kamp-site to stop reading the og files.
 
 Each run logs one EMF line. Its one metric is `ChartFailures` (the `chart-failures` alarm's,
-AOTY-170); `ChartsBuilt`, `ChartsSkipped`, `ChartSeconds`, `CoverLookups`, `LastfmCalls`, `og_failed`
+AOTY-170), declared in prod only (the `full` tier, AOTY-171); `ChartsBuilt`, `ChartsSkipped`, `ChartSeconds`, `CoverLookups`, `LastfmCalls`, `og_failed`
 and the group and cache counters are plain fields.
 
 **Link previews (AOTY-85).** Every build also writes `og.html` beside the chart.json
@@ -453,7 +451,8 @@ SPA. A failed write never fails the build (`og_failed`), and a group's delete re
 arm64) synchronously after each build and restyle. It draws the page's #1 share card and writes
 `og.png` beside og.html, which then shows it (1080 square, `summary_large_image`). When there's no
 card (nothing ranks, text its Latin fonts can't draw, or a failure), og.html keeps the bare cover;
-failures count in the chart builder's `card_failed` field and the prod `card-errors` alarm.
+failures count in the chart builder's `card_failed` field (and the card Lambda's own `Errors`; its
+alarm went with AOTY-171).
 
 - Draw one by hand (the chart's own JSON in, og.png out):
 
@@ -590,7 +589,7 @@ aws ssm delete-parameter --name /kamp-aoty/prod/pause_new_users      # back to t
 ```
 
 A malformed value is ignored (the last good one stays) with an error log and a
-`GuardrailBadValue` metric. An api container that can't read SSM at all treats new users, group
+`GuardrailBadValue` field (a metric until AOTY-171; the dashboard's "Bad guardrail values"). An api container that can't read SSM at all treats new users, group
 writes and history as paused until it can.
 
 New members added to a group go through the same new-user checks as visitors: the per-IP limit,
@@ -730,10 +729,16 @@ field (`started`, `signed_in`, `bad_state`, `no_state`, `lastfm_failed`, `me`, `
 
 Every alarm emails the `kamp-aoty-alerts` topic (`global/alerts.tf`) on ALARM and again on OK.
 The alarm names say which env it is (`kamp-aoty-<env>-<alarm>`). `modules/stack/alarms.tf` has
-the set, and its description links here. `alarms` per env: prod `full`, staging `basic` (the DLQs
-and the uptime check), sandbox `none` (its deploy role can't write alarms: any branch can use it).
-About 24 alarms in prod and 5 in staging; the first 10 in the account are free, the rest about
-$0.10 each a month.
+the set, and its description links here. `alarms` per env: prod `full`, staging and sandbox `none`
+(sandbox's deploy role can't write alarms: any branch can use it). `basic` (the DLQs and the uptime
+check) is still a valid value, used by no env.
+
+**Prod has exactly ten** (AOTY-171, AOTY-155's option F1, user decision 2026-12-22), the account's free
+10 alarm units: `dlq-chart`, `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`,
+`chart-backlog`, `api-5xx`, `chart-failures`, `mb-hot-age`. An 11th costs about $0.10 a month, and a
+metric-math alarm bills one unit per inner metric. `tests/test_alarm_set.py` holds each env to the list.
+`alarms` is also the functions' metric tier (`AOTY_METRICS`): `full` writes `ChartFailures` and
+`UptimeFailures`, `basic` `UptimeFailures`, `none` nothing (`common/emf.py`).
 
 ```sh
 aws cloudwatch describe-alarms --alarm-name-prefix kamp-aoty-prod- --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
@@ -774,75 +779,25 @@ aws lambda invoke --function-name kamp-aoty-prod-uptime /dev/stdout
 
 No uptime run for 3 hours: the `kamp-aoty-<env>-uptime` schedule is off or failing, or the
 function errors before it can report. Check the schedule (`aws scheduler get-schedule --name
-kamp-aoty-prod-uptime`) and the function's log.
-
-### `lambda-errors`
-
-`sync-errors`, `mb-errors`, `chart-errors`, `card-errors` (2+ in an hour), `api-errors` (over 5%
-and 5+ in 15 min). Read the function's log for the stack trace. A failed sync usually shows as
-`retrying` in its users row and comes back by itself; a bad deploy shows on every invocation: roll
-back ("Deploys and releases"). `card-errors` (AOTY-91) never breaks a chart: previews just fall back
-to the bare cover until it's fixed. A crash on start usually means the canvas binary or a font is
-missing from the zip.
-
-### `sync-queue-age`
-
-The oldest queued sync has waited over 4 h: a crowd, more than `max_queue_for_new` was meant to
-allow. Stop new users joining the line with `pause_new_users` (see "Guardrails"); existing users
-keep their charts. If something is broken rather than busy (sync concurrency stuck at 0), use the
-hard stop on the mapping and fix it first.
+kamp-aoty-prod-uptime`) and the function's log. It counts the samples of `UptimeFailures`, which
+every run writes (0 when all is well) even when it crashes (AOTY-171: one uptime metric, so a run
+that writes nothing at all is what trips it). If prod's tier (`AOTY_METRICS`) isn't `full` or
+`basic`, the metric isn't declared and this alarm fires: check the uptime function's environment.
 
 ### `mb-hot-age`
 
 An album users are waiting on has sat in mb-hot over 30 min, so the mb lane isn't draining.
 Check `/aws/lambda/kamp-aoty-<env>-mb` for errors and that the 5-minute `mb-backstop` schedule runs.
-Start it by hand with the invoke in "Syncs: the API, or by hand".
-
-### `mb-throttled`
-
-MusicBrainz refused over 85% of requests for two hours (normal is 45–61% for one client, 72–78% at 1–8 clients). It's MusicBrainz's
-load, not ours (AOTY-10/12), so the lane only slows down. Check `/kamp-aoty/<env>/mb_contact` is still
-set (a placeholder User-Agent can be blocked), then wait. If it lasts days, raise it on the MusicBrainz
-forums.
-
-### `mb-slow`
-
-Under 0.75 albums/s for two hours with at least 50 albums handled (baseline 1.5–2.3 per client; the rate is per client, so a drain after raising `mb_concurrency` can trip it, see the alarm text). Usually
-the same cause as `mb-throttled`. Otherwise look for `MbDeadlineStops` or `IndexErrors` in the mb
-EMF line: a broken index sends every album to live searches (see "Release index").
-
-The alarm's numerator (`AlbumsResolved + AlbumsMissed + AlbumsFailed`) counts index-only answers
-too (trusted hits, AOTY-138's past-year misses and old hits), so a history's cold work can lift the
-rate it sees. The live rate takes them out with the mb line's plain field `index_only` (AOTY-163):
-
-```
-fields AlbumsResolved + AlbumsMissed + AlbumsFailed - index_only as live, RunSeconds
-| filter ispresent(RunSeconds) and ispresent(index_only)
-| stats sum(live) / sum(RunSeconds) as live_per_s by bin(1h)
-```
-
-The alarm and its 0.75 threshold are unchanged.
-
-### `lastfm-errors`
-
-20 or more Last.fm calls failed after their retries in 15 min (`LastfmErrors`, emitted by
-`common/lastfm.py`; the log line has `method`, `code` and `function`). Code 29 means we're rate
-limited: lower `sync_concurrency` or pause syncs (`pause_syncs`). 10 or 26 means the API key was
-revoked or suspended: rotate `/kamp-aoty/<env>/lastfm_api_key`. Codes 8, 11, 16 or `net` mean
-Last.fm is having trouble: wait, and pause syncs if it lasts.
+Start it by hand with the invoke in "Syncs: the API, or by hand". If the lane runs but slowly, the
+dashboard's albums/s and 503 share say why (see "Without an alarm" below).
 
 ### `api-5xx`
 
 The api answered 5+ server errors in each of two 5-minute windows, not counting its deliberate
 503s (busy, paused). The access log (`/aws/apigateway/kamp-aoty-<env>-api`) has `status` and
-`error`; a timeout or crash in the api Lambda shows there with an integration error. Then see
-`lambda-errors`.
-
-### `guardrail-bad-value`
-
-A guardrail parameter under `/kamp-aoty/<env>/` doesn't parse. The api ignores it and keeps the
-last good value, so a typo can't silently un-pause anything. Its error log names the parameter;
-fix it with `put-parameter --overwrite` or delete it (back to the default). See "Guardrails".
+`error`; a timeout or crash in the api Lambda shows there with an integration error. Then read the
+api Lambda's log (`/aws/lambda/kamp-aoty-<env>-api`) for the stack trace; a bad deploy shows on every
+invocation: roll back ("Deploys and releases").
 
 ### `chart-backlog`
 
@@ -852,58 +807,64 @@ up builds; nothing is dropped, they wait their turn (a request whose run fails t
 `dlq-chart`). The dashboard's "Chart backlog" shows age and depth. If it keeps happening, slow the syncs
 down (`pause_new_users`) until the line clears. See "Chart queue".
 
-### `auth-failures`
-
-Sign-in failed 5+ times in 15 minutes for a reason on our side (`AuthFailures`, AOTY-53): the
-session keys or `lastfm_api_secret` unreadable (`auth: unavailable`, also on `api/me`), Last.fm's
-`auth.getSession` failing with anything but a token error (`lastfm_failed`), or Last.fm naming a
-user we'd refuse (`bad_name`). Forged callbacks and made-up tokens never count, so a stranger
-can't trip it. The dashboard's "Group writes and sign-ins" table shows which. For `unavailable`,
-check `/kamp-aoty/<env>/session_key` and `lastfm_api_secret` exist ("Sign-in"); for
-`lastfm_failed`, the api log's "auth.getSession failed" line has the code (see `lastfm-errors`).
-
 ### `chart-failures`
 
 3+ chart builds failed in an hour (`ChartFailures`, users' or groups'). The chart builder catches
-each failure so the others still build, so `chart-errors` doesn't see these. Its log
+each failure so the others still build, so the Lambda's own errors don't show them. Its log
 (`/aws/lambda/kamp-aoty-<env>-chart`, "chart build failed for") has the trace, named by a user's
 hash or a group's slug. A user's chart is rebuilt at their next sync, a group's at its next change
 or member sync; rebuild by hand with `tools/rebuild_charts.py` once fixed.
 
-### `recursion-dropped`
+### Without an alarm (AOTY-171)
 
-`sync-recursion-dropped`, `mb-recursion-dropped`, `chart-recursion-dropped`: Lambda's recursive
-loop detection stopped an invocation, because the request chain it was in reached about 16 hops
-(Lambda → Lambda, or through SQS). AWS Health also sends an
-`AWS_LAMBDA_RUNAWAY_TERMINATION_NOTIFICATION` (readable only in the Health console).
+These had alarms until F1 removed them: staging's six, `sync-`/`mb-`/`chart-`/`card-errors`, the three
+`*-recursion-dropped`, `sync-queue-age`, `lastfm-errors`, `guardrail-bad-value`, `auth-failures`,
+`api-errors`, `mb-slow` and `mb-throttled`. Their values are plain EMF fields now, on the dashboard:
 
-- **mb:** it shouldn't happen any more. The lane used to invoke itself when it ran out of time,
-  and a large backlog chained more than 16 runs (AOTY-58). Now the 5-minute schedule starts each
-  next run. Check that the deployed code is current: an old build still self-invokes.
-- **sync:** a long first sync continues in fresh messages (AOTY-46, up to 20), sync → SQS → sync,
-  all one chain. The sync worker's pokes to mb and chart carry it too, so a deep continuation can
-  also show as an mb or chart drop. A dropped sync continuation re-receives its message; a
-  dropped mb start is covered by the schedule; a dropped chart build is redone by the next poke
-from mb (pending albums) or the user's next sync.
+- **The mb lane** ("Albums answered per second", "MusicBrainz 503 share"): normal is 1.5–2.3 albums/s per
+  client and 45–78% refused. A high 503 share is MusicBrainz's load, not ours (AOTY-10/12): check
+  `/kamp-aoty/<env>/mb_contact` is set (a placeholder User-Agent can be blocked), then wait. A slow lane
+  with a normal 503 share: look for `MbDeadlineStops` or `IndexErrors` (a broken index sends every album
+  to live searches, see "Release index"). The rate counts index-only answers too; the live rate takes
+  out the plain field `index_only` (AOTY-163):
 
-Don't fix it with `put-function-recursion-config --recursive-loop Allow`: that removes the guard
-against a real runaway.
+  ```
+  fields AlbumsResolved + AlbumsMissed + AlbumsFailed - index_only as live, RunSeconds
+  | filter ispresent(RunSeconds) and ispresent(index_only)
+  | stats sum(live) / sum(RunSeconds) as live_per_s by bin(1h)
+  ```
+- **Last.fm failed calls** (`LastfmErrors`, `common/lastfm.py`; the line has `method`, `code`,
+  `function`): 29 is a rate limit (lower `sync_concurrency` or `pause_syncs`); 10 or 26 a revoked or
+  suspended key (rotate `/kamp-aoty/<env>/lastfm_api_key`); 8, 11, 16 or `net` Last.fm's trouble (wait).
+- **Bad guardrail values** (`GuardrailBadValue`): the api's ERROR line names the parameter; fix it with
+  `put-parameter --overwrite` or delete it. See "Guardrails".
+- **Sign-in failures of ours** (`AuthFailures` in "Group writes and sign-ins"): `unavailable` means the
+  session keys or `lastfm_api_secret` are unreadable ("Sign-in"); `lastfm_failed`'s code is in the api's
+  "auth.getSession failed" line.
+- **Lambda errors**: AWS's `Errors` per function, and each function's log. A failed sync shows as
+  `retrying` on its users row and comes back by itself; `card` failures never break a chart.
+- **Recursive loop drops**: mb no longer self-invokes (AOTY-58), and sync's continuations stop at 20
+  and end in the DLQ (`dlq-sync`). AWS Health still sends `AWS_LAMBDA_RUNAWAY_TERMINATION_NOTIFICATION`.
+  Never set `--recursive-loop Allow`.
+- **The sync queue's age**: the dashboard's "Sync queue" (the 4 h line); `pause_new_users` shortens it.
 
 ## Dashboard (AOTY-41)
 
 `kamp-aoty-<env>-dashboard` in CloudWatch (`modules/stack/dashboard.tf`), one per env, in six
 rows: the mb lane, the release index, charts, syncs and the queue, the API and guardrails, and
-Last.fm. Throughput is shown against the AOTY-12 baseline (1.5–2.3 albums/s), and the alarm
-thresholds are drawn as lines. Two Logs Insights tables break down sync and sync-request
+Last.fm. Throughput's AOTY-12 baseline (1.5–2.3 albums/s) is in its title, and the chart backlog's
+alarm threshold is drawn as a line. Two Logs Insights tables break down sync and sync-request
 outcomes.
 
-- **Metric widgets show only alarmed names (AOTY-170):** albums/s, the 503 share, server errors and
-  guardrails, Last.fm failed calls, plus AWS's own (SQS, Lambda, API Gateway; mb queue depth is SQS's
-  `ApproximateNumberOfMessagesVisible`). Every other value (deadline stops, index age and use, the index
-  build, chart builds and seconds, syncs, sync requests, Last.fm calls) is a Logs Insights widget over
-  the same EMF field. An empty mb run writes no metric, so the albums/s and 503 lines have gaps, not
-  zeros, in quiet hours. `tests/test_metric_budget.py` fails if a metric an alarm or widget reads stops
-  being emitted, if a query reads a field nothing writes, or if a name no alarm reads is declared.
+- **No kamp-aoty metric widget (AOTY-170, AOTY-171):** metric widgets are AWS's own (SQS, Lambda, API
+  Gateway; mb queue depth is SQS's `ApproximateNumberOfMessagesVisible`). Every kamp-aoty value (albums/s,
+  the 503 share, deadline stops, index age and use, the index build, chart builds and seconds, syncs, sync
+  requests, server errors, Last.fm calls and failed calls, bad guardrail values) is a Logs Insights widget
+  over its EMF field, so every env's dashboard works whatever its metric tier. Server errors come from the
+  access log by the `api-5xx` filter's rule. An empty mb run has no `RunSeconds`, so the albums/s and 503
+  lines have gaps in quiet hours. `tests/test_metric_budget.py` fails if a metric an alarm or widget reads
+  stops being emitted, if a query reads a field nothing writes, or if a tier declares a name its alarms
+  don't read.
 
 - **Visits (AOTY-64):** a row counting page loads from the API access log, which ad blockers can't
   hide the way they hide GA. A user or group page load is one POST to its `…/sync`. The row has
@@ -920,7 +881,8 @@ outcomes.
 - **Last.fm calls:** `LastfmCalls` is a plain field every function's line carries with its own run's
   calls; one Logs Insights widget sums it across the mb, chart, sync and api log groups. It's lumpy: a
   sync's calls land in the minute it finishes. In sandbox it includes the load-test fake, which also
-  emits the metric `FakeLastfmCalls` per call for `tools/load_test.py`.
+  emits the metric `FakeLastfmCalls` per call for `tools/load_test.py` (the load test sets sandbox's
+  `AOTY_METRICS` to `full` for its run, then back to `none`).
 - **API Gateway** is per stage, not per route: per-route metrics need detailed metrics, which
   are billed, and the routes are only GET, POST and `$default`. Its 5xx include the api's
   deliberate busy/paused 503s; `ApiServerErrors-prod` (prod only, `api.tf`) leaves them out.

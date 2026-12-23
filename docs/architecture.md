@@ -130,7 +130,7 @@ flowchart LR
   uptime -- "shell, api/health,<br/>a known chart.json" --> kamp(["kamp.fm (CloudFront)"])
   lambdas["api, sync, mb, chart,<br/>uptime Lambdas"] -- "EMF log lines<br/>(namespace kamp-aoty)" --> cw["CloudWatch metrics"]
   aws["SQS, Lambda metrics;<br/>API access-log filter"] --> cw
-  cw --> alarms["alarms per env<br/>(prod full, staging basic)"]
+  cw --> alarms["alarms per env<br/>(prod: the free ten, AOTY-171;<br/>staging, sandbox: none)"]
   alarms --> topic["SNS kamp-aoty-alerts<br/>(global, one for all envs)"]
   budget["AWS Budget $40/month<br/>(account-wide)"] --> topic
   topic --> email(["owner's email<br/>(subscribed by hand)"])
