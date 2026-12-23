@@ -7,6 +7,7 @@ The race between real concurrent transactions is checked in sandbox (the PR's ma
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import api_core
@@ -78,8 +79,34 @@ CONDITIONS = {
 }  # fmt: skip
 
 
+FUNCTIONS_TF = Path(__file__).resolve().parent.parent / "infra" / "modules" / "stack" / "functions.tf"
+
+
+def api_groups_grant():
+  """The api role's DynamoDB actions on the groups table, read from functions.tf (AOTY-161): the
+  statement after the "Groups (AOTY-48)" comment. The fake refuses any call outside it, as IAM would."""
+  text = FUNCTIONS_TF.read_text()
+  start = text.index("# Groups (AOTY-48).")
+  block = text[start : text.index("resources", start)]
+  return set(re.findall(r'"dynamodb:(\w+)"', block))
+
+
+# TransactWriteItems has no IAM action: each item authorizes as its own kind (functions.tf says so too).
+TRANSACT_ACTIONS = {"Put": "PutItem", "Update": "UpdateItem", "Delete": "DeleteItem",
+                    "ConditionCheck": "ConditionCheckItem"}  # fmt: skip
+TRANSACT_MAX = 100  # DynamoDB's TransactWriteItems limit
+
+
 class FakeGroupsDDB(FakeDDB):
-  """The users and guard tables (FakeDDB), plus the groups table: (pk, sk) -> plain item."""
+  """The users and guard tables (FakeDDB), plus the groups table: (pk, sk) -> plain item.
+
+  It holds the groups table to DynamoDB's real limits (AOTY-161): at most 100 items per transaction,
+  never the same item twice in one, and only the actions the api role is granted there."""
+
+  GRANT = api_groups_grant()
+
+  def _granted(self, action):
+    assert action in self.GRANT, f"the api role has no dynamodb:{action} on the groups table"
 
   def __init__(self, **kw):
     super().__init__(**kw)
@@ -122,7 +149,17 @@ class FakeGroupsDDB(FakeDDB):
       item[names.get(field, field)] = values[value]
 
   # -- the DynamoDB calls the handler makes on the groups table
+  @classmethod
+  def _op_key(cls, spec):
+    return cls._k(spec["Key"]) if "Key" in spec else (spec["Item"]["pk"]["S"], spec["Item"]["sk"]["S"])
+
   def transact_write_items(self, TransactItems):
+    # DynamoDB validates the request before it looks at any item: a ValidationException, never a partial write.
+    assert len(TransactItems) <= TRANSACT_MAX, f"TransactWriteItems of {len(TransactItems)} items (max 100)"
+    keys = [self._op_key(next(iter(op.values()))) for op in TransactItems]
+    assert len(keys) == len(set(keys)), "a transaction can't touch the same item twice"
+    for op in TransactItems:
+      self._granted(TRANSACT_ACTIONS[next(iter(op))])
     self.transactions.append(TransactItems)
     if self.before_transact:
       hook, self.before_transact = self.before_transact, None
@@ -130,12 +167,11 @@ class FakeGroupsDDB(FakeDDB):
     if self.conflicts:
       self.conflicts -= 1
       raise Cancelled([{"Code": "TransactionConflict"} for _ in TransactItems])
-    assert len(TransactItems) <= 100
     reasons, plans = [], []
     for op in TransactItems:
       ((kind, spec),) = op.items()
       assert spec["TableName"] == "groups"
-      key = self._k(spec["Key"]) if "Key" in spec else (spec["Item"]["pk"]["S"], spec["Item"]["sk"]["S"])
+      key = self._op_key(spec)
       current = self.groups.get(key)
       values = dynamo.from_item(spec.get("ExpressionAttributeValues") or {})
       ok = CONDITIONS[spec.get("ConditionExpression")](current, values)
@@ -158,6 +194,7 @@ class FakeGroupsDDB(FakeDDB):
   def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, IndexName=None,
             ExpressionAttributeNames=None, **kw):  # fmt: skip
     assert TableName == "groups"
+    self._granted("Query")
     v = dynamo.from_item(ExpressionAttributeValues)
     if IndexName == "by_owner":
       assert KeyConditionExpression == "#o = :o"
@@ -174,6 +211,7 @@ class FakeGroupsDDB(FakeDDB):
 
   def get_item(self, TableName, Key, **kw):
     if TableName == "groups":
+      self._granted("GetItem")
       item = self.groups.get(self._k(Key))
       return {"Item": dynamo.to_item(item)} if item else {}
     return super().get_item(TableName, Key, **kw)
@@ -183,6 +221,7 @@ class FakeGroupsDDB(FakeDDB):
     if TableName != "groups":
       return super().update_item(TableName, Key, UpdateExpression, ExpressionAttributeNames,
                                  ExpressionAttributeValues, ConditionExpression, **kw)  # fmt: skip
+    self._granted("UpdateItem")
     key, values = self._k(Key), dynamo.from_item(ExpressionAttributeValues or {})
     current = self.groups.get(key)
     if not CONDITIONS[ConditionExpression](current, values):
@@ -201,6 +240,7 @@ class FakeGroupsDDB(FakeDDB):
     ((table, req),) = RequestItems.items()
     assert len(req["Keys"]) <= 100
     if table == "groups":  # the metas of a member's groups (AOTY-49)
+      self._granted("BatchGetItem")
       self.group_batches.append(len(req["Keys"]))
       keys = [self._k(k) for k in req["Keys"]]
       if self.unprocessed:
@@ -232,6 +272,25 @@ def deps(h, ddb=None, sqs=None, fm=None, env=None, auth=None, chart_fail=False, 
                 lastfm_client=fm or FakeLastfm(), clock=lambda: NOW, settings=lambda: s,
                 auth_secrets=lambda: ({"session_key": KEY} if auth is None else auth),
                 sleep=lambda s: None)  # fmt: skip
+
+
+def test_the_fake_holds_the_groups_table_to_the_roles_grant_and_dynamodbs_limits():
+  """AOTY-161: a write path the fake allows must be one DynamoDB and the api role allow."""
+  assert FakeGroupsDDB.GRANT == {"GetItem", "Query", "PutItem", "UpdateItem", "DeleteItem",
+                                 "ConditionCheckItem", "BatchGetItem"}  # fmt: skip
+  ddb = FakeGroupsDDB()
+  assert not hasattr(ddb, "batch_write_item")  # not granted: BatchWriteItem would be AccessDenied
+  delete = lambda i: {"Delete": {"TableName": "groups", "Key": groups_store._key("g", f"member#m{i}")}}  # noqa: E731
+  with pytest.raises(AssertionError, match="max 100"):
+    ddb.transact_write_items(TransactItems=[delete(i) for i in range(101)])
+  with pytest.raises(AssertionError, match="same item twice"):
+    ddb.transact_write_items(TransactItems=[delete(1), delete(1)])
+  ddb.GRANT = FakeGroupsDDB.GRANT - {"DeleteItem"}
+  with pytest.raises(AssertionError, match="DeleteItem"):
+    ddb.transact_write_items(TransactItems=[delete(1)])
+  del ddb.GRANT
+  ddb.transact_write_items(TransactItems=[delete(i) for i in range(100)])  # at the limit is fine
+  assert ddb.transactions == [[delete(i) for i in range(100)]]
 
 
 def test_the_api_has_no_lambda_client_any_more(h):
