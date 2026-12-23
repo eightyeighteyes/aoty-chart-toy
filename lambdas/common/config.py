@@ -10,6 +10,9 @@ import time
 #     January people share their year-end chart, and the new year has almost no plays.
 #   - The earliest is FIRST_YEAR (the phonograph), or a user's earliest_year once known.
 FIRST_YEAR = 1877
+# The first year anyone could scrobble (Last.fm/Audioscrobbler, 2002): no registration is earlier, so a
+# history limit counts from it when a user's registered_year isn't known yet (AOTY-163, option A).
+FIRST_SCROBBLE_YEAR = 2002
 DEFAULT_YEAR_GRACE = (2, 1)  # (month, day) the default year turns over, 00:00 UTC
 
 

@@ -42,6 +42,7 @@ from urllib.parse import parse_qsl, unquote, urlencode
 from common import backgrounds, themes
 from common import yearfields as yf
 from common.config import (
+  FIRST_SCROBBLE_YEAR,
   current_year,
   default_year,
   history_years,
@@ -287,9 +288,11 @@ def history_key(name, hour):
 def history_cost(row, years, now):
   """The history years among `years` this request would spend the user's hourly allowance on
   (AOTY-163): not the default or current year, not before registration, never synced to the end
-  (no sync_finished_at: settled years cost no Last.fm call), and not queued or running already."""
+  (no sync_finished_at: settled years cost no Last.fm call), and not queued or running already.
+  An unknown registration counts from FIRST_SCROBBLE_YEAR (user decision, option A): an older row
+  without registered_year would otherwise count from the window's year and never fit."""
   out = []
-  for y in history_years(years, now, row.get("registered_year")):
+  for y in history_years(years, now, row.get("registered_year") or FIRST_SCROBBLE_YEAR):
     mine = yf.view(row, y)
     if not mine.get("sync_finished_at") and not _running(mine, now):
       out.append(y)
