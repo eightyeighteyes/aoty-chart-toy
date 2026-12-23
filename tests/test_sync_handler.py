@@ -1244,8 +1244,8 @@ def test_the_metric_line_names_the_queue_and_the_wait(h, capsys, monkeypatch):
   hist, main = _emf_lines(capsys)
   assert hist["queue"] == "history" and hist["queue_wait_s"] == 125
   assert main["queue"] == "sync" and "queue_wait_s" not in main  # no SentTimestamp, no wait
-  names = [m["Name"] for m in hist["_aws"]["CloudWatchMetrics"][0]["Metrics"]]
-  assert names == ["SyncsDone", "SyncFailures", "LastfmCalls"]  # plain fields, no new metric
+  # Plain fields, no metric: no alarm reads sync's line, so it has no _aws block (AOTY-170).
+  assert "_aws" not in hist and "_aws" not in main
 
 
 def test_a_history_sync_running_beside_the_users_first_sync_leaves_the_shared_fields_alone(h):
