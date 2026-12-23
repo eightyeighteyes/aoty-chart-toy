@@ -27,10 +27,10 @@ ENV = {
   "BASE_PATH": "/toys/aoty-test/",
   "PUBLIC_ORIGIN": "https://kamp.fm",
 }
-# The default year's (NOW is in 2026) chart: there's no yearless chart.json since AOTY-126. Its link
-# preview page is still also written at the legacy og.html, which kamp-site's bare-path bots read.
+# The default year's (NOW is in 2026) chart and its link preview page: nothing yearless is written (no
+# chart.json since AOTY-126, no og.html or og.png since AOTY-173; kamp-site's bare-path bots read these).
 CHART = ("site", "toys/aoty-test/data/users/alice/2026/chart.json")
-OG = ("site", "toys/aoty-test/data/users/alice/og.html")
+OG = ("site", "toys/aoty-test/data/users/alice/2026/og.html")
 LEGACY_CHART = ("site", "toys/aoty-test/data/users/alice/chart.json")  # never written (AOTY-126)
 OG_META = {"ContentType": "text/html; charset=utf-8", "CacheControl": "max-age=300"}
 PENDING = ("store", "users/alice/2026/chart_pending.json")
@@ -297,7 +297,8 @@ def test_a_build_writes_the_link_preview_page_beside_the_chart(h, world):
   assert s3.meta[OG] == OG_META
   assert '<meta property="og:title" content="AliCe&#x27;s albums of the year 2026">' in page
   assert '<meta property="og:description" content="#1 so far: Known by A">' in page
-  assert '<meta property="og:url" content="https://kamp.fm/toys/aoty-test/user/AliCe">' in page
+  # The per-year page's canonical URL, which a bare user/<name> link's bot now gets too (AOTY-173).
+  assert '<meta property="og:url" content="https://kamp.fm/toys/aoty-test/user/AliCe/2026">' in page
 
 
 def test_an_empty_first_chart_still_gets_a_preview_page(h):
@@ -330,7 +331,7 @@ def test_a_failed_preview_write_never_fails_the_build(h, world, capsys):
 
 # ---- preview cards (AOTY-91) ----------------------------------------------------------------
 
-PNG = ("site", "toys/aoty-test/data/users/alice/og.png")
+PNG = ("site", "toys/aoty-test/data/users/alice/2026/og.png")
 
 
 class FakeCardLambda:
@@ -887,7 +888,7 @@ def test_chart_plays_is_the_same_sum_sync_reports(h, world):
 
 GROUP = "the-server"  # a slug, as common/groups.py makes
 GROUP_CHART = ("site", f"toys/aoty-test/data/groups/{GROUP}/2026/chart.json")  # no yearless one (AOTY-126)
-GROUP_OG = ("site", f"toys/aoty-test/data/groups/{GROUP}/og.html")
+GROUP_OG = ("site", f"toys/aoty-test/data/groups/{GROUP}/2026/og.html")  # nor a yearless one (AOTY-173)
 
 
 def group_world(**meta):
@@ -927,7 +928,7 @@ def test_a_group_event_writes_the_group_chart_with_m0s_rules(h):
   assert s3.meta[GROUP_OG] == OG_META
   assert '<meta property="og:title" content="the server · albums of the year 2026">' in page
   assert '<meta property="og:description" content="#1 so far: Shared by A">' in page
-  assert f'<meta property="og:url" content="https://kamp.fm/toys/aoty-test/group/{GROUP}">' in page
+  assert f'<meta property="og:url" content="https://kamp.fm/toys/aoty-test/group/{GROUP}/2026">' in page
 
 
 def test_a_members_sync_rebuilds_their_groups(h):
@@ -1152,13 +1153,14 @@ def test_an_event_with_no_year_builds_the_default_years_chart(h, clock, year):
   ddb.users["alice"] = {"username": "alice"}
   assert h.handler({"username": "alice"}, None, Deps(s3, ddb, clock=clock))["built"] == 1
   assert s3.json(path(year))["year"] == year
-  # An event's own year wins over the default, at its own path (AOTY-119); the legacy og.html stays
-  # the default year's.
+  # An event's own year wins over the default, at its own path (AOTY-119); the default year's og.html
+  # (what kamp-site's bare-path bots read, AOTY-173) stays the default year's.
   s3.put_store({("A", "Known"): 9}, year=2020)
   ddb.add_album("A", "Known", year=2020)
   h.handler({"username": "alice", "year": 2020}, None, Deps(s3, ddb, clock=clock))
   assert s3.json(path(2020))["year"] == 2020
-  assert f"albums of the year {year}" in s3.objects[OG].decode()
+  assert f"albums of the year {year}" in s3.objects[path(year, name="og.html")].decode()
+  assert "albums of the year 2020" in s3.objects[path(2020, name="og.html")].decode()
 
 
 def test_a_build_keeps_the_earliest_dated_year_on_the_row_and_in_the_chart(h, world):
@@ -1426,7 +1428,7 @@ def test_group_charts_for_a_year_and_since_release_sum_the_right_years(h):
   assert plays(since, "Y") == {"alice": 33, "bob": 2} and "Now" not in _names(since, "album")
   assert (listened["all"], since["all"], since["year"]) == (False, True, 2020)
   assert f"/group/{GROUP}/2020/all" in s3.objects[gpath(2020, True, "og.html")].decode()
-  assert gpath() not in s3.objects  # the legacy path is the default year's alone
+  assert gpath() not in s3.objects and gpath(name="og.html") not in s3.objects  # nothing yearless
   index = json.loads(ddb.groups[(f"group#{GROUP}", "meta")]["charts"])
   assert {(c["year"], c["all"]) for c in index} == {(2020, False), (2020, True)}
 
@@ -1460,8 +1462,9 @@ def test_a_members_sync_rebuilds_the_group_charts_that_read_its_year(h):
   h.handler({"username": "bob", "year": 2026, "requested_at": NOW + 5}, None, Deps(s3, ddb, clock=NOW + 20))
   assert s3.objects[gpath(2020, True)] != before[gpath(2020, True)]  # reads 2026: rebuilt
   assert s3.objects[gpath(2020)] == before[gpath(2020)]  # doesn't: untouched
-  # The default chart, and its legacy og.html; no legacy chart.json (AOTY-126).
-  assert gpath(2026) in s3.objects and gpath(name="og.html") in s3.objects and gpath() not in s3.objects
+  # The default chart and its og.html; nothing yearless (AOTY-126, AOTY-173).
+  assert gpath(2026) in s3.objects and gpath(2026, name="og.html") in s3.objects
+  assert gpath() not in s3.objects and gpath(name="og.html") not in s3.objects
 
 
 def test_a_group_visits_member_sync_never_makes_a_user_chart(h):
@@ -2297,8 +2300,7 @@ def test_a_top_album_waiting_on_its_cover_gets_one_card_after_the_lookups(h, wor
   # A new chart still gets its preview page before the lookups (R2: a known link never 403s), bare.
   bare = first(events, "og", lambda e: e[1] == OG[1])
   assert bare < first(events, "lookup") and "og.png" not in events[bare][2]
-  for loc in (OG, path(2026, name="og.html")):
-    assert "og.png" in s3.objects[loc].decode()  # the legacy and per-year pages share the one card
+  assert "og.png" in s3.objects[OG].decode()
 
 
 def test_an_indexed_charts_preview_is_left_alone_until_its_card_is_drawn(h, world):
@@ -2327,8 +2329,7 @@ def test_a_top_album_with_its_cover_gets_its_card_at_the_first_write(h, world):
   assert fm.calls == ["Waiting"] and len(card.calls) == 1
   assert first(events, "card") < first(events, "lookup")
   assert len(puts(events, CHART)) == 2
-  for loc in (OG, path(2026, name="og.html")):
-    assert "og.png" in s3.objects[loc].decode()
+  assert "og.png" in s3.objects[OG].decode()
 
 
 def test_out_of_time_the_cover_pass_is_dropped_and_the_chart_written_once(h, world):
@@ -2391,11 +2392,13 @@ def test_any_year_and_window_publishes_before_its_covers(h, chart, field):
   assert CHART not in s3.objects and LEGACY_CHART not in s3.objects  # only the requested chart
 
 
-# ---- no yearless chart.json (AOTY-126) -------------------------------------------------------------
+# ---- nothing yearless: no chart.json (AOTY-126), no og.html or og.png (AOTY-173) ---------------------
 
-LEGACY_OG = OG
+LEGACY_OG = ("site", "toys/aoty-test/data/users/alice/og.html")
+LEGACY_PNG = ("site", "toys/aoty-test/data/users/alice/og.png")
 LEGACY_GROUP_CHART = ("site", f"toys/aoty-test/data/groups/{GROUP}/chart.json")
 LEGACY_GROUP_OG = ("site", f"toys/aoty-test/data/groups/{GROUP}/og.html")
+LEGACY_GROUP_PNG = ("site", f"toys/aoty-test/data/groups/{GROUP}/og.png")
 # A key with a year in it: data/(users|groups)/<id>/<YYYY>/[all/]<file>.
 YEARED = re.compile(r"^toys/aoty-test/data/(users|groups)/[^/]+/\d{4}/(all/)?[^/]+$")
 
@@ -2418,8 +2421,9 @@ def _image(s3, loc):
   return m and m.group(1)
 
 
-def test_no_yearless_chart_json_is_written_and_the_bare_og_page_shares_the_default_card(h):
-  # Positive control: on the code before AOTY-126 the builder also wrote the legacy chart.json.
+def test_no_yearless_key_of_any_kind_is_written_and_the_default_years_page_has_its_card(h):
+  # Positive control: on the code before AOTY-126 the builder also wrote the legacy chart.json, and
+  # before AOTY-173 the legacy og.html and og.png (users and groups, builds and restyles).
   s3, ddb = group_history_world()
   written = []
   real_put = s3.put_object
@@ -2433,36 +2437,36 @@ def test_no_yearless_chart_json_is_written_and_the_bare_og_page_shares_the_defau
   run({"username": "alice", "requested_at": NOW - 5})  # the default year's chart (its groups follow)
   run({"username": "alice", "year": 2020, "chart": {"year": 2020}})  # a past year's
   run({"group": GROUP})  # the group's default chart
+  run({"group": GROUP, "chart": {"year": 2020}})  # and a past year's
   ddb.users["alice"]["theme"] = "beach-house"
   run({"username": "alice", "restyle": True}, NOW + 60)
   group_meta(ddb)["theme"] = "kamp"
   run({"group": GROUP, "restyle": True}, NOW + 60)
 
   site = [k for k in written if k.startswith("toys/aoty-test/data/")]
-  assert site and not [k for k in site if k.endswith("chart.json") and not YEARED.match(k)]
-  # Every yearless key is a link preview page or its card: kamp-site's bare rewrite still reads them.
-  assert {k for k in site if not YEARED.match(k)} <= {LEGACY_OG[1], LEGACY_GROUP_OG[1]}
-  assert LEGACY_CHART not in s3.objects and LEGACY_GROUP_CHART not in s3.objects
+  assert site and not [k for k in site if not YEARED.match(k)]  # chart.json, og.html, og.png alike
+  assert not [k for k in card.keys if not YEARED.match(k)]  # no card drawn at a yearless og.png
+  for loc in (LEGACY_CHART, LEGACY_OG, LEGACY_PNG, LEGACY_GROUP_CHART, LEGACY_GROUP_OG, LEGACY_GROUP_PNG):
+    assert loc not in s3.objects, loc
   # The restyled theme reached the per-year charts...
   assert s3.json(path(2026))["theme"] == "beach-house" and s3.json(path(2020))["theme"] == "beach-house"
   assert s3.json(gpath(2026))["theme"] == "kamp"
-  # ...and the bare page shows the same restyled card as the default year's page (drawn once, at the
-  # legacy og.png).
-  for legacy, per_year, png in (
-    (LEGACY_OG, path(2026, name="og.html"), "data/users/alice/og.png"),
-    (LEGACY_GROUP_OG, gpath(2026, name="og.html"), f"data/groups/{GROUP}/og.png"),
+  # ...and the default year's pages (what kamp-site's bare-path bots read) show its restyled card,
+  # drawn at the og.png beside them.
+  for page, png in (
+    (path(2026, name="og.html"), "data/users/alice/2026/og.png"),
+    (gpath(2026, name="og.html"), f"data/groups/{GROUP}/2026/og.png"),
   ):
-    assert _image(s3, legacy) and _image(s3, legacy) == _image(s3, per_year), legacy
-    assert f"/toys/aoty-test/{png}?v=" in _image(s3, legacy)
-  assert card.keys.count("toys/aoty-test/data/users/alice/og.png") == 2  # the build, then the restyle
-  assert card.keys.count(f"toys/aoty-test/data/groups/{GROUP}/og.png") >= 2
+    assert f"/toys/aoty-test/{png}?v=" in (_image(s3, page) or ""), page
+  assert card.keys.count("toys/aoty-test/data/users/alice/2026/og.png") == 2  # the build, then the restyle
+  assert card.keys.count(f"toys/aoty-test/data/groups/{GROUP}/2026/og.png") >= 2
 
 
 def test_a_group_delete_still_removes_the_legacy_files(h):
   s3, ddb = group_history_world()
   h.handler({"group": GROUP}, None, Deps(s3, ddb))
-  for loc in (LEGACY_GROUP_CHART, LEGACY_GROUP_OG, ("site", f"toys/aoty-test/data/groups/{GROUP}/og.png")):
-    s3.objects[loc] = b"left from before AOTY-126"
+  for loc in (LEGACY_GROUP_CHART, LEGACY_GROUP_OG, LEGACY_GROUP_PNG):
+    s3.objects[loc] = b"left from before AOTY-126 and AOTY-173"
   for k in [k for k in ddb.groups if k[0] == f"group#{GROUP}"]:
     del ddb.groups[k]
   h.handler({"group": GROUP, "deleted": True}, None, Deps(s3, ddb))
