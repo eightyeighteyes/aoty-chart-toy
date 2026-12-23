@@ -937,6 +937,20 @@ def test_a_members_sync_rebuilds_their_groups(h):
   assert GROUP_CHART in s3.objects
 
 
+def test_a_renames_leftover_member_items_build_nothing(h):
+  """AOTY-161: a rename whose clean-up failed leaves member items at the old slug with no meta. by_member
+  still lists the old slug for a member's sync (_member_groups), and _group_charts finds no meta and
+  stops: no chart, no meta recreated, nothing failed. Control: the same sync with the meta in place
+  writes the chart (test_a_members_sync_rebuilds_their_groups)."""
+  s3, ddb = group_world()
+  del ddb.groups[(f"group#{GROUP}", "meta")]
+  assert h._member_groups(Deps(s3, ddb), "bob") == [GROUP]  # the leftover is still indexed
+  out = h.handler({"username": "bob", "requested_at": NOW}, None, Deps(s3, ddb))
+  assert out["failed"] == 0
+  assert not [k for k in s3.objects if "/groups/" in k[1]]
+  assert (f"group#{GROUP}", "meta") not in ddb.groups
+
+
 def test_an_unknown_or_malformed_group_is_skipped(h):
   s3, ddb = group_world()
   assert h.handler({"group": "zzzzzzzzzzzzzzzzzzzzzzzzzz"}, None, Deps(s3, ddb))["skipped"] == 1

@@ -21,6 +21,11 @@ test("group names must be 1 to 60 characters with no control characters", () => 
   assert.deepEqual(checkName("a\u0007b"), {error: "noName"});
 });
 
+test("a full group says the cap, 50 since AOTY-161", () => {
+  assert.equal(ge.MAX_MEMBERS, 50);
+  assert.equal(MSG.full, "this group is full: 50 people is the most.");
+});
+
 test("member names reuse the intro's parser", () => {
   assert.equal(ge.MESSAGES.format, intro.MESSAGES.format);
   assert.deepEqual(intro.cleanName("https://www.last.fm/user/Bob"), {name: "bob"});
@@ -48,7 +53,7 @@ test("refusals are told apart by their error word, not only the status", () => {
     [404, {error: "no such group"}, MSG.gone],
     [400, {error: "invalid username"}, MSG.format],
     [409, {error: "cannot_add"}, MSG.cannotAdd],
-    [409, {error: "full", max: 25}, MSG.full],
+    [409, {error: "full", max: ge.MAX_MEMBERS}, MSG.full],
     [409, {error: "taken"}, MSG.taken],
     [400, {error: "bad_name", max: 60}, MSG.longName],
     [400, {error: "needs_slug"}, MSG.needsSlug],
