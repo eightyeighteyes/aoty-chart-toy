@@ -87,6 +87,14 @@
     return Math.round(s * 1000 * (1 + RETRY_JITTER * rand())) + RETRY_SLACK_MS;
   }
 
+  // A visit refused because older years are paused (AOTY-163): POST groups/<id>/sync answers {queued: 0,
+  // reason: "history_paused"} for a past window, with no wait, so it's never retried. The sub line (or the
+  // panel, with no chart yet) says so; "" for any other answer.
+  const HISTORY_PAUSED = "older years are taking a break right now. this year's chart still works.";
+  function visitNote(body) {
+    return body && body.queued === 0 && body.reason === "history_paused" ? HISTORY_PAUSED : "";
+  }
+
   // "the next sync starts in about 12 min", "" once the time has passed. at: epoch ms.
   function waitLine(at, now) {
     const left = at - now;
@@ -142,7 +150,7 @@
   }
 
   const api = {MODES, ID_RE, memberIndex, rows, top, tops, loadingCount, loadingLine, checkingLine, valid, syncWatch,
-               retryAfterMs, waitLine, VISIT_RETRIES, SYNC_GRACE_MS, SYNC_WATCH_MAX_MS, createWatch, CREATE_FIRST_MS, CREATE_MAX_MS, CREATE_WATCH_MAX_MS};
+               retryAfterMs, waitLine, visitNote, VISIT_RETRIES, SYNC_GRACE_MS, SYNC_WATCH_MAX_MS, createWatch, CREATE_FIRST_MS, CREATE_MAX_MS, CREATE_WATCH_MAX_MS};
   root.aotyGroup = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

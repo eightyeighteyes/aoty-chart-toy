@@ -199,6 +199,17 @@ test("capacity refusals have their own words, and anything else is null", () => 
   }
 });
 
+test("history refusals say why, and how long a limit lasts (AOTY-163)", () => {
+  assert.deepEqual(refusal(503, {error: "history_paused"}),
+                   ["older years are taking a break right now", "this year's chart still works."]);
+  assert.deepEqual(refusal(429, {error: "history_limit", retry_after: 2800}),
+                   ["that's a lot of years for one hour", "try again in about 47 min."]);
+  assert.equal(refusal(429, {error: "history_limit", retry_after: 61})[1], "try again in about 2 min.");
+  assert.equal(refusal(429, {error: "history_limit", retry_after: 1})[1], "try again in about 1 min.");
+  // No usable wait: the hour is the most it can be.
+  assert.equal(refusal(429, {error: "history_limit"})[1], "try again in about 60 min.");
+});
+
 test("the wall tries each cover's art then its fallbacks, and leaves out covers with no art", () => {
   const wall = [
     {artist: "A", album: "One", art: "https://x/1.jpg", fallbacks: ["https://x/1b.jpg", "https://caa/1"]},

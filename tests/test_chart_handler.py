@@ -1281,6 +1281,28 @@ def test_a_since_release_chart_writes_the_windows_own_album_totals(h):
   assert "chart_albums_2020" not in row and "chart_albums" not in row  # no listened field touched
 
 
+def test_a_since_release_chart_doesnt_wait_on_the_in_between_years_tops(h):
+  """AOTY-163: sync sends an in-between year's top (here 2022's, for a 2020/all chart) to mb-cold, so
+  pending_top mustn't wait on it, or the page says "still checking" for hours. The chart's own year's
+  top still counts."""
+  s3, ddb = history_world()
+  s3.put_store({("A", "X"): 4, ("C", "Undated2020"): 3}, year=2020)
+  s3.put_store({("D", "Undated2022"): 40}, year=2022)
+  ddb.users["alice"]["last_synced_at_2022"] = NOW - 99
+  h.handler({"username": "alice", "year": 2020, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  since = s3.json(path(2020, True))
+  assert since["pending"] == 2 and since["pending_top"] == 1  # 2020's undated album only
+
+
+def test_a_since_release_group_chart_doesnt_wait_on_the_in_between_years_tops(h):
+  s3, ddb = group_history_world()
+  s3.put_store({("E", "Undated2022"): 40}, username="alice", year=2022)
+  s3.put_store({("F", "Undated2020"): 2}, username="bob", year=2020)
+  h.handler({"group": GROUP, "chart": {"year": 2020, "all": True}}, None, Deps(s3, ddb))
+  since = s3.json(gpath(2020, True))
+  assert since["pending_top"] == 1  # bob's 2020 top, not alice's 2022 one
+
+
 def test_a_sync_of_a_year_rebuilds_the_charts_that_read_it_and_never_creates_others(h):
   s3, ddb = history_world()
   for chart in ({"year": 2020}, {"year": 2020, "all": True}):

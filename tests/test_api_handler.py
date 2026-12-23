@@ -40,6 +40,7 @@ class FakeDDB:
     self.rows, self.race = {}, race  # race(rows) runs just before a conditional update
     self.guard = {}  # the guard table: id -> item (plain values)
     self.groups = {}  # the groups table: (pk, sk) -> item (plain values); here only session# cutoffs
+    self.hist_race, self.guard_reads = None, []  # AOTY-163: a racing history write; guard reads' consistency
 
   def _guard_update(self, Key, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues,
                     ConditionExpression=None, **kw):  # fmt: skip
@@ -50,6 +51,21 @@ class FakeDDB:
       field = ExpressionAttributeNames[UpdateExpression.split()[1]]
       item[field] = item.get(field, 0) + 1
       return {"Attributes": {field: {"N": str(item[field])}}}
+    if Key["id"]["S"].startswith("hist#"):  # a user's history years this hour (AOTY-163)
+      assert UpdateExpression == "ADD #n :y SET #e = if_not_exists(#e, :exp)"
+      if self.hist_race:
+        self.hist_race(item)
+      years = item.get("years", set())
+      if ConditionExpression == "attribute_not_exists(#n)":
+        ok = "years" not in item
+      else:
+        assert ConditionExpression == "size(#n) = :seen"
+        ok = "years" in item and len(years) == int(v[":seen"]["N"])
+      if not ok:
+        raise ConditionFailed()
+      item["years"] = years | set(v[":y"]["SS"])
+      item.setdefault("expires_at", int(v[":exp"]["N"]))
+      return {}
     assert UpdateExpression == "ADD #n :h SET #e = if_not_exists(#e, :exp)"
     names, tag, limit = item.get("names", set()), v[":t"]["S"], int(v[":lim"]["N"])
     if names and len(names) >= limit and tag not in names:
@@ -63,8 +79,10 @@ class FakeDDB:
       item = self.groups.get((Key["pk"]["S"], Key["sk"]["S"]))
       return {"Item": dynamo.to_item(item)} if item else {}
     if TableName == "guard":
+      self.guard_reads.append((Key["id"]["S"], kw.get("ConsistentRead")))
       item = self.guard.get(Key["id"]["S"])
-      return {"Item": {k: {"N": str(v)} for k, v in item.items()}} if item else {}
+      return {"Item": {k: {"SS": sorted(v)} if isinstance(v, set) else {"N": str(v)}
+                       for k, v in item.items()}} if item else {}  # fmt: skip
     row = self.rows.get(Key["username"]["S"])
     if row is None:
       return {}
@@ -1092,3 +1110,148 @@ def test_complete_windows_reads_every_years_ready_flag():
          "last_synced_at_2019": 1, "chart_ready_2019": False, "all_ready_2015": True, "all_ready_2016": False}  # fmt: skip
   assert core.complete_windows(row) == [{"year": 2015, "all": True}, {"year": 2020, "all": False},
                                         {"year": 2026, "all": False}]  # fmt: skip
+
+
+# ---- history guardrails (AOTY-163) --------------------------------------------------------------
+
+HOUR_LEFT = (NOW // 3600 + 1) * 3600 - NOW  # seconds until this hour's history allowance resets
+
+
+def a_known_user(ddb, name="alice", registered=2011, **extra):
+  ddb.rows[name] = {"username": name, "registered_year": registered, "state": "done",
+                    "last_synced_at": NOW - 9000, "sync_requested_at": NOW - 9000,
+                    "sync_finished_at": NOW - 8000, **extra}  # fmt: skip
+
+
+def test_pause_history_refuses_a_past_year_and_still_syncs_this_one(h):
+  d = deps(h, pause_history=True)
+  a_known_user(d.ddb)
+  assert sync(h, d, body={"year": 2015}) == (503, {"error": "history_paused"})
+  assert sync(h, d, body={"year": 2025}) == (503, {"error": "history_paused"})
+  assert d.sqs.sent == [] and d.lastfm.calls == 0
+  code, body = sync(h, d, body={"year": 2026})
+  assert code == 202 and body["queued"] is True
+
+
+def test_pause_history_refuses_a_whole_since_release_window(h):
+  d = deps(h, pause_history=True)
+  a_known_user(d.ddb)
+  assert sync(h, d, body={"year": 2020, "all": True})[0] == 503
+  assert d.sqs.sent == []  # not even the default year that leads the window
+
+
+def test_a_cold_container_refuses_history_with_503_and_still_syncs_the_default_year(h):
+  d = deps(h, loaded=False)
+  a_known_user(d.ddb)
+  assert sync(h, d, body={"year": 2015}) == (503, {"error": "history_paused"})
+  assert sync(h, d, body={"year": 1994})[0] == 202  # before registration (2011): empty, free
+  assert sync(h, d)[0] == 202
+
+
+def test_a_year_before_registration_is_not_history(h):
+  d = deps(h, pause_history=True)
+  a_known_user(d.ddb, registered=2026)
+  assert sync(h, d, body={"year": 2020})[0] == 202  # empty and settled, no Last.fm call: free
+
+
+def queued_years(d):
+  return [json.loads(m["MessageBody"])["year"] for m in d.sqs.sent]
+
+
+def test_the_per_user_history_limit_refuses_a_window_with_too_little_room(h):
+  d = deps(h, max_history_years_per_hour=5)
+  a_known_user(d.ddb)
+  d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"] = {"years": {"2001", "2002"}}
+  code, body = sync(h, d, body={"year": 2022, "all": True})  # 2022..2025: 4 new years, room for 3
+  assert (code, body) == (429, {"error": "history_limit", "retry_after": HOUR_LEFT})
+  assert d.sqs.sent == []  # refused whole: not even the default year
+  assert d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"]["years"] == {"2001", "2002"}
+  assert (f"hist#{core.name_tag('alice')}#{NOW // 3600}", True) in d.ddb.guard_reads  # read consistently
+  code, body = sync(h, d, body={"year": 2023, "all": True})  # 3 new years fit exactly
+  assert code == 202 and sorted(queued_years(d)) == [2023, 2024, 2025, 2026]
+
+
+def test_the_retry_after_is_the_rest_of_the_hour(h):
+  d = deps(h, max_history_years_per_hour=1, now=NOW)
+  a_known_user(d.ddb)
+  assert sync(h, d, body={"year": 2020})[0] == 202
+  later = deps(h, d.ddb, d.sqs, now=NOW + 100, max_history_years_per_hour=1)
+  assert sync(h, later, body={"year": 2019}) == (
+    429,
+    {"error": "history_limit", "retry_after": HOUR_LEFT - 100},
+  )
+  next_hour = deps(h, d.ddb, d.sqs, now=NOW + HOUR_LEFT, max_history_years_per_hour=1)
+  assert sync(h, next_hour, body={"year": 2019})[0] == 202
+
+
+def test_retrying_the_same_years_is_free(h):
+  d = deps(h, FakeDDB(), FakeSQS(fail=True), max_history_years_per_hour=1)
+  a_known_user(d.ddb)
+  assert sync(h, d, body={"year": 2020}) == (503, {"error": "queue_unavailable"})
+  again = deps(h, d.ddb, FakeSQS(), max_history_years_per_hour=1)
+  assert sync(h, again, body={"year": 2020})[0] == 202  # 2020 is already this hour's: no new room needed
+
+
+def test_settled_years_and_years_before_registration_cost_nothing(h):
+  d = deps(h, max_history_years_per_hour=2)
+  a_known_user(d.ddb, registered=2022, last_synced_at_2023=NOW - 90000, sync_finished_at_2023=NOW - 90000,
+               sync_requested_at_2023=NOW - 90000, state_2023="done")  # fmt: skip
+  code, _ = sync(h, d, body={"year": 2010, "all": True})  # 2010-2021 free, 2023 settled: 2022 + 2024 + 2025
+  assert code == 429
+  d.ddb.rows["alice"].update(sync_finished_at_2024=NOW - 90000, state_2024="done", last_synced_at_2024=NOW - 90000,
+                             sync_requested_at_2024=NOW - 90000)  # fmt: skip
+  code, _ = sync(h, d, body={"year": 2010, "all": True})  # now 2022 + 2025: fits
+  assert code == 202
+  assert d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"]["years"] == {"2022", "2025"}
+
+
+def test_an_unknown_registration_counts_history_from_the_first_scrobble_year(h):
+  """A row without registered_year (an older member) counts from 2002, when Last.fm started, not from
+  the window's year (AOTY-163, user decision option A): 1989/all spends 24 years, not 37, so it fits."""
+  d = deps(h, max_history_years_per_hour=30)
+  a_known_user(d.ddb)
+  del d.ddb.rows["alice"]["registered_year"]
+  code, _ = sync(h, d, body={"year": 1989, "all": True})
+  assert code == 202
+  spent = d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"]["years"]
+  assert spent == {str(y) for y in range(2002, 2026)}
+  assert sorted(queued_years(d)) == list(range(1989, 2027))  # sync still settles the years before 2002
+
+
+def test_a_racing_history_write_is_retried(h):
+  d = deps(h, max_history_years_per_hour=3)
+  a_known_user(d.ddb)
+  races = []
+
+  def other_tab(item):  # another request adds a year between this one's read and write, once
+    if not races:
+      races.append(1)
+      item["years"] = item.get("years", set()) | {"2001"}
+
+  d.ddb.hist_race = other_tab
+  assert sync(h, d, body={"year": 2024, "all": True})[0] == 202  # 2024, 2025 + the racer's 2001 = 3
+  assert d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"]["years"] == {"2001", "2024", "2025"}
+
+
+def test_the_per_ip_history_limit_counts_new_names_asking_for_a_past_year(h):
+  d = deps(h, new_history_per_ip_hour=3)
+  for n in ("ann", "ben", "cat"):
+    assert sync(h, d, n, body={"year": 1994})[0] == 202
+  assert sync(h, d, "dan", body={"year": 1994}) == (429, {"error": "too_many_new"})
+  assert sync(h, d, "ann", body={"year": 1995})[0] in (200, 202)  # a known name spends no slot
+  assert sync(h, d, "dan")[0] == 202  # this year's chart is still open to a new name
+  assert d.lastfm.calls == 4  # the refused name cost no user.getInfo
+
+
+def test_history_refusals_are_counted_with_their_wait(h, capsys):
+  d = deps(h, max_history_years_per_hour=1)
+  a_known_user(d.ddb)
+  sync(h, d, body={"year": 2020})
+  sync(h, d, body={"year": 2019})
+  sync(h, deps(h, d.ddb, d.sqs, pause_history=True), body={"year": 2018})
+  sync(h, d, body={"year": 2026})
+  lines = _emf(capsys)
+  assert [(x["outcome"], x["history"]) for x in lines] == [
+    ("queued", 1), ("history_limit", 1), ("history_paused", 1), ("queued", 0)
+  ]  # fmt: skip
+  assert lines[1]["wait_s"] == HOUR_LEFT and "wait_s" not in lines[0]

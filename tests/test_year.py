@@ -38,6 +38,21 @@ def test_valid_years_run_from_the_phonograph_to_this_year():
     assert not config.valid_year(bad, now), bad
 
 
+def test_hot_years_are_the_default_and_current_years_plus_the_charts():  # AOTY-163
+  assert config.hot_years(at(2026, 12, 22)) == {2026}
+  assert config.hot_years(at(2027, 1, 15)) == {2026, 2027}
+  assert config.hot_years(at(2026, 12, 22), 1994) == {1994, 2026}
+  assert config.hot_years(at(2027, 1, 15), 2026) == {2026, 2027}
+
+
+def test_history_years_leave_out_the_hot_years_and_those_before_registration():
+  now = at(2027, 1, 15)
+  assert config.history_years([2026, 2027], now) == []
+  assert config.history_years([2026, 2027, 2025, 2024, 2023], now) == [2025, 2024, 2023]
+  assert config.history_years([2026, 2027, 2025, 2024, 2023], now, registered_year=2024) == [2025, 2024]
+  assert config.history_years([1994], at(2026, 12, 22), registered_year=2010) == []  # free: empty and settled
+
+
 def js_const(name):
   m = re.search(rf"const {name} = (.+?);", YEAR_JS.read_text())
   assert m, f"{name} not found in year.js"

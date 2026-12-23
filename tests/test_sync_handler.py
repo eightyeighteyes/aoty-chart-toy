@@ -956,6 +956,25 @@ def test_hot_and_cold_messages_both_carry_the_year(h):
   assert all(m["year"] == 2019 and "tracks_only" not in m for m in hot + cold)
 
 
+def test_a_store_outside_the_hot_years_sends_its_top_cold_too(h):
+  """AOTY-163: a 2019 store synced for a 2017/all chart is neither the chart's year nor the default or
+  current year, so its top 150 waits in mb-cold behind no one; before, it went to mb-hot and delayed
+  every other user's top albums for the length of a history."""
+  env = Env(h, world_2019(200))
+  env.run(msg={"username": "alice", "year": 2019, "chart": {"year": 2017, "all": True}})
+  hot = [m for m in env.sqs.sent.get("q/hot", []) if not m.get("tracks_only")]
+  cold = [m for m in env.sqs.sent.get("q/cold", []) if not m.get("tracks_only")]
+  assert hot == [] and len(cold) == 200 and all(m["year"] == 2019 for m in cold)
+
+
+def test_the_charts_own_year_still_sends_its_top_hot(h):
+  for chart in ({"year": 2019, "all": False}, {"year": 2019, "all": True}, None):
+    env = Env(h, world_2019(200))
+    env.run(msg={"username": "alice", "year": 2019, **({"chart": chart} if chart else {})})
+    hot = [m for m in env.sqs.sent.get("q/hot", []) if not m.get("tracks_only")]
+    assert len(hot) == 150, chart
+
+
 def test_a_settled_years_top_albums_missing_tracks_are_sent_for_their_count(h):
   env = Env(h, world_2019())
   env.run(msg={"username": "alice", "year": 2019})  # fetches, and dates nothing yet

@@ -150,6 +150,16 @@ test("only a refusal that names a wait is retried", () => {
   assert.equal(VISIT_RETRIES, 2);  // the page never loops on a guard that keeps refusing
 });
 
+test("a visit refused for history says so, and nothing else does (AOTY-163)", () => {
+  const {visitNote} = require("../src/group.js");
+  assert.equal(visitNote({queued: 0, reason: "history_paused"}),
+               "older years are taking a break right now. this year's chart still works.");
+  assert.equal(retryAfterMs({queued: 0, reason: "history_paused"}), null);  // no wait: never retried
+  for (const body of [null, {queued: 0, reason: "paused"}, {queued: 2}, {queued: 0, reason: "cooldown", retry_after: 9}]) {
+    assert.equal(visitNote(body), "");
+  }
+});
+
 test("only this group's chart is accepted", () => {
   assert.ok(valid(chart, ID));
   assert.ok(!valid({...chart, id: "zzzzzzzzzzzzzzzzzzzzzzzzzz"}, ID));

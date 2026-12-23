@@ -1116,6 +1116,21 @@ Notes for `web/src/` (the shell, `app.js` and its pure modules) and `web/test/`.
   in a hidden tab waits for `visibilitychange`. `test_build_shell` has the wiring guard.
 - Not handled here: `paused` (pause_syncs) carries no wait, so it changes nothing, as before.
 
+## History refusals (AOTY-163, 2026-12-22)
+
+- The api's history guardrails (`lambdas/CLAUDE.md`, "History guardrails") have their own words (user-approved
+  copy): 503 `history_paused` "older years are taking a break right now. this year's chart still works.";
+  429 `history_limit` "that's a lot of years for one hour. try again in about N min.", N =
+  `ceil(retry_after / 60)` (60 with no usable value). `firstvisit.refusal` splits each into title and text
+  for a chart page; `intro.MESSAGES` has `historyPaused` and `historyLimit` (its `{n}` filled by `outcome`).
+- `kampstats` `intro_submit` outcomes gain `historyPaused` and `historyLimit`; `outcomeCode` matches a
+  filled `{n}` message, so the minutes are never sent.
+- **A group visit refused for history** (`{queued: 0, reason: "history_paused"}`, no wait, never retried):
+  `group.visitNote` gives the line; the sub line appends it after the loading count, and a window with no
+  chart shows it as the panel instead of "making this group's chart…". Cleared with the window.
+- Preview: `serve_shell.py`, `user/history-paused1/1994`, `user/history-max1/1994` (this year's page works
+  for both), and `group/old-years/2020` (a past window under the pause; `old-years`'s 2026 is as usual).
+
 ## One loading count, one caller number (AOTY-160, 2026-12-22)
 
 - **The group banner and the sub line show the same "N of M still loading" on every refresh.** They used to

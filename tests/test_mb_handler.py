@@ -835,6 +835,9 @@ def test_a_past_years_miss_costs_no_musicbrainz_request_and_is_counted(h, capsys
   line = emf(capsys)
   assert line["index_final_misses"] == 1 and line["index_old_trusted"] == 0
   assert "index_final_misses" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
+  # AOTY-163: the plain field that takes index-only answers out of the live rate (infra/README.md, mb-slow)
+  assert line["index_only"] == 1 and line["AlbumsResolved"] + line["AlbumsMissed"] >= line["index_only"]
+  assert "index_only" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
 
   deps, sqs, clock = world(h, s3=s3)
   sqs.send("q/cold", msg("Gone") | {"year": 2026})

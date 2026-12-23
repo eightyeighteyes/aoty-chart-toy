@@ -1,5 +1,6 @@
 """The preview server's fake first visits (tools/serve_shell.py, AOTY-24) follow the real pipeline."""
 
+import calendar
 import copy
 import importlib.util
 import re
@@ -126,6 +127,26 @@ def test_refusal_names_answer_like_the_api(ss):
   assert ss.fake_outcome("too-many") == (429, {"error": "too_many_new"})
   assert ss.fake_outcome("throttled")[0] == 429
   assert ss.first_visit_kind("crowded-1") == "crowded"
+
+
+def test_history_names_refuse_past_years_like_the_api(ss):  # AOTY-163
+  now = calendar.timegm((2026, 12, 22, 10, 13, 20))  # 46 min 40 s before the hour
+  assert ss.fake_outcome("history-paused1", {"year": 1994}, now) == (503, {"error": "history_paused"})
+  assert ss.fake_outcome("history-paused1", {"year": 2020, "all": True}, now)[0] == 503
+  assert ss.fake_outcome("history-max1", {"year": 1994}, now) == (
+    429,
+    {"error": "history_limit", "retry_after": 2800},
+  )
+  for body in ({}, {"year": 2026}, {"year": 2026, "all": True}):  # this year's chart still works
+    assert ss.fake_outcome("history-paused1", body, now) is None
+    assert ss.fake_outcome("history-max1", body, now) is None
+
+
+def test_the_old_years_group_answers_a_past_window_as_pause_history_would(ss):
+  g = ss.preview_groups.FakeGroups()
+  assert g.visit("old-years", {"year": 2020}) == (200, {"queued": 0, "reason": "history_paused"})
+  assert g.visit("old-years", {"year": 2020, "all": True})[1]["reason"] == "history_paused"
+  assert g.visit("old-years", {})[1]["queued"] == 2  # this year's window carries on
 
 
 def test_the_preview_theme_route_answers_like_the_api(ss, tmp_path):

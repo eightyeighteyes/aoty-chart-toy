@@ -163,6 +163,13 @@
     return base;
   }
 
+  // A history_limit's wait in whole minutes, rounded up (AOTY-163): the api's retry_after (the seconds left
+  // in its hour), at least 1; 60 when it's missing, the most it can be.
+  function historyMinutes(body) {
+    const s = body && Number(body.retry_after);
+    return s > 0 ? Math.max(1, Math.ceil(s / 60)) : 60;
+  }
+
   // [title, text] for a sync request the API turned away for capacity or a Last.fm failure, or null. status is the
   // HTTP status; body its JSON (null if none).
   function refusal(status, body) {
@@ -179,6 +186,13 @@
     }
     if (status === 429 && error === "too_many_new") {
       return ["that's a lot of new names from here", "try again in an hour."];
+    }
+    // History guardrails (AOTY-163): older years paused, or this user's years for the hour used up.
+    if (status === 503 && error === "history_paused") {
+      return ["older years are taking a break right now", "this year's chart still works."];
+    }
+    if (status === 429 && error === "history_limit") {
+      return ["that's a lot of years for one hour", `try again in about ${historyMinutes(body)} min.`];
     }
     if (status === 429) {
       return ["lots of people are making charts right now", "try again in a minute."];
@@ -333,7 +347,7 @@
   }
 
   const api = {isFirstVisit, describe, makeProgress, soFar, firstVisitEnd, endMessage, makeQueue, waitText,
-               queueLines, callerBanner, tabTitle, refusal, wallSources, queuedPollMs, wallRows, drift,
+               queueLines, callerBanner, tabTitle, refusal, historyMinutes, wallSources, queuedPollMs, wallRows, drift,
                CHECKING_POLL_MS, CHECKING_FOR_MS, CHECKING_SLOW_MS, checkingNext, checkingReset, nudgeOffer,
                LATE_MAX_MS, COVERS_POLL_MS, COVERS_WAIT_MS, coversPollMs};
   root.aotyFirstVisit = api;

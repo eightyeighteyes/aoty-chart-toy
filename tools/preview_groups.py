@@ -16,7 +16,8 @@ Group names with special answers on create (AOTY-53): "too many*" 409 too_many_g
 group*" 503 groups_paused.
 Seeded groups: full-house (alice's, 25 members, so any add is "full"), bobs-crew (bob's, with
 alice in it: no edit controls for alice), carols-club (carol's, with alice: a second group for
-"leave all") and paused-crew (its visits answer as pause_syncs would). Opting out (AOTY-49): any
+"leave all"), paused-crew (its visits answer as pause_syncs would) and old-years (bob's: a past
+window's visit answers as pause_history would, AOTY-163; its 2026 page as usual). Opting out (AOTY-49): any
 member may leave (DELETE their own name), and me/settings's block_group_adds is kept in memory, so
 after alice blocks, bob's add of alice answers cannot_add.
 A member is "loading" for MEMBER_READY_S after being added, and each change shows up in the chart
@@ -107,6 +108,9 @@ class FakeGroups:
     # AOTY-101: wintermute. Without alice, as campfire.
     self.groups["snow-day"] = {"name": "Snow Day", "owner": "bob", "changed_at": t, "background": "wintermute",
                                "members": {"bob": t, "carol": t}}  # fmt: skip
+    # AOTY-163: older years paused (pause_history). Its visits to a past window answer history_paused.
+    self.groups["old-years"] = {"name": "Old Years", "owner": "bob", "changed_at": t,
+                                "members": {"bob": t, "carol": t}}  # fmt: skip
     self.items = _items()
     self.blocked = set()  # users with block_group_adds on (AOTY-49)
 
@@ -237,6 +241,8 @@ class FakeGroups:
       return 200, {"queued": 0, "reason": "paused"}
     now = int(self.clock())
     year, all_ = int((body or {}).get("year") or YEAR), bool((body or {}).get("all"))
+    if slug == "old-years" and (year != YEAR or all_):  # pause_history (AOTY-163): a past window, whole
+      return 200, {"queued": 0, "reason": "history_paused"}
     claims = g.setdefault("claims", {})  # the meta's claim fields, as groups_store keeps them
     field = grp.claim_field(year, all_)
     if grp.claim_refusal(claims, field, now, GROUP_COOLDOWN_S):

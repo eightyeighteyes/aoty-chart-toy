@@ -52,6 +52,18 @@ The cooldown, the new-user queue limit and the other knobs are runtime settings 
   pause_syncs      nothing is queued: existing users get 200 paused (their chart still serves),
                    new users 503 paused. Messages already queued still drain; the hard stop is
                    disabling the sync event source mapping (infra/README.md).
+  pause_history    (AOTY-163) a request naming any listening year but the default and current ones
+                   is refused whole: 503 history_paused (a group visit: 200 reason history_paused,
+                   nothing queued, no window created). A container that never read SSM counts as
+                   paused. This year's chart carries on.
+
+History limits (AOTY-163), checked before anything is queued:
+  - per IP: a new name asking for a past year counts against new_history_per_ip_hour (guard item
+    iphist#<hash>#<hour>, 429 too_many_new), before the usual new_users_per_ip_hour.
+  - per user: the history years a request would spend (api_core.history_cost: not settled, not
+    running, not before registration) join the hour's set (guard item hist#<name tag>#<hour>, at most
+    max_history_years_per_hour). Years already in the set are free. A request that doesn't fit is
+    refused whole: 429 {error: history_limit, retry_after: seconds to the next hour}.
 """
 
 import base64
@@ -231,6 +243,8 @@ def _emit(info, out, seconds):
     outcome=core.sync_outcome(out.get("statusCode"), body, info.get("new", False)),
     status=out.get("statusCode"),
     seconds=round(seconds, 3),
+    history=info.get("history", 0),  # AOTY-163: the request named a history year
+    **({"wait_s": info["wait_s"]} if "wait_s" in info else {}),  # a history_limit's retry_after
   )
 
 
@@ -358,9 +372,14 @@ def post_sync(deps, name, headers, ip, trusted=False, info=None, event=None):
     year, all_ = core.parse_window(body.get("year"), body.get("all"), now)
   except core.BadYear:
     return _response(400, {"error": "bad year"})
-  row, display, refused = check_new_user(
-    deps, name, _get_user(deps, name), headers, ip, trusted, now, settings
-  )
+  row = _get_user(deps, name)
+  registered = row.get("registered_year")
+  history = bool(core.history_years(core.listening_years(year, all_, now, registered), now, registered))
+  if info is not None:
+    info["history"] = int(history)
+  if history and settings.history_paused:  # AOTY-163: the whole request, before any Last.fm call
+    return _response(503, {"error": "history_paused"})
+  row, display, refused = check_new_user(deps, name, row, headers, ip, trusted, now, settings, history)
   if refused:
     return _response(*refused)
   years = core.listening_years(year, all_, now, row.get("registered_year"))
@@ -378,13 +397,14 @@ def _is_new_name(row, now):
   return not row or (row.get("state") == "not_found" and (row.get("expires_at") or 0) <= now)
 
 
-def check_new_user(deps, name, row, headers, ip, trusted, now, settings):
+def check_new_user(deps, name, row, headers, ip, trusted, now, settings, history=False):
   """Step 1 of POST sync, shared with a group's member add (AOTY-48): (row, display, None) for a
   name that may be synced, or (None, None, (status, body)) refusing it.
 
   row: the users row as read (maybe {}). A name new to the app is checked with user.getInfo,
   after the new-user pause and the per-IP limit; one Last.fm doesn't know gets a not_found row.
-  display is Last.fm's casing for a new name, else None.
+  display is Last.fm's casing for a new name, else None. history (AOTY-163): the request names a
+  past year, so a new name also counts against the IP's new_history_per_ip_hour, first.
   """
   if not _is_new_name(row, now):
     if row.get("state") == "not_found":
@@ -393,6 +413,12 @@ def check_new_user(deps, name, row, headers, ip, trusted, now, settings):
   if settings.new_users_paused:  # before user.getInfo: a pause spends nothing on Last.fm
     return None, None, (503, {"error": "paused"})
   _log_header_shape(headers, trusted)
+  hour = now // IP_WINDOW_S
+  if history and not _allow_in_window(
+    deps, core.ip_history_key(ip, hour), name, hour, settings.new_history_per_ip_hour
+  ):
+    log.info("new-name history limit reached for %s", _tag(name))
+    return None, None, (429, {"error": "too_many_new"})
   if not _allow_new_name(deps, name, ip, now, settings.new_users_per_ip_hour):
     log.info("new-name limit reached for %s", _tag(name))
     return None, None, (429, {"error": "too_many_new"})
@@ -428,6 +454,10 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   """
   info = {} if info is None else info
   years = years or [default_year(now)]
+  refused = _spend_history(deps, name, row, years, now)
+  if refused:
+    info["wait_s"] = refused[1]["retry_after"]
+    return refused
   if len(years) == 1:
     return _request_year(deps, name, row, display, now, info, lean, years[0], ticketed=True, chart=chart)
   words, ticketed = {}, True
@@ -448,6 +478,52 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   fresh, cooldown = _get_user(deps, name), _cooldown(deps)
   out["status"] = _window_status(deps, fresh, years, chart["year"], now, cooldown)
   return (202 if out["queued"] else 200), out
+
+
+HISTORY_WRITE_TRIES = 3  # a racing request for the same user changed the set: read it again
+
+
+def _spend_history(deps, name, row, years, now):
+  """The per-user history limit (AOTY-163): None when the request may go ahead, else (429, body).
+
+  The years it would spend (core.history_cost) join this hour's set in the guard table (hist#<name
+  tag>#<hour>). Nothing new is free: a retry of the same years, or a window whose history is settled.
+  A request whose new years don't all fit is refused whole, so a since-release window is never half
+  queued. The set only grows by a write conditioned on the size just read, retried on a race."""
+  wanted = core.history_cost(row, years, now)
+  if not wanted:
+    return None
+  hour = now // IP_WINDOW_S
+  limit = deps.settings().max_history_years_per_hour
+  key, table = core.history_key(name, hour), deps.env["GUARD_TABLE"]
+  refusal = (429, {"error": "history_limit", "retry_after": (hour + 1) * IP_WINDOW_S - now})
+  for _ in range(HISTORY_WRITE_TRIES):
+    out = deps.ddb.get_item(TableName=table, Key={"id": {"S": key}}, ConsistentRead=True)
+    seen = set((out.get("Item") or {}).get("years", {}).get("SS", []))
+    new = sorted({str(y) for y in wanted} - seen)
+    if not new:
+      return None
+    if len(seen) + len(new) > limit:
+      log.info("history limit reached for %s", _tag(name))
+      return refusal
+    try:
+      deps.ddb.update_item(
+        TableName=table,
+        Key={"id": {"S": key}},
+        UpdateExpression="ADD #n :y SET #e = if_not_exists(#e, :exp)",
+        ConditionExpression="size(#n) = :seen" if seen else "attribute_not_exists(#n)",
+        ExpressionAttributeNames={"#n": "years", "#e": "expires_at"},
+        ExpressionAttributeValues={
+          ":y": {"SS": new}, ":exp": {"N": str((hour + 2) * IP_WINDOW_S)},
+          **({":seen": {"N": str(len(seen))}} if seen else {}),
+        },
+      )  # fmt: skip
+      return None
+    except Exception as e:
+      if _error_code(e) != "ConditionalCheckFailedException":
+        raise
+  log.info("history set for %s kept changing; refused", _tag(name))
+  return refusal
 
 
 def _request_year(deps, name, row, display, now, info, lean, year, ticketed, chart=None):
@@ -950,6 +1026,11 @@ def group_sync(deps, slug, info, year=None, all_=False):
   if settings.pause_syncs:
     info["group"] = "paused"
     return _response(200, {"queued": 0, "reason": "paused"})
+  if settings.history_paused and core.history_years(core.listening_years(year, all_, now), now):
+    # AOTY-163: a past window is refused whole (no claim, no members, no window created); the
+    # default year's window carries on.
+    info["group"] = "history_paused"
+    return _response(200, {"queued": 0, "reason": "history_paused"})
   meta, members = groups_store.load(deps, slug)
   if meta is None:
     return _refused("missing", info)

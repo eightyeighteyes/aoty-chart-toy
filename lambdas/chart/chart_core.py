@@ -110,9 +110,13 @@ def merge_stores(stores, year):
   return merged
 
 
-def hot_keys(stores, n=HOT_N):
-  """The union of each store's own top n: what sync sent to mb-hot for these listening years."""
-  return set().union(*(top_keys(year_plays(s), n) for s in stores)) if stores else set()
+def hot_keys(stores, n=HOT_N, years=None):
+  """The union of each store's own top n: what sync sent to mb-hot for these listening years.
+
+  years (AOTY-163): the hot years (config.hot_years for the chart's year). Sync sends any other store's
+  albums all to mb-cold, so its top isn't counted here, as sync's _queue_for_mb."""
+  hot = [s for s in stores if years is None or s["year"] in years]
+  return set().union(*(top_keys(year_plays(s), n) for s in hot)) if hot else set()
 
 
 def year_hits(plays, items, year):

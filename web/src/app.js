@@ -279,7 +279,8 @@
   function pendingSpan(chart) {
     const wait = visitWait ? grp.waitLine(visitWait, Date.now()) : "";  // a refused visit's turn (AOTY-158)
     // The refresh's one count (AOTY-160): the same N of M the banner's rebuild line shows.
-    const loading = chart.kind === "group" ? [grp.loadingLine(chart, wait, loadingNow(chart))].filter(Boolean) : [];
+    const loading = chart.kind === "group"
+      ? [grp.loadingLine(chart, wait, loadingNow(chart)), visitNote].filter(Boolean) : [];  // AOTY-163's note
     const span = document.createElement("span");
     span.className = "pending";
     if (nudge && chart.pending_top > 0) {
@@ -1518,6 +1519,9 @@
   // (epoch ms, for the sub line), visitTimer asks again then, visitDue holds a retry that fell due while the
   // tab was hidden. All three are per window: showWindow clears them with the generation.
   let visitWait = null, visitTimer = null, visitDue = null;
+  // A visit refused because older years are paused (AOTY-163): grp.visitNote's line, "" otherwise. Per
+  // window, cleared with the others.
+  let visitNote = "";
   let createW = null;  // grp.createWatch's state after this visit asked for the window's chart (AOTY-136)
   // GET api/groups/<id>'s answer when the latest refresh fetched it, else null (AOTY-160): the banner and the
   // sub line both show loadingNow's "N of M still loading", the api's then, else the chart's waiting. Cleared
@@ -1562,6 +1566,12 @@
     const gen = groupGen;
     const r = await apiCall("POST", `groups/${groupId}/sync`, routeWindow());  // this page's window (AOTY-122)
     if (gen !== groupGen) return;  // renamed or deleted meanwhile: that page's poller is in charge
+    visitNote = r.status === 200 ? grp.visitNote(r.body) : "";
+    if (visitNote) {  // older years paused (AOTY-163): nothing queued or created, and no wait to retry on
+      visitWait = null;
+      scheduleGroup(0);  // repaint the sub line (or the panel) with it now; the refresh reschedules any watch
+      return;
+    }
     if (r.status === 200 && r.body && r.body.creating && !current) {
       // The builder was asked for this window's chart (AOTY-136): keep looking until it's there.
       createW = grp.createWatch(null, false, Date.now());
@@ -1635,7 +1645,10 @@
         const w = routeWindow();
         groupHeading(groupInfo.name, w.year);
         renderWindow();
-        state("making this group's chart…", w.all
+        if (visitNote) {  // older years paused (AOTY-163): no chart is coming for this window yet
+          const [title, text] = fv.refusal(503, {error: "history_paused"});
+          state(title, text, false);
+        } else state("making this group's chart…", w.all
           ? `it takes a few minutes: we read each member's plays since ${w.year}, then check every album's release year.`
           : "it takes a few minutes for new members: we read each one's year of scrobbles, then check every "
             + "album's release year.", false);
@@ -2061,6 +2074,7 @@
       createW = null;
       clearTimeout(visitTimer);  // a refused visit's retry belongs to the window it was for (AOTY-158)
       visitWait = visitDue = null;
+      visitNote = "";  // AOTY-163: the pause's note was this window's
       watch = null;
       groupLive = null;  // the old window's members' count (AOTY-160)
       refreshGroup().then(() => { if (groupInfo !== null) visitSync(); });

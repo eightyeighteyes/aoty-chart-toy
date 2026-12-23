@@ -187,7 +187,8 @@ def run(deps, context):
             "index_untrusted": 0, "index_misses": 0, "index_errors": 0, "index_fallbacks": 0,
             "tracks_reused": 0, "tracks_only": 0, "written": 0, "chart_pokes": 0,
             "dump_tracks": 0, "dump_skipped": 0, "dump_s": 0.0,
-            "index_final_misses": 0, "index_old_trusted": 0, "tracks_deferred": 0}  # fmt: skip
+            "index_final_misses": 0, "index_old_trusted": 0, "tracks_deferred": 0,
+            "index_only": 0}  # fmt: skip
   queues = [("hot", deps.env["MB_HOT_URL"]), ("cold", deps.env["MB_COLD_URL"])]
   out_of_time = False
   year_from_index, index_age = _open_index(deps, totals)
@@ -485,7 +486,7 @@ def _process(deps, msgs, deadline, totals, year_from_index=None, dump_time=None,
     _release(deps, [h for k in result.failed for h in handles[k]])
   for name in ("resolved", "missed", "failed", "year_wasted", "index_hits", "index_untrusted", "index_misses",
                "index_errors", "index_fallbacks", "tracks_reused", "tracks_only",
-               "index_final_misses", "index_old_trusted"):  # fmt: skip
+               "index_final_misses", "index_old_trusted", "index_only"):  # fmt: skip
     totals[name] += result.stats.get(name, 0)
 
 
@@ -626,6 +627,9 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     # answer is also counted in IndexUntrusted.
     index_final_misses=totals["index_final_misses"],
     index_old_trusted=totals["index_old_trusted"],
+    # Every answer no live year search made (AOTY-163), a plain field: mb-slow's numerator counts them, so
+    # the live rate takes them out (infra/README.md, "mb-slow").
+    index_only=totals["index_only"],
     # Past years' cold counts left to the release dump (AOTY-141): a plain field.
     tracks_deferred=totals["tracks_deferred"],
     tracks_only=totals["tracks_only"],  # a plain field, not a metric (AOTY-36)

@@ -10,6 +10,9 @@ import time
 #     January people share their year-end chart, and the new year has almost no plays.
 #   - The earliest is FIRST_YEAR (the phonograph), or a user's earliest_year once known.
 FIRST_YEAR = 1877
+# The first year anyone could scrobble (Last.fm/Audioscrobbler, 2002): no registration is earlier, so a
+# history limit counts from it when a user's registered_year isn't known yet (AOTY-163, option A).
+FIRST_SCROBBLE_YEAR = 2002
 DEFAULT_YEAR_GRACE = (2, 1)  # (month, day) the default year turns over, 00:00 UTC
 
 
@@ -44,6 +47,22 @@ def listening_years(year, all_, now, registered_year=None):
   years = list(range(current_year(now), first - 1, -1)) or [year]
   default = default_year(now)
   return sorted(years, key=lambda y: (y != default, -y))
+
+
+def hot_years(now, chart_year=None):
+  """The listening years whose albums a waiting page needs first (AOTY-163): the default and current
+  years, plus the year of the chart a request is for. Sync sends other stores' albums all to mb-cold,
+  and the chart builder doesn't wait on their tops (`pending_top`)."""
+  years = {default_year(now), current_year(now)}
+  return years | {chart_year} if chart_year is not None else years
+
+
+def history_years(years, now, registered_year=None):
+  """The years among `years` that are history (AOTY-163): not the default or current year. A year
+  before the user's registration is left out: its store is empty and settled without a Last.fm call
+  (AOTY-117), so it costs nothing. Kept in the order given."""
+  hot = {default_year(now), current_year(now)}
+  return [y for y in years if y not in hot and not (registered_year and y < registered_year)]
 
 
 # The product name, undecided (AOTY-23): a plain description, not a brand. The page's copy is
