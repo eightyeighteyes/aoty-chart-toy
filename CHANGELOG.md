@@ -1,5 +1,70 @@
 # Changelog
 
+## [1.16.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.15.0...v1.16.0) (2026-12-23)
+
+
+### Features
+
+* **api:** a group visit syncs members four at a time (AOTY-174) ([7e86c93](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7e86c93e41ea606d3437626d7b44cfbfdc08d320))
+* **api:** a group visit syncs members four at a time (AOTY-174) ([19d6fcb](https://github.com/eightyeighteyes/aoty-chart-toy/commit/19d6fcbabe67eb77839317434d463ee6edeef5a9))
+* **api:** groups hold up to 50 members (AOTY-161) ([b09aefc](https://github.com/eightyeighteyes/aoty-chart-toy/commit/b09aefc34a7dd8d589d025f06c47fa17d1306adf))
+* **api:** groups hold up to 50 members (AOTY-161) ([25dd4f1](https://github.com/eightyeighteyes/aoty-chart-toy/commit/25dd4f1373be7023f2d4d93c1c62d6ab8054922c))
+* **api:** pause_history and the per-user and per-IP history limits (AOTY-163) ([c0c28cb](https://github.com/eightyeighteyes/aoty-chart-toy/commit/c0c28cb0c60551434ac9bfc42d4dd9b1b1aba133))
+* **chart:** pending_top waits only on the hot years' tops (AOTY-163) ([7a44a8f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7a44a8ff76399ca5705f00377db455868714d837))
+* **chart:** stop writing the legacy og files (AOTY-173) ([9e595b8](https://github.com/eightyeighteyes/aoty-chart-toy/commit/9e595b89821795bbf8d807993196c6568547e12d))
+* **chart:** stop writing the legacy og files (AOTY-173) ([cbd7ed9](https://github.com/eightyeighteyes/aoty-chart-toy/commit/cbd7ed90e885c47a4913e126726907df2e05229a))
+* **config:** hot_years and history_years (AOTY-163) ([13f768f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/13f768fc9f8a1f489047521a39def68dceeac7d2))
+* **guardrails:** history knobs, limits and mb routing for any-year syncs (AOTY-163) ([a086d9f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a086d9f6c3d300354e0e50833271e04433d5541d))
+* **guardrails:** history knobs, read in chunks of ten (AOTY-163) ([a878fbb](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a878fbb3d427e9cf18d0f59f0537847d1f14adb6))
+* **infra:** mb reserved concurrency is a variable, prod 4, sandbox 2 (AOTY-154) ([cd5eedd](https://github.com/eightyeighteyes/aoty-chart-toy/commit/cd5eedd4379ed6120b7d308ce6b354aae1767996))
+* **infra:** park the mb Lambda's reserved concurrency at 4 in prod (AOTY-154) ([7a8da39](https://github.com/eightyeighteyes/aoty-chart-toy/commit/7a8da39f4f003c86eeb45ae2f244901ec1ab6f49))
+* **infra:** the api gets 1024 MB so a visit's threads have CPU (AOTY-174) ([e18b031](https://github.com/eightyeighteyes/aoty-chart-toy/commit/e18b0313c03e51409107463edd2a9f106f834dee))
+* **mb:** emit index_only, the answers no live search made (AOTY-163) ([cfbe749](https://github.com/eightyeighteyes/aoty-chart-toy/commit/cfbe7498824e54ab2359f5b3a5d4c09351bea87a))
+* **page:** a support kamp link in the credits footer (AOTY-111) ([c28b9d6](https://github.com/eightyeighteyes/aoty-chart-toy/commit/c28b9d6ff7e69e17b22b025371fa910aa6680e6a))
+* **page:** a support kamp link in the credits footer (AOTY-111) ([8f8a2b4](https://github.com/eightyeighteyes/aoty-chart-toy/commit/8f8a2b4aa62c195f31c6adfc76a433f1bfa8ac06))
+* **sync:** a second FIFO queue for past years, with its own mapping and workers (AOTY-164) ([a04fb1a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a04fb1af45e82a565c2b2e833c990eb9e975549a))
+* **sync:** a second FIFO queue for past years, with its own mapping and workers (AOTY-164) ([a87c349](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a87c349e09f98873aa9224a4791129c8f1e4f677))
+* **sync:** a store outside the hot years sends everything to mb-cold (AOTY-163) ([da8e32f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/da8e32fa6babf1cda58dce6320718809a450a5d6))
+* **tools:** delete_legacy_charts removes the yearless chart.json files (AOTY-126) ([adeb599](https://github.com/eightyeighteyes/aoty-chart-toy/commit/adeb5998dac0c8bf2c6648cf38290d6e278321a7))
+* **tools:** load test history backlogs, probes and a baseline; fake Last.fm history users (AOTY-164) ([90410be](https://github.com/eightyeighteyes/aoty-chart-toy/commit/90410bee76a282b6261f3d957306646c58e97338))
+* **tools:** serve_shell previews since-release first-visit panels (AOTY-165) ([c926692](https://github.com/eightyeighteyes/aoty-chart-toy/commit/c92669220ce602a56252b38eb955e9214f29d894))
+* **tools:** serve_shell previews since-release first-visit panels (AOTY-165) ([647f53b](https://github.com/eightyeighteyes/aoty-chart-toy/commit/647f53beff6aed5c3744bdf6483042bc75b3c0a6))
+* **tools:** serve_shell previews the history refusals (AOTY-163) ([73c947f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/73c947f8134bb256d9648de1f0493cb1e19a6436))
+* **tools:** the load test runs 50-member groups and reports what criterion 3 reads (AOTY-161) ([801866a](https://github.com/eightyeighteyes/aoty-chart-toy/commit/801866a995826f06eedd708ce0a89dde667e1059))
+* **tools:** the load test times a group visit, survives its timeout and checks the window fills (AOTY-174) ([4a18ff3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/4a18ff3811b6e259b51c54cff47f84f49c9fd41b))
+* **web:** say when older years are paused or a user's hour of years is used up (AOTY-163) ([a5bd34e](https://github.com/eightyeighteyes/aoty-chart-toy/commit/a5bd34ee77d44146ead4617427c428efd178ad7b))
+
+
+### Bug Fixes
+
+* **api:** a since-release window reports its own chart's album totals (AOTY-146) ([4a44931](https://github.com/eightyeighteyes/aoty-chart-toy/commit/4a44931ec2fd01f10912af74ad5510f737626acc))
+* **api:** count an unknown registration's history years from 2002, not the window's year (AOTY-163) ([f956cfd](https://github.com/eightyeighteyes/aoty-chart-toy/commit/f956cfd13faebab1ae58477626e9786701015a3e))
+* **api:** since-release windows report album totals of their own (AOTY-146) ([3bade7f](https://github.com/eightyeighteyes/aoty-chart-toy/commit/3bade7f297937cdcd2abd2efaeb76e98d3790008))
+* **groups:** a finished-error year that is re-syncing reads the same to the api and the builder (AOTY-168) ([9cba31e](https://github.com/eightyeighteyes/aoty-chart-toy/commit/9cba31eb541d7c17f10666208eeaa03c9de5f468))
+* **groups:** a group visit skips members by the window's years, as window_state does (AOTY-166) ([cc3cbe3](https://github.com/eightyeighteyes/aoty-chart-toy/commit/cc3cbe3dc8ad2309d78aba3b9973c60ca120788d))
+* **groups:** a group visit skips members by the window's years, as window_state does (AOTY-166) ([d605901](https://github.com/eightyeighteyes/aoty-chart-toy/commit/d6059012da845db9e97cb34fa525d79488a82d81))
+* **groups:** one loading count and one caller number on a group page (AOTY-160) ([1bf4f50](https://github.com/eightyeighteyes/aoty-chart-toy/commit/1bf4f500ea638e34d07229c3bb4ac8fd5c1f8e66))
+* **groups:** one readiness rule for the api and the chart builder (AOTY-160) ([f2e0039](https://github.com/eightyeighteyes/aoty-chart-toy/commit/f2e0039d5a3bfa399354ae143b11cb816e8b9282))
+* **groups:** rank a ready member with no store for the window instead of counting them waiting (AOTY-168) ([cfa601d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/cfa601db1ae3d11bae3a9fabb948ea0ff3246b3a))
+* **page:** chart grid columns are equal whatever the content (AOTY-162) ([99d5a92](https://github.com/eightyeighteyes/aoty-chart-toy/commit/99d5a92827d767cd4d77a6a6eb50d8fa7caeb538))
+* **page:** chart grid columns stay equal width (AOTY-162) ([d6c8973](https://github.com/eightyeighteyes/aoty-chart-toy/commit/d6c8973c5cfbe3fdf78b92344defbf25403318ab))
+* **page:** one caller number on the request line, banner and tab title (AOTY-160) ([63c944d](https://github.com/eightyeighteyes/aoty-chart-toy/commit/63c944dc3907e949a1136209baa843654d5d8abf))
+* **page:** the group banner and sub line show one loading count (AOTY-160) ([3a09a36](https://github.com/eightyeighteyes/aoty-chart-toy/commit/3a09a36dc9114091fb172b5698772b097a19536c))
+* **tools:** the load test tallies its answers without reading a kind before it exists (AOTY-164) ([21906b1](https://github.com/eightyeighteyes/aoty-chart-toy/commit/21906b1af646ecc176a27e85d147fe6c4f144deb))
+* **tools:** the load test's group build counts read the right columns (AOTY-175) ([fc8866c](https://github.com/eightyeighteyes/aoty-chart-toy/commit/fc8866cbefde383045f50600de0ff711906d6506))
+* **tools:** the load test's group build counts read the right columns (AOTY-175) ([441e9bd](https://github.com/eightyeighteyes/aoty-chart-toy/commit/441e9bdca98b23c1260c75eac1e9573f6b98fdc9))
+* **tools:** the load test's yardstick can sit behind the same plain syncs as a history run (AOTY-164) ([93b46e2](https://github.com/eightyeighteyes/aoty-chart-toy/commit/93b46e248b3876984d2db055a4bcd7fe15128cc2))
+
+
+### Performance Improvements
+
+* **chart:** keep settled albums items across warm runs, evicted by the mb lane's poke (AOTY-169) ([07ab5f9](https://github.com/eightyeighteyes/aoty-chart-toy/commit/07ab5f943d3f6e3509a38ea470c45af7bf9d70ea))
+* **chart:** keep settled albums items across warm runs, evicted by the mb lane's poke keys (AOTY-169) ([bf1f6bf](https://github.com/eightyeighteyes/aoty-chart-toy/commit/bf1f6bf313be767fa03b6c84b6c94d39a55a7701))
+* **infra:** trim alarms to the free ten (F1), metrics follow the alarm tier, one uptime metric (AOTY-171) ([4e17592](https://github.com/eightyeighteyes/aoty-chart-toy/commit/4e175925ce7402a57905bd59735730f4f3da25b0))
+* **infra:** trim alarms to the free ten (F1), metrics follow the alarm tier, one uptime metric (AOTY-171) ([026d150](https://github.com/eightyeighteyes/aoty-chart-toy/commit/026d150f1ec150d24ae35deb79241f91859bafae))
+* **metrics:** metrics only where an alarm reads them; an empty mb run writes none (AOTY-170) ([61ae124](https://github.com/eightyeighteyes/aoty-chart-toy/commit/61ae1247e1f49f5df53e4724fe261c2bc12aaea9))
+* **metrics:** metrics only where an alarm reads them; an empty mb run writes none (AOTY-170) ([f497274](https://github.com/eightyeighteyes/aoty-chart-toy/commit/f4972740817ee9002f0a44264ef0de77461aff28))
+
 ## [1.15.0](https://github.com/eightyeighteyes/aoty-chart-toy/compare/v1.14.0...v1.15.0) (2026-12-22)
 
 
