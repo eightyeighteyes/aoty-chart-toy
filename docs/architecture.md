@@ -280,12 +280,12 @@ sequenceDiagram
   participant S3 as site bucket
 
   O->>API: POST api/groups/<id>/members {username} (session cookie, JSON)
-  API->>G: Query the group: missing 404, not the owner 403, a member 200, 25 already 409 full
+  API->>G: Query the group: missing 404, not the owner 403, a member 200, 50 already 409 full
   API->>U: their row: blocked adds? 409 cannot_add
   opt new to the app
     API->>L: user.getInfo, after the new-user pause and the per-IP limit (as POST sync)
   end
-  API->>G: TransactWriteItems: meta (owner, count < 25, +1, chart_requested_at) + member item
+  API->>G: TransactWriteItems: meta (owner, count < 50, +1, chart_requested_at) + member item
   API->>Q: their sync, through POST sync's own path (cooldown, pause_syncs)
   API-)CB: {"group", "requested_at"} (via the chart queue)
   API-->>O: 201 {member, sync: queued | cooldown | in_progress | paused | not_queued}

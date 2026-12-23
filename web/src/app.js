@@ -1530,7 +1530,7 @@
   const loadingNow = chart => grp.loadingCount(chart, groupLive);
   // A group page's own clock for the still-checking offer (AOTY-142): it polls while pending anyway, so it
   // only needs when the top started being checked, and reads the group's finished windows at most every
-  // CHECKING_SLOW_MS (a 25-member read; never folded into the 60 s loop).
+  // CHECKING_SLOW_MS (a read of up to 50 members; never folded into the 60 s loop).
   let groupCheckingSince = null, nudgeInfoAt = 0;
 
   function groupHeading(name, year) {

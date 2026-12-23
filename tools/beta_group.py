@@ -9,14 +9,14 @@
 
 A group is the groups table's partition group#<slug> (lambdas/common/groups.py), the same items
 the api writes, so a group made here can be edited by its owner once signed in. Its page is
-kamp.fm<base>group/<slug>. create refuses a slug that's taken, and more than 25 members.
+kamp.fm<base>group/<slug>. create refuses a slug that's taken, and more than MAX_MEMBERS (50).
 Members come from .env's LASTFM_USERS unless --members is given, so no username is ever in the
 repo. Admin credentials (aws CLI). Output names members by count only.
 
 migrate copies the beta's S3 files (s3://kamp-aoty-<env>-store/groups/<slug>/group.json, before
 AOTY-48) into the table under the same slug, with --owner as the owner; groups already in the
 table are skipped, and the S3 files are left alone (remove them once the charts check out).
---dry-run shows what it would do. A beta group over 25 members is refused: trim it first.
+--dry-run shows what it would do. A beta group over MAX_MEMBERS (50) is refused: trim it first.
 
 Members' syncs go through the sync queue directly (the message the README's "Running a sync by
 hand" sends), so they skip the api's cooldown and new-user limits: a beta of a few dozen.

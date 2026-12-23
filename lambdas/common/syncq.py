@@ -1,7 +1,7 @@
 """Which sync queue a listening year goes to (AOTY-164).
 
 SQS FIFO has no priority, so past years have a queue of their own: `sync-history`, with its own event
-source mapping and workers. A since-release visit (575 messages for 25 members from 2004) then never
+source mapping and workers. A since-release visit (1,150 messages for 50 members from 2004) then never
 holds up a new user's current-year sync, and disabling that mapping stops history alone.
 
   sync          the default year (last year until Feb 1) and the current year
