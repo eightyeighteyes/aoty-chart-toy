@@ -1,5 +1,6 @@
 """Runtime guardrail settings from SSM (lambdas/common/guardrails.py, AOTY-26)."""
 
+import json
 import re
 from pathlib import Path
 
@@ -76,7 +77,8 @@ def test_a_typo_keeps_the_last_good_value(capsys):
   ssm.values["pause_new_users"] = "flase"
   clock.t += g.TTL_S + 1
   assert r.get().pause_new_users  # still paused: a typo mustn't un-pause
-  assert '"GuardrailBadValue": 1' in capsys.readouterr().out
+  (line,) = [json.loads(x) for x in capsys.readouterr().out.splitlines() if '"GuardrailBadValue"' in x]
+  assert line["GuardrailBadValue"] == 1 and "_aws" not in line  # a plain field (AOTY-171)
 
 
 def test_a_typo_on_a_first_read_means_the_default():

@@ -92,7 +92,20 @@ def test_all_up_emits_zero_failures(mods, capsys):
   out = handler.handler({}, None, deps)
   assert out["failures"] == 0 and len(fetched) == 3
   line = _emf(capsys)
-  assert (line["UptimeChecks"], line["UptimeFailures"], line["Environment"]) == (1, 0, "staging")
+  assert (line["UptimeFailures"], line["Environment"]) == (0, "staging")
+  # One uptime metric (AOTY-171): uptime-silent counts UptimeFailures' samples, so a 0 is still written.
+  assert line["_aws"]["CloudWatchMetrics"][0]["Metrics"] == [{"Name": "UptimeFailures", "Unit": "Count"}]
+  assert "UptimeChecks" not in line
+
+
+@pytest.mark.parametrize(("tier", "declared"), [("full", True), ("basic", True), ("none", False)])
+def test_the_metric_follows_the_alarm_tier(mods, capsys, monkeypatch, tier, declared):
+  _, handler = mods
+  monkeypatch.setenv("AOTY_METRICS", tier)
+  deps, _ = _deps(handler, GOOD)
+  handler.handler({}, None, deps)
+  (line,) = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+  assert ("_aws" in line) == declared and line["UptimeFailures"] == 0
 
 
 def test_the_chart_check_reads_the_default_years_chart(mods, capsys):
@@ -157,4 +170,4 @@ def test_a_crash_still_emits_and_counts_as_a_failure(mods, capsys):
   deps = handler.Deps(env={"BASE_PATH": BASE, "AOTY_ENV": "prod"}, fetch=None, user=boom, clock=lambda: 1.0)
   assert handler.handler({}, None, deps)["failures"] == 1
   line = _emf(capsys)
-  assert (line["UptimeChecks"], line["UptimeFailures"]) == (1, 1)
+  assert line["UptimeFailures"] == 1

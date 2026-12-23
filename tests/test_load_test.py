@@ -22,11 +22,12 @@ def lt():
 
 
 def test_the_fake_switch_keeps_every_other_variable(lt):
-  env = {"AOTY_ENV": "sandbox", "BASE_PATH": "/x/"}
+  env = {"AOTY_ENV": "sandbox", "BASE_PATH": "/x/", "AOTY_METRICS": "none"}
   on = lt.with_fake(env, True)
-  assert on == {**env, "LASTFM_FAKE": "1"}
+  # AOTY-171: sandbox writes no metric (tier none); the run sets full, so the fake's FakeLastfmCalls is one.
+  assert on == {**env, "LASTFM_FAKE": "1", "AOTY_METRICS": "full"}
   assert lt.with_fake(on, False) == env
-  assert lt.with_fake(None, False) == {}
+  assert lt.with_fake(None, False) == {"AOTY_METRICS": "none"}
 
 
 def test_restoring_deletes_what_wasnt_there(lt):

@@ -251,8 +251,8 @@ def test_a_run_with_only_resolved_messages_still_reports_throughput(h, capsys):
   out = h.handler({}, Context(clock, 900), deps)
   assert out["already_resolved"] == 1 and deps.mb.calls == []
   line = emf(capsys)
-  names = {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
-  assert "RunSeconds" in names and "RunSeconds" in line and "AlbumsPerSecond" in line  # the rate: a field
+  # Plain fields since AOTY-171: mb declares no metric (mb-slow and mb-throttled are gone).
+  assert "_aws" not in line and "RunSeconds" in line and "AlbumsPerSecond" in line
 
 
 def test_resolves_writes_items_and_deletes_messages(h):
@@ -400,7 +400,7 @@ def test_a_live_miss_stores_the_untrusted_index_answer(h, capsys):
   assert out["index_fallbacks"] == 1 and out["missed"] == 0
   line = emf(capsys)
   assert line["index_fallbacks"] == 1
-  assert "index_fallbacks" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
+  assert "_aws" not in line  # a plain field: mb declares no metric (AOTY-171)
 
 
 def test_shards_are_cached_across_runs(h):
@@ -834,10 +834,9 @@ def test_a_past_years_miss_costs_no_musicbrainz_request_and_is_counted(h, capsys
   assert out["index_final_misses"] == 1
   line = emf(capsys)
   assert line["index_final_misses"] == 1 and line["index_old_trusted"] == 0
-  assert "index_final_misses" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
-  # AOTY-163: the plain field that takes index-only answers out of the live rate (infra/README.md, mb-slow)
+  # AOTY-163: the plain field that takes index-only answers out of the live rate (the dashboard's albums/s)
   assert line["index_only"] == 1 and line["AlbumsResolved"] + line["AlbumsMissed"] >= line["index_only"]
-  assert "index_only" not in {m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
+  assert "_aws" not in line  # plain fields: mb declares no metric (AOTY-171)
 
   deps, sqs, clock = world(h, s3=s3)
   sqs.send("q/cold", msg("Gone") | {"year": 2026})

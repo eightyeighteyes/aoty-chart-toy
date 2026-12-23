@@ -1,13 +1,14 @@
-"""The CloudWatch metric budget (AOTY-170, AOTY-155's findings).
+"""The CloudWatch metric budget (AOTY-170, AOTY-171; AOTY-155's findings).
 
 Custom metrics are billed per name per env for every hour that gets a datapoint, and 82% of the bill was
 the mb lane's empty 5-minute runs declaring ~20 names. The rule: a kamp-aoty EMF metric name is declared
-only where an alarm in infra/modules/stack/alarms.tf reads it; every other value stays a plain field on
-the same line (Logs Insights reads those free). An empty mb run declares none at all.
+only where an alarm in infra/modules/stack/alarms.tf reads it, and only in an env whose alarm tier has
+that alarm (AOTY_METRICS, set from the same Terraform value as `alarms`). Every other value stays a plain
+field on the same line (Logs Insights reads those free).
 
-Every emitter is run here with fakes and its printed lines collected, so the checks see what the code
-really prints, and alarms.tf and dashboard.tf are parsed so nothing an alarm or a widget reads can stop
-being written.
+Every emitter is run here with fakes, once per tier, and its printed lines collected, so the checks see
+what the code really prints, and alarms.tf and dashboard.tf are parsed so nothing an alarm or a widget
+reads can stop being written.
 """
 
 import importlib.util
@@ -18,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_alarm_set as alarm_set
 import test_mb_handler as tmb
 
 import build as index_build
@@ -26,11 +28,11 @@ from common import fakelastfm, guardrails, lastfm
 ROOT = Path(__file__).resolve().parent.parent
 STACK = ROOT / "infra" / "modules" / "stack"
 NOW = 1_795_000_000
+TIERS = ("full", "basic", "none")
 
 # Read by no alarm: tools/load_test.py reads it with get-metric-data, and only the sandbox load test's
-# fake Last.fm writes it.
+# fake Last.fm writes it (the load test sets sandbox's tier to full for its run).
 NOT_ALARMED_OK = {"FakeLastfmCalls"}
-MAX_NAMES = 13
 
 # Files that print an EMF line. A new one must be run by `emitted_lines` below (test_every_emitter_...).
 EMITTERS = {
@@ -46,8 +48,8 @@ EMITTERS = {
   "jobs/index/build.py",
 }
 
-# A tidy busy-run metric set: exactly what mb-slow and mb-throttled read.
-MB_ALARMED = {"MbRequests", "MbThrottled", "AlbumsResolved", "AlbumsMissed", "AlbumsFailed", "RunSeconds"}
+# mb's values, plain fields since AOTY-171 (mb-slow and mb-throttled, which read them, are gone).
+MB_FIELDS = {"MbRequests", "MbThrottled", "AlbumsResolved", "AlbumsMissed", "AlbumsFailed", "RunSeconds"}
 
 
 def load(name, rel):
@@ -79,8 +81,9 @@ def mb_run(capsys, *, messages):
   return printed(capsys)[-1]
 
 
-def emitted_lines(capsys, monkeypatch):
-  """{emitter: [lines]} for every code path that prints an EMF line."""
+def emitted_lines(capsys, monkeypatch, tier="full"):
+  """{emitter: [lines]} for every code path that prints an EMF line, under one metric tier."""
+  monkeypatch.setenv("AOTY_METRICS", tier)
   lines = defaultdict(list)
   env = {"AOTY_ENV": "test"}
   clock = lambda: NOW  # noqa: E731
@@ -136,6 +139,11 @@ def lines(capsys, monkeypatch):
   return emitted_lines(capsys, monkeypatch)
 
 
+@pytest.fixture(params=TIERS)
+def tier_lines(request, capsys, monkeypatch):
+  return request.param, emitted_lines(capsys, monkeypatch, request.param)
+
+
 def all_declared(lines):
   return {n for ls in lines.values() for line in ls for n in declared(line)}
 
@@ -147,19 +155,19 @@ def all_keys(lines):
 # ---- what infra reads ------------------------------------------------------------------------
 
 
-def alarm_metrics():
-  """kamp-aoty metric names alarms.tf reads: simple `metric = "X"` and math `tomap({ k = "X" })`."""
-  text = (STACK / "alarms.tf").read_text(encoding="utf-8")
+def alarm_metrics(tier="full"):
+  """kamp-aoty EMF metric names the tier's alarms read: `metric = "X"`, and a math alarm's
+  `tomap({ k = "X" })`. api-5xx's metric is the access-log filter's (`local.api_server_errors_metric`),
+  written by no code, so it isn't a literal here."""
   names = set()
-  starts = [m.start() for m in re.finditer(r'namespace\s*=\s*"kamp-aoty"', text)]
-  for start in starts:
-    nxt = text.find("namespace", start + 10)
-    block = text[start : nxt if nxt != -1 else len(text)]
-    if m := re.search(r'\bmetric\s*=\s*"(\w+)"', block):
+  for alarm in alarm_set.tier_alarms(tier).values():
+    body = alarm["body"]
+    if alarm_set.attr(body, "namespace") != "kamp-aoty":
+      continue
+    if m := re.search(r'^\s*metric\s*=\s*"(\w+)"', body, re.M):
       names.add(m.group(1))
-    if m := re.search(r"\bmetrics\s*=\s*tomap\(\{(.*?)\}\)", block, re.S):
+    if m := re.search(r"\bmetrics\s*=\s*tomap\(\{(.*?)\}\)", body, re.S):
       names |= set(re.findall(r'"(\w+)"', m.group(1)))
-  assert {"MbRequests", "RunSeconds", "UptimeChecks", "ChartFailures"} <= names  # the parse found them
   return names
 
 
@@ -189,22 +197,43 @@ def test_an_empty_mb_run_declares_no_metric_and_keeps_its_fields(capsys):
   assert line["messages"] == 0 and line["MbRequests"] == 0 and line["Environment"] == "test"
 
 
-def test_a_busy_mb_run_declares_exactly_what_mb_slow_and_mb_throttled_read(capsys):
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_busy_mb_run_declares_no_metric_in_any_tier_and_keeps_its_fields(capsys, monkeypatch, tier):
+  # AOTY-171: mb-slow and mb-throttled are gone (mb-hot-age covers what users feel), so mb has no metric.
+  monkeypatch.setenv("AOTY_METRICS", tier)
   line = mb_run(capsys, messages=2)
-  assert set(declared(line)) == MB_ALARMED
+  assert declared(line) == [] and "_aws" not in line
   assert line["AlbumsResolved"] == 2 and line["RunSeconds"] >= 0
-  # The rest stay on the line as plain fields, for Logs Insights and the dashboard.
-  assert {"IndexHits", "MbDeadlineStops", "TracksReused", "LastfmCalls", "HotQueueDepth"} <= set(line)
+  # Every value stays on the line as a plain field, for Logs Insights and the dashboard.
+  assert MB_FIELDS | {"IndexHits", "MbDeadlineStops", "TracksReused", "LastfmCalls", "HotQueueDepth"} <= set(
+    line
+  )
 
 
-def test_every_declared_metric_is_read_by_an_alarm(lines):
-  unread = all_declared(lines) - alarm_metrics() - NOT_ALARMED_OK
-  assert not unread, f"metrics no alarm reads (make them plain fields): {sorted(unread)}"
+def test_each_tier_declares_exactly_the_metrics_its_alarms_read(tier_lines):
+  tier, lines = tier_lines
+  expected = alarm_metrics(tier) | (NOT_ALARMED_OK if tier == "full" else set())
+  assert all_declared(lines) == expected, f"tier {tier}"
 
 
-def test_at_most_thirteen_metric_names_across_every_emitter(lines):
-  names = all_declared(lines)
-  assert len(names) <= MAX_NAMES, sorted(names)
+def test_the_tiers_metrics_are_uptime_failures_and_chart_failures_at_most():
+  assert alarm_metrics("full") == {"UptimeFailures", "ChartFailures"}
+  assert alarm_metrics("basic") == {"UptimeFailures"}
+  assert alarm_metrics("none") == set()
+
+
+def test_uptime_silent_counts_the_one_uptime_metric_samples():
+  # E: one uptime metric. Every run writes UptimeFailures (0 when fine), so its SampleCount is the runs;
+  # missing data breaches, so the alarm change and dropping UptimeChecks ship together.
+  body = alarm_set.tier_alarms("full")["uptime-silent"]["body"]
+  assert alarm_set.attr(body, "metric") == "UptimeFailures"
+  assert alarm_set.attr(body, "stat") == "SampleCount"
+  assert alarm_set.attr(body, "missing") == "breaching"
+
+
+def test_an_uptime_run_declares_only_uptime_failures(lines):
+  (line,) = lines["uptime"]
+  assert declared(line) == ["UptimeFailures"] and "UptimeChecks" not in line
 
 
 def test_every_metric_an_alarm_or_dashboard_widget_reads_is_still_emitted(lines):

@@ -869,9 +869,8 @@ def test_each_sign_in_request_emits_one_line_with_its_outcome(h, capsys):
   lines = _emf(capsys)
   assert [x["auth"] for x in lines] == ["started", "signed_in", "anonymous"]
   assert [x["LastfmCalls"] for x in lines] == [0, 1, 0]
-  assert all(
-    set(m["Name"] for m in x["_aws"]["CloudWatchMetrics"][0]["Metrics"]) == {"AuthFailures"} for x in lines
-  )
+  # AOTY-171: auth-failures is gone, so AuthFailures is a plain field (no "_aws" block).
+  assert not any("_aws" in x for x in lines)
   assert [x["AuthFailures"] for x in lines] == [0, 0, 0]
 
 

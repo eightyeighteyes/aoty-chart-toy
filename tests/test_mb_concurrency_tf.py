@@ -31,11 +31,6 @@ def check_env(tf, value):
   assert re.search(rf"^\s*mb_concurrency\s*=\s*{value}\b", tf, re.M)
 
 
-def check_alarm(tf):
-  block = _flat(tf.split("mb-throttled = {")[1].split("threshold")[1].split("\n")[0])
-  assert block == "= 0.85"
-
-
 def _read(*parts):
   return INFRA.joinpath(*parts).read_text()
 
@@ -54,5 +49,4 @@ def test_prod_runs_four_and_sandbox_two_and_staging_takes_the_default():
   assert "mb_concurrency" not in _read("envs", "staging", "main.tf")
 
 
-def test_the_mb_throttled_threshold_is_still_85_percent():
-  check_alarm(_read("modules", "stack", "alarms.tf"))
+# The mb-throttled threshold check went with the alarm (AOTY-171, tests/test_alarm_set.py).
