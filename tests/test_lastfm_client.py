@@ -143,10 +143,10 @@ def test_album_track_count_not_found_is_none_but_other_errors_raise():
 
 
 def _emf_lines(capsys):
-  return [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"_aws"' in line]
+  return [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"LastfmErrors"' in line]
 
 
-def test_a_failed_call_emits_one_lastfm_errors_line_inside_a_lambda(monkeypatch, capsys):
+def test_a_failed_call_logs_one_lastfm_errors_line_inside_a_lambda(monkeypatch, capsys):
   monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "kamp-aoty-staging-sync")
   monkeypatch.setenv("AOTY_ENV", "staging")
   http = FakeHTTP(*[(200, {"error": 16, "message": "temporary"})] * lastfm.MAX_ATTEMPTS)
@@ -157,7 +157,7 @@ def test_a_failed_call_emits_one_lastfm_errors_line_inside_a_lambda(monkeypatch,
   line = lines[0]
   assert line["LastfmErrors"] == 1 and line["Environment"] == "staging"
   assert line["method"] == "user.getrecenttracks" and line["code"] == "16"
-  assert line["_aws"]["CloudWatchMetrics"][0]["Metrics"] == [{"Name": "LastfmErrors", "Unit": "Count"}]
+  assert "_aws" not in line  # a plain field since lastfm-errors went (AOTY-171)
   assert "alice" not in json.dumps(line)
 
 

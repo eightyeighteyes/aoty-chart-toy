@@ -29,7 +29,7 @@ half a minute.
 
 Failure rules:
 - A malformed value is ignored: the last good value (else the default) stays, with an error log and
-  a GuardrailBadValue metric, so a typo can't silently un-pause anything.
+  a GuardrailBadValue field (a plain EMF field since AOTY-171), so a typo can't silently un-pause anything.
 - If SSM can't be read, the last good settings stay. A container that has never read them treats
   new users, group writes and history as paused (Settings.new_users_paused, groups_paused,
   history_paused): during a surge, a cold start mustn't ignore an active pause.
@@ -38,17 +38,17 @@ Failure rules:
 """
 
 import hmac
-import json
 import logging
 import random
 import time
 from dataclasses import dataclass, replace
 
+from common import emf
+
 log = logging.getLogger()
 
 TTL_S = 30
 JITTER_S = 5
-NAMESPACE = "kamp-aoty"
 
 
 @dataclass(frozen=True)
@@ -217,12 +217,6 @@ def origin_ok(header, secrets):
 
 
 def _emit_bad(env_name, count):
-  print(json.dumps({
-    "_aws": {
-      "Timestamp": int(time.time() * 1000),
-      "CloudWatchMetrics": [{"Namespace": NAMESPACE, "Dimensions": [["Environment"]],
-                             "Metrics": [{"Name": "GuardrailBadValue", "Unit": "Count"}]}],
-    },
-    "Environment": env_name,
-    "GuardrailBadValue": count,
-  }))  # fmt: skip
+  # A plain field since AOTY-171 (guardrail-bad-value went): the dashboard queries it, and the
+  # ERROR log line above names the parameter.
+  emf.emit(env_name, {}, GuardrailBadValue=count)

@@ -1,5 +1,6 @@
 """The load test's stand-in Last.fm (lambdas/common/fakelastfm.py, AOTY-26), through the real client."""
 
+import json
 import urllib.request
 
 import pytest
@@ -54,5 +55,5 @@ def test_album_info_has_tracks_and_no_cover(fake):
 def test_every_call_is_counted(fake, capsys):
   fake.user_info("loadtest-1")
   fake.weekly_album_chart("loadtest-1", 0, 1)
-  out = capsys.readouterr().out
-  assert out.count('"FakeLastfmCalls": 1') == 2 and '"Environment": "sandbox"' in out
+  lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+  assert [x["FakeLastfmCalls"] for x in lines] == [1, 1] and {x["Environment"] for x in lines} == {"sandbox"}

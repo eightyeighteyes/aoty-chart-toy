@@ -229,7 +229,7 @@ def sync_outcome(status, body, new=False):
   return str(body.get("reason") or body.get("error") or status)
 
 
-# Sign-in outcomes that only a fault on our side can cause (AOTY-53's AuthFailures, which is alarmed):
+# Sign-in outcomes that only a fault on our side can cause (AOTY-53's AuthFailures, a plain field since AOTY-171):
 # the keys or secret unreadable, Last.fm failing for a reason that isn't the token, a name we refuse.
 # Anyone can send the callback a bad state, no token or a made-up one, so those never count.
 _OUR_AUTH_FAILURES = frozenset({"unavailable", "bad_name"})

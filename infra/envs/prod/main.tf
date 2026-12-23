@@ -41,7 +41,7 @@ module "stack" {
   base_path                     = "/toys/aoty/"
   cloudfront_distribution_arn   = "arn:aws:cloudfront::424416271636:distribution/EU1A3HSUCEQS9" # kamp.fm
   albums_point_in_time_recovery = true
-  alarms                        = "full" # AOTY-27
+  alarms                        = "full" # AOTY-27; the ten of AOTY-171 (F1), and the metrics they read
   # The execute-api lock (AOTY-26): user routes need kamp.fm's origin secret. Turned on after
   # staging's lock checked out on 2026-11-24 (infra/README.md, "Guardrails").
   enforce_origin = true

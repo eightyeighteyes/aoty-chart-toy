@@ -7,25 +7,40 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
 - **One SNS topic for everything**, `kamp-aoty-alerts` in `infra/global/`: every env's alarms,
   the budget, and AOTY-37's stale-index alarms when they come. The email subscription is made by
   hand (`infra/README.md`, "Alerts"): the repo is public, so the address must never be in it.
-- **Tiers:** prod `full` (about 18 alarms), staging `basic` (DLQs and uptime), sandbox `none`.
-  The sandbox deploy role gets **no** alarm writes: any branch can use it.
-- Free tier is 10 alarms for the whole account, so the rest is about $0.10/month each. A new
-  alarm goes in prod only unless staging really needs it.
-- **Thresholds come from measurements, not "any wait":**
-  - The sync queue age limit is 4 h, because `max_queue_for_new` 500 at the load test's ~2.3
-    syncs/min is a ~3.6 h line by design.
-  - mb throughput counts misses as well as resolved albums, or the daily re-check pass would fire it.
-  - The 503 threshold is 85%, because 45–61% is normal for one client and 72–78% was measured at 1–8 clients (2026-12-20).
+- **Ten alarms, all prod (AOTY-171, AOTY-155's option F1, user decision 2026-12-22):** `dlq-chart`,
+  `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`, `chart-backlog`, `api-5xx`,
+  `chart-failures`, `mb-hot-age`. That's the account's free 10 alarm units; an 11th is ~$0.10/month, and a
+  metric-math alarm bills a unit per inner metric (none is left). `tests/test_alarm_set.py` holds each env
+  to the list, so **adding an alarm is a cost decision for the user**, and it fails the test until the
+  list changes.
+  - Tiers (`alarms`): prod `full`, staging and sandbox `none`. `basic` (DLQs + uptime) is valid but unused.
+    The sandbox deploy role gets **no** alarm writes: any branch can use it.
+  - Gone: staging's six, the Lambda `*-errors`, the `*-recursion-dropped`, `sync-queue-age`,
+    `lastfm-errors`, `guardrail-bad-value`, `auth-failures`, `api-errors`, `mb-slow`, `mb-throttled`. Their
+    values are dashboard widgets (`infra/README.md`, "Without an alarm").
+- **Metrics follow the alarm tier (AOTY-171):** every function gets `AOTY_METRICS = var.alarms`, and
+  `common/emf.TIERS` says what each tier declares: `full` `ChartFailures`, `UptimeFailures` (and
+  `FakeLastfmCalls`, the sandbox load test's), `basic` `UptimeFailures`, `none` nothing. Any other metric
+  passed to `emf` is written as a plain field. Unset means `full` (tests, laptop tools).
+  - Every emitter goes through `common/emf.py` (uptime, lastfm, guardrails and fakelastfm were hand-built).
+  - `tools/load_test.py` sets sandbox's tier to `full` for its run (with `LASTFM_FAKE`) and back to `none`.
+- **One uptime metric (AOTY-171):** `uptime-silent` alarms on the `SampleCount` of `UptimeFailures`,
+  which every run writes (0 when fine); `UptimeChecks` is gone. It treats missing data as breaching, so
+  the alarm change and dropping the metric shipped together (prod applies Terraform before the code
+  upload, the safe order). A prod uptime function without `AOTY_METRICS` full/basic would trip it.
+- **Thresholds come from measurements, not "any wait":** the mb lane's normal (1.5–2.3 albums/s per
+  client; 45–61% 503s for one client, 72–78% at 1–8) is now only the dashboard's, since `mb-slow` and
+  `mb-throttled` went.
 - **The DLQ alarms keep their state on missing data.** SQS stops publishing for an untouched queue
   after about 6 h, even with messages in it, and that would otherwise send a false "OK".
 - **API 5xx is counted from the access log**, not API Gateway's 5xx metric. The api's own 503s
   (busy, paused) are deliberate. `status` is a string in the jsonencoded log, so the filter
   compares strings. The env is in the metric name (`ApiServerErrors-prod`), because a filter with a
   default value can't have dimensions.
-- `LastfmErrors` is one EMF line per failed `Client.call`, after retries, leaving out 6 and 17
-  (and, for `auth.getSession`, the token answers 4, 14 and 15: anyone can send the callback a
-  made-up token, which would otherwise trip the alarm at will; 13, a bad signature, counts). It is
-  printed only inside a Lambda (`AWS_LAMBDA_FUNCTION_NAME`).
+- `LastfmErrors` (a plain field since AOTY-171) is one EMF line per failed `Client.call`, after
+  retries, leaving out 6 and 17 (and, for `auth.getSession`, the token answers 4, 14 and 15: anyone can
+  send the callback a made-up token; 13, a bad signature, counts). It is printed only inside a Lambda
+  (`AWS_LAMBDA_FUNCTION_NAME`).
 - **Chart requests go through a FIFO queue** (AOTY-144, 2026-12-19), `kamp-aoty-<env>-chart.fifo`, all in one
   message group `charts`, via `common/chartq.send_chart` (sync, mb, api) or the aws CLI (the schedule,
   `rebuild_charts`, `beta_group`). FIFO delivers one at a time, so builds stay serial; reserved
@@ -65,19 +80,17 @@ Monitoring, alarms and metrics. The infrastructure rules that apply to every cha
   is billed (~$0.30/month per env past the account's free 10) for every hour it gets a datapoint.
   Before this, ~40 names x 3 envs were ~$18 of ~$20/month, 82% of it the mb lane's empty 5-minute runs
   declaring ~20 names in every env, sandbox included.
-  - Kept: the 12 names `alarms.tf` reads (mb-slow's and mb-throttled's 6, `ChartFailures`,
-    `AuthFailures`, `LastfmErrors`, `GuardrailBadValue`, `UptimeChecks`, `UptimeFailures`), plus
-    `FakeLastfmCalls` (the sandbox load test reads it).
-  - **An empty mb run declares no metric at all**; its line keeps every field. mb-slow and mb-throttled
-    treat missing data as not breaching and guard on volume, so gaps are safe.
+  - Since AOTY-171 only 2 names are metrics, in prod only: `ChartFailures` and `UptimeFailures` (plus
+    `FakeLastfmCalls` during a sandbox load test). mb, the api's auth lines, Last.fm errors and guardrail
+    values declare none.
   - Everything else is a plain field under its old name, and its dashboard widget is a Logs Insights
-    widget (`stats ... by bin()`) over that field. A line with no metric has no `_aws` block
-    (`common/emf.line`). New code emits through `common/emf.py`.
-  - `tests/test_metric_budget.py` runs every emitter with fakes: a declared name no alarm reads fails,
-    as do more than 13 names, an alarm or metric widget naming a metric nothing emits, a query reading
-    a field nothing writes, and a new EMF-printing file the harness doesn't run.
-  - **Adding an alarm on a new value** means declaring it as a metric in its emitter, and adding it to
-    the test's expectations if it changes the mb busy-run set.
+    widget (`stats ... by bin()`) over that field; no kamp-aoty metric widget is left. A line with no
+    metric has no `_aws` block (`common/emf.line`). New code emits through `common/emf.py`.
+  - `tests/test_metric_budget.py` runs every emitter with fakes, once per tier: each tier must declare
+    exactly the names its alarms read; an alarm or metric widget naming a metric nothing emits fails, as
+    do a query reading a field nothing writes and a new EMF-printing file the harness doesn't run.
+  - **Adding an alarm on a new value** means adding its name to `common/emf.TIERS` (and declaring it in
+    its emitter), and the alarm to `tests/test_alarm_set.py`'s list: a user decision past ten.
   - Logs Insights queries are checked only by running them (`aws logs start-query`), not by `validate`.
 - **`LastfmCalls` is one field that every function's line carries with its own run's calls**; the
   dashboard sums it across log groups. `Client.calls` is a running total for the warm container, so

@@ -153,7 +153,7 @@ def resolve(albums, *, search, lastfm_tracks, track_years, now, year_from_index=
       fallbacks.add(k)
   stats["index_fallbacks"] = len(fallbacks)
   stats["index_final_misses"], stats["index_old_trusted"] = len(final_miss), len(old)
-  # Answers no live year search made (AOTY-163), to take out of the lane's rate (infra/README.md, mb-slow).
+  # Answers no live year search made (AOTY-163), to take out of the lane's rate (the dashboard's albums/s).
   stats["index_only"] = len(albums) - stats["tracks_only"] - len(todo)
 
   tracks = {}

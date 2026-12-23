@@ -8,49 +8,43 @@
 # not alarmed. API Gateway metrics are per stage: per-route data needs detailed metrics, which
 # are billed, and the routes are only GET, POST and $default.
 #
-# kamp-aoty metric widgets show only names an alarm reads (AOTY-170): every other value is a plain
-# field on its EMF line, drawn here by a Logs Insights widget over the same field, so it bills no
-# metric hours. tests/test_metric_budget.py checks every kamp-aoty metric named here is still emitted
-# and every CamelCase field a query reads is on some line.
+# No kamp-aoty metric widget is left (AOTY-170, AOTY-171): every value is a plain field on its EMF line
+# (the two alarmed metrics are fields too), drawn here by a Logs Insights widget over the same field, so
+# the dashboard is the same in every env whatever its metric tier and bills no metric hours.
+# tests/test_metric_budget.py checks any kamp-aoty metric named here is still emitted and every
+# CamelCase field a query reads is on some line.
 
 locals {
   dashboard_name = "${local.prefix}-dashboard"
 
-  env_dim = ["Environment", var.environment]
-  fn      = { for k, f in aws_lambda_function.fn : k => f.function_name }
-  hidden  = { visible = false }
-  lg      = { for k, g in aws_cloudwatch_log_group.fn : k => g.name }
+  fn = { for k, f in aws_lambda_function.fn : k => f.function_name }
+  lg = { for k, g in aws_cloudwatch_log_group.fn : k => g.name }
 
   lastfm_label = var.environment == "sandbox" ? "Last.fm calls (includes the load-test fake)" : "Last.fm calls"
 
   dashboard_widgets = [
     { type = "text", width = 24, height = 1, properties = { markdown = "## MusicBrainz lane (mb)" } },
+    # Plain fields since AOTY-171 (mb-slow and mb-throttled went, so mb declares no metric). Busy runs
+    # only: an empty run has no RunSeconds.
     {
-      type = "metric", width = 6, height = 6
+      type = "log", width = 6, height = 6
       properties = {
-        title = "Albums answered per second", region = local.region, stat = "Sum", period = 3600, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "AlbumsResolved", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "res" })],
-          ["kamp-aoty", "AlbumsMissed", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "mis" })],
-          ["kamp-aoty", "AlbumsFailed", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "fail" })],
-          ["kamp-aoty", "RunSeconds", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "secs" })],
-          [{ expression = "(res + mis + fail) / secs", label = "albums/s (misses count)", id = "rate" }],
-        ]
-        annotations = { horizontal = [[{ label = "AOTY-12 baseline", value = 1.5 }, { value = 2.3 }]] }
-        yAxis       = { left = { min = 0 } }
+        title  = "Albums answered per second (misses count; AOTY-12 baseline 1.5-2.3 per client)"
+        region = local.region
+        view   = "timeSeries"
+        query = join(" ", [
+          "SOURCE '${local.lg["mb"]}' | filter ispresent(RunSeconds)",
+          "| stats (sum(AlbumsResolved) + sum(AlbumsMissed) + sum(AlbumsFailed)) / sum(RunSeconds) as albums_per_s by bin(1h)",
+        ])
       }
     },
     {
-      type = "metric", width = 6, height = 6
+      type = "log", width = 6, height = 6
       properties = {
-        title = "MusicBrainz 503 share", region = local.region, stat = "Sum", period = 3600, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "MbThrottled", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "thr" })],
-          ["kamp-aoty", "MbRequests", local.env_dim[0], local.env_dim[1], merge(local.hidden, { id = "req" })],
-          [{ expression = "100 * thr / req", label = "% of requests refused", id = "pct" }],
-        ]
-        annotations = { horizontal = [{ label = "alarm (mb-throttled)", value = 85 }] }
-        yAxis       = { left = { min = 0, max = 100 } }
+        title  = "MusicBrainz 503 share (%; normal 45-78)"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["mb"]}' | filter ispresent(RunSeconds) | stats 100 * sum(MbThrottled) / sum(MbRequests) as refused_pct by bin(1h)"
       }
     },
     {
@@ -153,7 +147,8 @@ locals {
           ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.main["sync"].name, { label = "waiting" }],
           ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.main["sync"].name, { label = "oldest (s)", yAxis = "right" }],
         ]
-        annotations = { horizontal = [{ label = "alarm (sync-queue-age)", value = 14400, yAxis = "right" }] }
+        # sync-queue-age (4 h) went with AOTY-171; the guardrails' design line is still ~3.6 h.
+        annotations = { horizontal = [{ label = "4 h", value = 14400, yAxis = "right" }] }
       }
     },
     {
@@ -309,19 +304,23 @@ locals {
         query  = "SOURCE '${local.lg["api"]}' | filter source = \"api\" and ispresent(SyncRequests) | stats sum(SyncRequests) as sync_requests by bin(5m)"
       }
     },
+    # The access log, by the api-5xx filter's rule (api.tf), so every env has it, not only prod's
+    # filter metric: 5xx that aren't the api's own 503s (an integration error message isn't "-").
     {
-      type = "metric", width = 8, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Server errors, guardrails", region = local.region, stat = "Sum", period = 300, view = "timeSeries"
-        metrics = concat(
-          # Only prod has the filter behind it (api.tf), so only prod gets the line.
-          var.alarms == "full" ? [["kamp-aoty", local.api_server_errors_metric, { label = "server errors (not deliberate 503s)" }]] : [],
-          [["kamp-aoty", "GuardrailBadValue", local.env_dim[0], local.env_dim[1], { label = "bad guardrail values", yAxis = "right" }]],
-        )
+        title  = "Server errors (not deliberate 503s, per 5 min)"
+        region = local.region
+        view   = "timeSeries"
+        query = join(" ", [
+          "SOURCE '${aws_cloudwatch_log_group.api_access.name}'",
+          "| filter status like /^5/ and (status not like /^503$/ or error != \"-\")",
+          "| stats count(*) as server_errors by bin(5m)",
+        ])
       }
     },
     {
-      type = "log", width = 12, height = 6
+      type = "log", width = 8, height = 6
       properties = {
         title  = "${local.lastfm_label} (every function, per minute)"
         region = local.region
@@ -332,13 +331,26 @@ locals {
         ])
       }
     },
+    # Plain fields since AOTY-171 (lastfm-errors and guardrail-bad-value went).
     {
-      type = "metric", width = 12, height = 6
+      type = "log", width = 8, height = 6
       properties = {
-        title = "Last.fm failed calls (after retries)", region = local.region, stat = "Sum", period = 60, view = "timeSeries"
-        metrics = [
-          ["kamp-aoty", "LastfmErrors", local.env_dim[0], local.env_dim[1], { label = "failed calls (after retries)" }],
-        ]
+        title  = "Last.fm failed calls (after retries, per 5 min)"
+        region = local.region
+        view   = "timeSeries"
+        query = join(" ", [
+          "SOURCE '${local.lg["mb"]}' | SOURCE '${local.lg["chart"]}' | SOURCE '${local.lg["sync"]}' | SOURCE '${local.lg["api"]}'",
+          "| filter ispresent(LastfmErrors) | stats sum(LastfmErrors) as failed_calls by bin(5m)",
+        ])
+      }
+    },
+    {
+      type = "log", width = 8, height = 6
+      properties = {
+        title  = "Bad guardrail values (api; the ERROR log line names the parameter)"
+        region = local.region
+        view   = "timeSeries"
+        query  = "SOURCE '${local.lg["api"]}' | filter ispresent(GuardrailBadValue) | stats sum(GuardrailBadValue) as bad_values by bin(5m)"
       }
     },
   ]
