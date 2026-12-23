@@ -208,7 +208,9 @@ def test_the_history_report(lt):
             "loadtest-p1-02": {"started_s": None, "finished_s": None, "charted_s": None}}  # fmt: skip
   base = {"probes": 2, "charted": 2, "p50_s": 80, "max_s": 100}
   answers = {"history": 12, "add": {201: 49}}
-  lt.record_visit(answers, 200, {"queued": 31, "members": {"queued": 31, "deferred": 19}, "creating": False}, 20.04)
+  lt.record_visit(
+    answers, 200, {"queued": 31, "members": {"queued": 31, "deferred": 19}, "creating": False}, 20.04
+  )
   groups = lt.group_summary(answers, {"built": "3", "coalesced": "47", "slowest_s": "9.5",
                                       "biggest": "50"}, {})  # fmt: skip
   depths = [(t, 3, 1150), (t + dt.timedelta(minutes=40), 0, 0)]
@@ -277,7 +279,9 @@ def test_a_visit_that_timed_out_is_a_result_not_a_crash(lt, monkeypatch):
   lt.record_visit(answers, 504, {"message": "Service Unavailable"}, 30.0)
   assert answers["group_visits"] == {lt.TIMEOUT: 1, 504: 1}
   assert answers["visit_members"] == {"no tally": 2} and answers["visit_seconds"] == [30.0, 30.0]
-  args = SimpleNamespace(history=20, since=2004, history_groups=1, history_members=50, probe=0, baseline=False)
+  args = SimpleNamespace(
+    history=20, since=2004, history_groups=1, history_members=50, probe=0, baseline=False
+  )
   text = lt.history_report(args, [], {}, None, answers)
   assert "| History group visits | 504: 1, timeout: 1 |" in text and "no tally: 2" in text
   assert "| Visit verdict | FAIL: queued 0 of 50, slowest visit 30.0 s" in text
@@ -303,10 +307,18 @@ def test_the_visited_window_at_the_end(lt):
   """AOTY-174's end-to-end check: the group's 2004/all fills (waiting 0) without a second visit."""
   done = {"ready": 50, "waiting": 0, "unavailable": 0, "total": 50, "complete": [{"year": 2004, "all": True}]}
   assert lt.window_cell(2004, done) == "ready 50, waiting 0, unavailable 0 of 50; chart complete"
-  part = {"ready": 30, "waiting": 20, "unavailable": 0, "total": 50, "complete": [{"year": 2004, "all": False}]}
+  part = {
+    "ready": 30,
+    "waiting": 20,
+    "unavailable": 0,
+    "total": 50,
+    "complete": [{"year": 2004, "all": False}],
+  }
   assert lt.window_cell(2004, part).endswith("waiting 20, unavailable 0 of 50; chart not complete")
   assert lt.window_cell(2004, {"error": 503}) == "no answer (503)"
-  args = SimpleNamespace(history=20, since=2004, history_groups=1, history_members=50, probe=0, baseline=False)
+  args = SimpleNamespace(
+    history=20, since=2004, history_groups=1, history_members=50, probe=0, baseline=False
+  )
   text = lt.history_report(args, [], {}, None, {"window_end": {"loadtest-hg01": done}})
   assert "| loadtest-hg01 2004/all at the end (pass: waiting 0) | ready 50, waiting 0" in text
 
