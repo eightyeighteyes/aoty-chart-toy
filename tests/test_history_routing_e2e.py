@@ -72,7 +72,7 @@ def test_an_in_between_years_top_goes_cold_and_the_lane_still_answers_it(handler
   assert all(m["year"] == YEAR for m in aws.messages("q/cold"))
   # The lane drains mb-cold as before: every one of them gets an item (a miss here: FakeMB knows none).
   mb_h, clock = handlers[1], Clock()
-  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, lambda_=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
+  mb_deps = mb_h.Deps(sqs=aws, ddb=aws, mb=FakeMB(clock, {}), lastfm_client=NoLastfm(), env=ENV,
                       clock=lambda: NOW, mono=clock, sleep=lambda s: None)  # fmt: skip
   aws.take("mb")
   mb_h.handler({}, Context(clock), mb_deps)
