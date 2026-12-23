@@ -699,7 +699,10 @@ data/load_test/baseline-45.json`, then `--baseline --users 70` and `--history 20
 history run's current-year syncs: 20 plus the group's size. The fake registers history users in
 the year their name gives, and every fourth (`loadtest-hx…`) hits Last.fm's row cap like a heavy member.
 The report adds both queues' depths and when the history queue drained, the visit's members tally
-(`deferred` is members past the visit's 20 s budget), the group's builds and peak chart memory, each
+(`deferred` is members past the visit's 20 s budget; `no tally` a visit that timed out, got a 5xx or was
+refused), the visit's seconds and a verdict (AOTY-174: queued equals the group's size, within 20 s; 20-25 s
+marginal, re-run once; 25 s or more fails), the visited window's ready/waiting at the end of the watch
+(pass: waiting 0), the group's builds and peak chart memory, each
 probe's times, and a verdict: the slowest probe within the baseline's slowest x 1.25 + 30 s. A history
 run also raises AOTY-163's history limits and puts them back.
 

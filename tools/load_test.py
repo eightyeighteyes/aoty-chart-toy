@@ -49,9 +49,10 @@ measured against.
   --history-groups G        G groups of such members, then one visit each to YEAR since release
                             (members x the years: 575 messages from 2004 at 25, 1,150 at 50)
   --history-members M       a history group's size, owner included (default 25, AOTY-164's; up to 50).
-                            The report adds the visit's members tally (queued, deferred, ...), the
-                            group builds, the slowest one, the chart Lambda's peak memory and when the
-                            history queue drained
+                            The report adds the visit's members tally (queued, deferred, ...), its
+                            seconds and a verdict (AOTY-174: queued == members, <= 20 s; a timeout is
+                            recorded, not fatal), the group builds, the slowest one, the chart Lambda's
+                            peak memory and when the history queue drained
   --probe P                 P new current-year users, posted --probe-delay s after the backlog, polled
                             until each has its first chart
   --baseline                probes alone, saved to data/load_test/baseline.json for later runs
@@ -94,6 +95,11 @@ VERDICT_FACTOR, VERDICT_SLACK_S = 1.25, 30
 BASELINE = REPO / "data" / "load_test" / "baseline.json"
 MEMORY_GB = {"sync": 0.5, "chart": 0.5, "card": 1.0}  # infra/modules/stack/functions.tf
 LOGS_WAIT_S = 120
+HTTP_TIMEOUT_S = 30  # API Gateway's own limit
+TIMEOUT = "timeout"  # http()'s status for a request that got no answer in HTTP_TIMEOUT_S
+# A group visit's seconds (AOTY-174): its budget is the api's GROUP_VISIT_BUDGET_S (20 s); past 25 s the
+# tail and a cold start are eating into API Gateway's 30 s. Between the two: marginal, re-run once.
+VISIT_PASS_S, VISIT_FAIL_S = 20, 25
 
 
 # ---- pure parts (tests/test_load_test.py) -------------------------------------------------
@@ -157,7 +163,7 @@ def group_report(args, summary, memory=None):
   (the owner is member one), so --members MAX_MEMBERS ends with one 409 full: the deployed cap."""
   if not args.groups:
     return ""
-  fmt = lambda d: ", ".join(f"{k}: {v}" for k, v in sorted(d.items())) or "none"  # noqa: E731
+  fmt = lambda d: ", ".join(f"{k}: {v}" for k, v in sorted(d.items(), key=lambda kv: str(kv[0]))) or "none"  # noqa: E731
   s = summary
   return "\n".join([
     "## Groups",
@@ -183,6 +189,48 @@ def add_visit_members(answers, body):
   for word, n in ((body or {}).get("members") or {}).items():
     by_word = answers.setdefault("visit_members", {})
     by_word[word] = by_word.get(word, 0) + (n if isinstance(n, int) else 0)
+
+
+def record_visit(answers, code, body, seconds):
+  """One history group visit (AOTY-174): its status (TIMEOUT when nothing came back), its members tally,
+  and its seconds. A visit with no tally (a timeout, a 504, a refusal) is counted as "no tally", so the
+  Visit members row never reads as a clean run."""
+  tally(answers, "group_visits", code)
+  add_visit_members(answers, body)
+  if not (body or {}).get("members"):
+    by_word = answers.setdefault("visit_members", {})
+    by_word["no tally"] = by_word.get("no tally", 0) + 1
+  answers.setdefault("visit_seconds", []).append(round(seconds, 1))
+
+
+def window_cell(since, status):
+  """A history group's visited window at the end of the watch, from GET groups/<slug>?year=&all=1
+  (AOTY-174's end-to-end check): its ready / waiting / unavailable members, and whether its chart is built
+  with nobody waiting (the window in `complete`)."""
+  if not status or "error" in status:
+    return f"no answer ({(status or {}).get('error', '-')})"
+  built = any(w.get("year") == since and w.get("all") for w in status.get("complete") or [])
+  return (f"ready {status.get('ready')}, waiting {status.get('waiting')}, unavailable "
+          f"{status.get('unavailable')} of {status.get('total')}; chart {'complete' if built else 'not complete'}")  # fmt: skip
+
+
+def visit_verdict(args, answers):
+  """(ok, words) for the history groups' visits (AOTY-174): every member queued in one visit (queued ==
+  members x groups; the owner counts) and the slowest visit within VISIT_PASS_S. ok is None while it's
+  marginal (VISIT_PASS_S < s < VISIT_FAIL_S: re-run once). One visit is one sample, and its seconds include
+  any cold start (inside API Gateway's 30 s, outside the visit's budget)."""
+  expected = args.history_members * args.history_groups
+  members, seconds = answers.get("visit_members", {}), answers.get("visit_seconds", [])
+  queued, slowest = members.get("queued", 0), max(seconds, default=None)
+  timing = "no visit" if slowest is None else f"slowest visit {slowest} s"
+  rule = f"pass <= {VISIT_PASS_S} s, marginal to {VISIT_FAIL_S} s, fail at {VISIT_FAIL_S} s; one visit, one sample"
+  if queued != expected or members.get("no tally") or slowest is None or slowest >= VISIT_FAIL_S:
+    ok, word = False, "FAIL"
+  elif slowest > VISIT_PASS_S:
+    ok, word = None, "MARGINAL (re-run once)"
+  else:
+    ok, word = True, "PASS"
+  return ok, f"{word}: queued {queued} of {expected}, {timing} ({rule})"
 
 
 def _history_name(since, tail, i):
@@ -283,13 +331,14 @@ def history_report(args, depths, probes, baseline, answers, groups=None, memory=
   def fmt(v):
     if not isinstance(v, dict):
       return str(v)
-    return ", ".join(f"{k}: {n}" for k, n in sorted(v.items())) or "none"
+    return ", ".join(f"{k}: {n}" for k, n in sorted(v.items(), key=lambda kv: str(kv[0]))) or "none"
 
   def cell(v):
     return "-" if v is None else str(v)
 
   s = probe_summary(list(probes.values()))
   ok, words = probe_verdict(baseline, s) if not args.baseline else (None, "this is the baseline")
+  visit_seconds = ", ".join(str(x) for x in answers.get("visit_seconds", [])) or "-"
   lines = [
     "## History and probes",
     "",
@@ -302,8 +351,14 @@ def history_report(args, depths, probes, baseline, answers, groups=None, memory=
     "|---|---|",
     f"| History POST answers | {fmt(answers.get('history', {}))} |",
     f"| History group visits | {fmt(answers.get('group_visits', {}))} |",
-    f"| Visit members (deferred = past the visit's budget) | {fmt(answers.get('visit_members', {}))} |",
+    f"| Visit members (deferred = past the visit's budget; no tally = a timeout, 5xx or refusal) "
+    f"| {fmt(answers.get('visit_members', {}))} |",
+    f"| Visit seconds (api limit 30 s) | {visit_seconds} |",
   ]
+  if args.history_groups and not args.baseline:
+    lines.append(f"| Visit verdict | {visit_verdict(args, answers)[1]} |")
+    lines += [f"| {slug} {args.since}/all at the end (pass: waiting 0) | {window_cell(args.since, g)} |"
+              for slug, g in sorted(answers.get("window_end", {}).items())]  # fmt: skip
   if groups is not None:
     g = groups
     lines += [
@@ -365,7 +420,7 @@ def report(stack, args, posts, depths, places, minutes, started, ended):
     "",
     "| | |",
     "|---|---|",
-    f"| POST answers | {', '.join(f'{k}: {v}' for k, v in sorted(codes.items()))} |",
+    f"| POST answers | {', '.join(f'{k}: {v}' for k, v in sorted(codes.items(), key=lambda kv: str(kv[0])))} |",
     f"| Peak sync queue depth | {max((d for _, d in depths), default=0)} |",
     f"| Peak sync concurrency | {s['peak_sync_concurrency']} |",
     f"| Last.fm calls/s, peak minute / mean | {s['peak_lastfm_per_s']} / {s['mean_lastfm_per_s']} |",
@@ -429,18 +484,26 @@ def write_params(stack, pairs):
 
 
 def http(method, url, body=None, cookie=None):
+  """(status, body). An API Gateway 5xx (a 504 at its 30 s) is its status like any error; a client-side
+  timeout answers (TIMEOUT, {}) rather than ending the run (AOTY-174: a slow group visit is a result)."""
   headers = {"content-type": "application/json", "user-agent": "aoty-load-test/1"}
   if cookie:
     headers["cookie"] = cookie
   req = urllib.request.Request(url, method=method, data=body, headers=headers)
   try:
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as r:
       return r.status, json.loads(r.read() or b"{}")
   except urllib.error.HTTPError as e:
     try:
       return e.code, json.loads(e.read() or b"{}")
     except ValueError:
       return e.code, {}
+  except TimeoutError:  # socket.timeout is TimeoutError since 3.10
+    return TIMEOUT, {}
+  except urllib.error.URLError as e:
+    if isinstance(e.reason, TimeoutError):
+      return TIMEOUT, {}
+    raise
 
 
 def queue_depth(stack, key="sync"):
@@ -579,7 +642,7 @@ def run(args):
       posts[name], _ = http("POST", f"{api}{name}/sync", b"{}")
       time.sleep(1 / args.rate)
       if i % 50 == 49:
-        print(f"  {i + 1} posted; answers so far {sorted(set(posts.values()))}")
+        print(f"  {i + 1} posted; answers so far {sorted(set(posts.values()), key=str)}")
     if args.groups:
       run_groups(stack, args, answers)
     window = json.dumps({"year": args.since, "all": True}).encode() if args.since else None
@@ -592,17 +655,17 @@ def run(args):
     if hplan:
       run_groups(stack, args, answers, hplan)
       for slug, _, _ in hplan:
+        posted = time.monotonic()
         code, body = http("POST", f"{root}groups/{slug}/sync", window)
-        tally(answers, "group_visits", code)
-        add_visit_members(answers, body)
-        print(f"  {slug}: visit {code} {body}")
+        record_visit(answers, code, body, time.monotonic() - posted)
+        print(f"  {slug}: visit {code} in {answers['visit_seconds'][-1]} s {body}")
     if probes and (history or hplan or (args.baseline and names)):
       print(f"waiting {args.probe_delay:.0f} s for the backlog to build")
       time.sleep(args.probe_delay)
     for name in probes:
       probe_posted[name] = time.time()
       code, s = http("POST", f"{api}{name}/sync", b"{}")
-      probe_samples[name] = [(time.time(), s if code < 400 else {"error": code})]
+      probe_samples[name] = [(time.time(), s if isinstance(code, int) and code < 400 else {"error": code})]
       time.sleep(1 / args.rate)
     deadline, sampled = time.time() + args.watch * 60, 0.0
     while time.time() < deadline:
@@ -631,6 +694,9 @@ def run(args):
       write_params(stack, restore_plan(previous, params))
       print("fake off, SSM restored")
   ended = dt.datetime.now(dt.UTC)
+  for slug, _, _ in hplan:  # AOTY-174's end-to-end check: did the visited window fill without a second visit?
+    code, g = http("GET", f"{root}groups/{slug}?year={args.since}&all=1")
+    answers.setdefault("window_end", {})[slug] = g if code == 200 else {"error": code}
   print("waiting 3 min for CloudWatch's last minutes")
   time.sleep(180)
   out = REPO / "data" / "load_test" / f"run-{started:%Y%m%dT%H%M%S}"
