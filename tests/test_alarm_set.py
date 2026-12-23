@@ -1,6 +1,7 @@
 """The alarm set (AOTY-171, AOTY-155's option F1, user decision 2026-12-22).
 
-The account's first 10 alarm units are free, so prod keeps exactly ten and staging and sandbox none.
+The account's first 10 alarm units are free, so prod keeps F1's ten, plus one deliberate eleventh,
+dlq-sync-history (AOTY-164, user decision 2026-12-22, ~$0.10/month), and staging and sandbox none.
 alarms.tf is parsed here (no Terraform run): each `*_alarms` local's entries, the DLQ for_each expanded
 from queues.tf's queues, and each env's `alarms` tier. A metric-math alarm bills per inner metric, so
 none is left. test_metric_budget.py uses the same parse for the metrics each tier's alarms read.
@@ -25,6 +26,9 @@ F1 = {
   "chart-failures",
   "mb-hot-age",
 }
+# The one deliberate addition to F1's ten (AOTY-164, user decision 2026-12-22, option A): the history
+# sync queue's own DLQ alarm, the 11th unit (~$0.10/month).
+PROD = F1 | {"dlq-sync-history"}
 # The locals whose entries every tier but "none" has; any other `*_alarms` local's are "full" only.
 BASIC_SECTIONS = {"dlq_alarms", "basic_alarms"}
 
@@ -104,10 +108,12 @@ def env_tiers():
 # ---- tests -----------------------------------------------------------------------------------
 
 
-def test_prod_has_exactly_the_f1_ten_and_staging_and_sandbox_none():
+def test_prod_has_the_f1_ten_plus_dlq_sync_history_and_staging_and_sandbox_none():
   tiers = env_tiers()
+  assert len(F1) == 10
+  assert PROD - F1 == {"dlq-sync-history"}  # the only alarm past F1's ten
   assert {env: set(tier_alarms(t)) for env, t in tiers.items()} == {
-    "prod": F1,
+    "prod": PROD,
     "staging": set(),
     "sandbox": set(),
   }
