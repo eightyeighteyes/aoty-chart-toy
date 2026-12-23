@@ -40,7 +40,7 @@ variable "index_schedule_enabled" {
 variable "alarms" {
   description = <<-EOT
     Which CloudWatch alarms to create (AOTY-27, alarms.tf), all emailing the global kamp-aoty-alerts
-    topic: "full" (prod: AOTY-171's ten), "basic" (DLQs and the uptime check; no env since AOTY-171) or
+    topic: "full" (prod: AOTY-171's ten plus AOTY-164's dlq-sync-history), "basic" (DLQs and the uptime check; no env since AOTY-171) or
     "none" (staging, and sandbox, whose deploy role may not write alarms at all). The first 10 alarms
     in the account are free. It is also the functions' metric tier (AOTY_METRICS, functions.tf): an env
     writes only the metrics its alarms read.
@@ -109,6 +109,21 @@ variable "mb_concurrency" {
   validation {
     condition     = var.mb_concurrency >= 1 && var.mb_concurrency <= 8
     error_message = "mb_concurrency must be 1-8 (8 is the highest level measured, 2026-12-20; MusicBrainz limits requests per IP)."
+  }
+}
+
+variable "history_concurrency" {
+  description = <<-EOT
+    Past years' syncs that run at once (AOTY-164): the history queue mapping's maximum_concurrency.
+    History records pace 1.0 s/call, so 2 workers add at most 2 req/s to sync's 4: about 3 a second in
+    practice (calls take ~1.3 s, AOTY-115), 6 at most. Sync reserves sync_concurrency +
+    history_concurrency + 1. AWS's floor is 2.
+  EOT
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.history_concurrency >= 2 && var.history_concurrency <= 4
+    error_message = "history_concurrency must be 2-4 (2 is the SQS mapping's minimum; more would crowd Last.fm)."
   }
 }
 

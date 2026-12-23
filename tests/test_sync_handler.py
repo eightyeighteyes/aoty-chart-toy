@@ -280,15 +280,15 @@ class Context:
 class Env:
   """One fake AWS account, reused across syncs; a fresh FakeLastfm per run."""
 
-  def __init__(self, h, scrobbles, ddb=None, sqs=None):
-    self.h, self.scrobbles = h, scrobbles
+  def __init__(self, h, scrobbles, ddb=None, sqs=None, env=None):
+    self.h, self.scrobbles, self.env = h, scrobbles, env or ENV
     self.s3, self.ddb, self.sqs, self.lam = FakeS3(), ddb or FakeDDB(), sqs or FakeSQS(), FakeLambda()
     self.lam.sqs = self.sqs  # the chart queue's requests read through lam.charts (AOTY-144)
     self.now = NOW
 
   def deps(self, fm):
     return self.h.Deps(s3=self.s3, ddb=self.ddb, sqs=self.sqs, lambda_=self.lam, lastfm_client=fm,
-                       env=ENV, clock=lambda: self.now, sleep=lambda s: None)  # fmt: skip
+                       env=self.env, clock=lambda: self.now, sleep=lambda s: None)  # fmt: skip
 
   def run(self, msg=None, context=None, **fm_kw):
     fm = FakeLastfm(self.scrobbles, **fm_kw)
@@ -1168,3 +1168,110 @@ def test_a_newly_seen_track_count_is_changed_but_a_send_or_a_check_isnt(h):
   env.now += 8 * 86400
   env.run(msg={"username": "alice", "year": 2019})  # counted is permanent: never again
   assert last_poke(env)["unchanged"] is True
+
+
+# ---- the history queue (AOTY-164) ---------------------------------------------------------------
+
+HENV = {**ENV, "SYNC_HISTORY_QUEUE_URL": "q/hist"}
+MAIN_ARN, HIST_ARN = "arn:aws:sqs:us-east-1:123:sync", "arn:aws:sqs:us-east-1:123:hist"
+
+
+def sqs_record(msg, arn, receives=1, sent_s=None):
+  rec = {"messageId": "m1", "receiptHandle": "r1", "body": json.dumps(msg), "eventSourceARN": arn,
+         "attributes": {"ApproximateReceiveCount": str(receives)}}  # fmt: skip
+  if sent_s is not None:
+    rec["attributes"]["SentTimestamp"] = str(sent_s * 1000)
+  return rec
+
+
+def test_a_history_continuation_goes_back_to_the_history_queue(h, monkeypatch):
+  env = Env(h, make_world(5), env=HENV)
+  monkeypatch.setattr(h, "sync_user", _partial(weeks=1))
+  h.handler(
+    {"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([]))
+  )
+  h.handler({"Records": [sqs_record({"username": "alice"}, MAIN_ARN)]}, None, env.deps(FakeLastfm([])))
+  assert [s["QueueUrl"] for s in env.sqs.singles] == ["q/hist", "q/sync"]
+  assert all(s["MessageGroupId"] == "alice" for s in env.sqs.singles)
+
+
+def test_a_history_records_visibility_is_changed_on_the_history_queue(h, monkeypatch):
+  env = Env(h, make_world(5), env=HENV)
+  monkeypatch.setattr(h, "sync_user", _partial(weeks=0))  # no progress: re-received at once
+  h.handler(
+    {"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([]))
+  )
+
+  def boom(msg, ctx, deps, info=None):
+    raise RuntimeError("down")
+
+  monkeypatch.setattr(h, "sync_user", boom)  # a failure: retried after retry_delay
+  h.handler(
+    {"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(FakeLastfm([]))
+  )
+  assert [(v["QueueUrl"], v["VisibilityTimeout"]) for v in env.sqs.visibility] == [
+    ("q/hist", 0),
+    ("q/hist", 60),
+  ]
+
+
+class PacedLastfm(FakeLastfm):
+  min_interval = 0.5  # lastfm.Client's attribute
+
+
+def test_history_records_pace_lastfm_slower_and_put_the_pace_back(h, monkeypatch):
+  env = Env(h, make_world(5), env=HENV)
+  seen = []
+
+  def run(msg, ctx, deps, info=None):
+    seen.append(deps.lastfm.min_interval)
+    return "done"
+
+  monkeypatch.setattr(h, "sync_user", run)
+  fm = PacedLastfm([])
+  h.handler({"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None, env.deps(fm))
+  h.handler({"Records": [sqs_record({"username": "alice"}, MAIN_ARN)]}, None, env.deps(fm))
+  assert seen == [h.HISTORY_MIN_INTERVAL, 0.5] and h.HISTORY_MIN_INTERVAL == 1.0
+  assert fm.min_interval == 0.5
+
+
+def test_the_metric_line_names_the_queue_and_the_wait(h, capsys, monkeypatch):
+  env = Env(h, make_world(5), env=HENV)
+  monkeypatch.setattr(h, "sync_user", lambda msg, ctx, deps, info=None: "done")
+  h.handler({"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN, sent_s=NOW - 125)]}, None,
+            env.deps(FakeLastfm([])))  # fmt: skip
+  h.handler({"Records": [sqs_record({"username": "alice"}, MAIN_ARN)]}, None, env.deps(FakeLastfm([])))
+  hist, main = _emf_lines(capsys)
+  assert hist["queue"] == "history" and hist["queue_wait_s"] == 125
+  assert main["queue"] == "sync" and "queue_wait_s" not in main  # no SentTimestamp, no wait
+  # Plain fields, no metric: no alarm reads sync's line, so it has no _aws block (AOTY-170).
+  assert "_aws" not in hist and "_aws" not in main
+
+
+def test_a_history_sync_running_beside_the_users_first_sync_leaves_the_shared_fields_alone(h):
+  """Two syncs per user at once: FIFO groups are per queue, so a 2026 sync from the main queue and a
+  2010 one from the history queue can run together. The 2010 sync starts first, and the 2026 one runs
+  whole inside its Last.fm call. The ticket is the main queue's: the history sync must leave it (and
+  the queue's started counter) for the 2026 sync, and neither may undo the other's account fields."""
+  env = Env(h, make_world(20), env=HENV)
+  env.ddb.users["alice"] = {"username": "alice", "state": "queued", "sync_requested_at": NOW - 5,
+                            "state_2010": "queued", "sync_requested_at_2010": NOW - 5, "queue_ticket": 7}  # fmt: skip
+  during = {}
+
+  class Interleaved(FakeLastfm):
+    def weekly_album_chart(self, user, frm, to):
+      if frm < YEAR_START and not during:  # the 2010 sync's one whole-year range call
+        during["ticket"] = env.ddb.users["alice"].get("queue_ticket")
+        during["started"] = env.ddb.guard["started"]
+        main = sqs_record({"username": "alice", "year": 2026}, MAIN_ARN)
+        during["main"] = h.handler({"Records": [main]}, None, env.deps(FakeLastfm(env.scrobbles)))
+      return super().weekly_album_chart(user, frm, to)
+
+  out = h.handler({"Records": [sqs_record({"username": "alice", "year": 2010}, HIST_ARN)]}, None,
+                  env.deps(Interleaved(env.scrobbles)))  # fmt: skip
+  assert out == during["main"] == {"batchItemFailures": []}
+  assert during["ticket"] == 7 and during["started"] == 0  # the history sync didn't move the line
+  row = env.ddb.users["alice"]
+  assert "queue_ticket" not in row and env.ddb.guard["started"] == 1  # used once, by the 2026 sync
+  assert row["state"] == "done" and row["state_2010"] == "done"
+  assert row["preview"] and row["display_name"] == "AliCe" and row["registered_year"] == 2010

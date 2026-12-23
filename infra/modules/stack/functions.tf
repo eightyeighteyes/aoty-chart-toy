@@ -8,10 +8,11 @@
 locals {
   functions = {
     api = { timeout = 30, memory = 256, reserved = null }
-    # One more than the event source mapping's maximum_concurrency (AOTY-26): equal values let a
-    # stray direct invoke throttle the mapping, whose throttled messages come back only after the
-    # 90-min visibility timeout and can reach the DLQ with the users row never marked error.
-    sync = { timeout = 900, memory = 512, reserved = var.sync_concurrency + 1 }
+    # One more than the event source mappings' maximum_concurrency together (AOTY-26; the history
+    # queue's since AOTY-164): equal values let a stray direct invoke throttle a mapping, whose
+    # throttled messages come back only after the 90-min visibility timeout and can reach the DLQ
+    # with the users row never marked error. 5 by default, against the account's quota of 1,000.
+    sync = { timeout = 900, memory = 512, reserved = var.sync_concurrency + var.history_concurrency + 1 }
     # 512: the release index's shard cache (AOTY-20) holds up to 128 parsed shards.
     mb = { timeout = 900, memory = 512, reserved = var.mb_concurrency }
     # Chart builder (AOTY-21): reserved 1 runs builds one at a time, so a build that read older
@@ -50,6 +51,8 @@ locals {
     MB_COLD_URL    = aws_sqs_queue.main["mb-cold"].url
     MB_FUNCTION    = "${local.prefix}-mb"
     CARD_FUNCTION  = "${local.prefix}-card" # AOTY-91: the chart builder's preview cards
+    # Past years' syncs (AOTY-164, common/syncq); unset, everything goes to SYNC_QUEUE_URL.
+    SYNC_HISTORY_QUEUE_URL = aws_sqs_queue.main["sync-history"].url
     # AOTY-144: chart requests go through this FIFO queue, never an async invoke (common/chartq).
     CHART_QUEUE_URL = aws_sqs_queue.chart.url
     SHORT_HOST      = local.short_host # the card's printed link, as the page's
@@ -70,10 +73,11 @@ locals {
   # What each function's flow needs (AOTY-18/19/22), on top of logs + SSM.
   function_statements = {
     api = [
-      # Queue syncs (AOTY-22), and read the queue's depth for the status and the busy guard.
+      # Queue syncs (AOTY-22), and read the queue's depth for the status and the busy guard. Past years
+      # go to the history queue (AOTY-164).
       {
         actions   = ["sqs:SendMessage", "sqs:GetQueueAttributes"]
-        resources = [aws_sqs_queue.main["sync"].arn]
+        resources = [aws_sqs_queue.main["sync"].arn, aws_sqs_queue.main["sync-history"].arn]
       },
       # Chart requests (AOTY-144): restyles, a group's create, rebuild and delete, a user's create.
       { actions = ["sqs:SendMessage"], resources = [aws_sqs_queue.chart.arn] },
@@ -110,14 +114,15 @@ locals {
         actions   = ["dynamodb:UpdateItem"]
         resources = [aws_dynamodb_table.guard.arn]
       },
-      { actions = local.queue_consume, resources = [aws_sqs_queue.main["sync"].arn] },
+      # Both sync queues' mappings read with this role (the history queue's since AOTY-164).
+      { actions = local.queue_consume, resources = [aws_sqs_queue.main["sync"].arn, aws_sqs_queue.main["sync-history"].arn] },
       {
-        # The sync queue too: a sync out of time continues in a fresh message (AOTY-46).
+        # The sync queues too: a sync out of time continues in a fresh message on its own queue (AOTY-46).
         # And the chart queue (AOTY-144): each year's sync asks for its charts there.
         actions = ["sqs:SendMessage"]
         resources = [
           aws_sqs_queue.main["mb-hot"].arn, aws_sqs_queue.main["mb-cold"].arn, aws_sqs_queue.main["sync"].arn,
-          aws_sqs_queue.chart.arn,
+          aws_sqs_queue.main["sync-history"].arn, aws_sqs_queue.chart.arn,
         ]
       },
       {
@@ -396,6 +401,30 @@ resource "aws_lambda_event_source_mapping" "sync" {
   lifecycle {
     ignore_changes = [enabled]
   }
+}
+
+# The history queue drives the same function (AOTY-164): past years' syncs, with their own workers so a
+# since-release backlog never holds up a current-year sync. maximum_concurrency is
+# var.history_concurrency (AWS's floor is 2, and it must not exceed the function's reserved concurrency,
+# which is both mappings' caps + 1: AWS checks that only at apply time, so a change here gets a sandbox
+# deploy first). History records pace Last.fm at 1.0 s (sync/handler.HISTORY_MIN_INTERVAL). The hard stop
+# for history alone is disabling this mapping by hand (infra/README.md, "Hard stop for history"), so
+# Terraform ignores `enabled`, as for sync's.
+resource "aws_lambda_event_source_mapping" "sync_history" {
+  event_source_arn        = aws_sqs_queue.main["sync-history"].arn
+  function_name           = aws_lambda_function.fn["sync"].arn
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = var.history_concurrency
+  }
+
+  lifecycle {
+    ignore_changes = [enabled]
+  }
+
+  depends_on = [aws_iam_role_policy.fn]
 }
 
 # The chart queue drives the chart builder (AOTY-144). One request per invocation; the handler reports a

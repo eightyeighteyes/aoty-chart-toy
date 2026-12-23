@@ -27,7 +27,8 @@ Every resource is named `kamp-aoty-<env>-*` and tagged `Project=kamp-aoty`, `Env
 | `guard` table | `id`. Guardrail counters (AOTY-26): `ip#<hash>#<hour>` (the per-IP new-name limit, TTL on `expires_at`) and `queue` (queue tickets and first-sync timing). Nothing precious: emptying it only restarts the counts. |
 | `groups` table (AOTY-48) | `pk` + `sk`: `group#<slug>` with `meta` or `member#<username>` (`lambdas/common/groups.py`). GSIs `by_member` (username → pk, keys only) and `by_owner` (sparse, meta items only). Deletion protection in prod. See "Groups" below. |
 | `albums` table | `artist_key` + `title_key` (`norm(album artist)`, `norm(base_title(album))`). Deletion protection in staging and prod, `prevent_destroy` everywhere; PITR in prod. |
-| `sync.fifo` queue | Message group = username. Visibility 5,400 s (6 x the sync timeout). Event source mapping to the sync Lambda: batch 1, `ReportBatchItemFailures`, `maximum_concurrency` = `sync_concurrency` (2). The sync Lambda reserves one more. Terraform ignores the mapping's `enabled`, which is the syncs' hard stop (see "Guardrails"). |
+| `sync.fifo` queue | Message group = username. Visibility 5,400 s (6 x the sync timeout). Event source mapping to the sync Lambda: batch 1, `ReportBatchItemFailures`, `maximum_concurrency` = `sync_concurrency` (2). The sync Lambda reserves one more than both sync mappings together. Terraform ignores the mapping's `enabled`, which is the syncs' hard stop (see "Guardrails"). The default and current years' syncs. |
+| `sync-history.fifo` queue (AOTY-164) | Every other year's syncs (`lambdas/common/syncq.py`), so a since-release backlog never holds up a current-year sync. The same settings, its own DLQ and its own mapping to the sync Lambda, with `maximum_concurrency` = `history_concurrency` (2). History syncs pace Last.fm at 1.0 s a call. No queue tickets. Disabling its mapping is the hard stop for history alone (see "Guardrails"). |
 | `mb-hot`, `mb-cold` queues | Polled by the mb Lambda itself, hot first. Visibility 900 s (the mb timeout). |
 | mb lane (AOTY-19) | The mb Lambda has **reserved concurrency `mb_concurrency`** (AOTY-154; prod 4, sandbox 2, default 1): that many MusicBrainz clients per environment, each run its own container with its own outbound IP. Async invoke config: max event age 1 h, no error retries (throttled starts are retried by Lambda anyway). `kamp-aoty-<env>-mb-backstop` is an EventBridge Scheduler schedule, every 5 minutes, that invokes it through the `…-mb-schedule` role. It's how a backlog's next run starts, because the lane never invokes itself (AOTY-58: a self-invoke chain hit Lambda's recursive loop detection). With both queues empty a run makes no MusicBrainz request (about 288 such runs a day, a few seconds each). |
 | Release index build (AOTY-20) | `kamp-aoty-<env>-index` ECS cluster (FARGATE_SPOT only) and task definition: 1 vCPU / 4 GB, x86_64 (Spot runs no ARM64), AWS's public `lambda/python:3.13` image pinned by digest, fetching its code from `s3://<store>/code/index.zip`. Runs in the default VPC's public subnets with a public IP and the default security group: no NAT. `…-index-daily` schedule at 06:15 UTC (off in sandbox) runs the exact revision Terraform made, through the `…-index-schedule` role. Logs in `/ecs/kamp-aoty-<env>-index`. See "Release index" below. |
@@ -605,18 +606,50 @@ uuid=$(aws lambda list-event-source-mappings --function-name kamp-aoty-prod-sync
 aws lambda update-event-source-mapping --uuid "$uuid" --no-enabled     # --enabled to resume
 ```
 
+The sync function has two mappings since AOTY-164, so pick the right one by queue: the `sync.fifo`
+mapping stops every current-year sync, the `sync-history.fifo` one only past years (below). To stop
+all syncs, disable both.
+
+**Hard stop for history** (AOTY-164): past years' syncs alone, while current-year syncs carry on.
+Disable the history queue's mapping. Messages wait in `sync-history.fifo` meanwhile (14 days'
+retention is plenty); pages for those years keep saying they're queued. Terraform ignores `enabled`
+here too. AOTY-163's `pause_history` knob is the soft stop (nothing new queued); this stops what's
+already queued.
+
+```sh
+q=$(aws sqs get-queue-url --queue-name kamp-aoty-prod-sync-history.fifo --query QueueUrl --output text)
+arn=$(aws sqs get-queue-attributes --queue-url "$q" --attribute-names QueueArn --query Attributes.QueueArn --output text)
+uuid=$(aws lambda list-event-source-mappings --function-name kamp-aoty-prod-sync --event-source-arn "$arn" --query 'EventSourceMappings[0].UUID' --output text)
+aws lambda update-event-source-mapping --uuid "$uuid" --no-enabled     # --enabled to resume
+```
+
+The plain sync stop above takes `EventSourceMappings[0]`, which is either mapping now: use
+`--event-source-arn` with the `sync.fifo` queue's ARN the same way.
+
+**Rolling back across AOTY-164:** code from before it sends every year to `sync.fifo`, but it would still
+get the history queue's leftover messages through that mapping. Its continuations would land on
+`sync.fifo` (harmless), and its visibility changes would name the wrong queue (they fail, so a
+failed sync waits the full 90-min visibility). So disable the history mapping first, then roll back
+the code. Then redrive or let it drain: `aws sqs start-message-move-task` can't move between two
+source queues, so re-enable the mapping once the new code is back, or purge it (those users re-queue
+at their next visit, after `STUCK_AFTER`). A Terraform rollback deletes the queue with whatever is in it.
+
 Never use `put-function-concurrency 0` as a kill switch, and never direct-invoke sync in
-staging or prod: both throttle the mapping, and throttled messages come back only after the
+staging or prod: both throttle the mappings, and throttled messages come back only after the
 90-min visibility timeout and can reach the DLQ with the users row never marked `error`.
 
 **Caps (Terraform):**
-- `sync_concurrency` (2): the mapping's `maximum_concurrency`. It caps the sync worker's spend
+- `sync_concurrency` (2): the sync mapping's `maximum_concurrency`. It caps the sync worker's spend
   and its Last.fm rate (2 workers x 0.5 s/call = 4 req/s). The chart builder (`album.getInfo`
   covers) and the mb lane (track-count fallback) also call Last.fm, one at a time each (mb runs up to `mb_concurrency`).
 - `mb_concurrency` (1; prod 4, sandbox 2; 1-8): the mb Lambda's reserved concurrency, so how many MusicBrainz clients run at once. 8 is the highest level measured (2026-12-20).
+- `history_concurrency` (2, AOTY-164): the history mapping's. History syncs pace at 1.0 s/call, so they add
+  at most 2 req/s (about 3 a second for both queues in practice, since calls take ~1.3 s; 6 at most).
+  The sync Lambda reserves `sync_concurrency + history_concurrency + 1` (5). AWS checks a mapping's
+  `maximum_concurrency` against that only at apply time, so a change here gets a sandbox deploy first.
 - `api_post_throttle`, `api_get_throttle`, `api_throttle_*`: the route throttles above.
 
-**Queue position:** every queued sync takes a ticket (`ADD joined` on the guard table's `queue`
+**Queue position:** every queued sync on `sync.fifo` takes a ticket (history syncs don't, AOTY-164) (`ADD joined` on the guard table's `queue`
 item, stored as the users row's `queue_ticket`); the sync worker uses it up when it starts
 (`ADD started`), and the api burns tickets no sync will use. The status's `queue.position` is
 the tickets still ahead, clamped to the queue depth; the page only shows it going down.
@@ -651,6 +684,15 @@ owners (it reads sandbox's `session_key` and mints their cookies locally, so no 
 fake sign-in), creates `loadtest-gNN` groups, adds 25 `loadtest-gNN-mMM` members to each, then
 visits each group page. The report adds group answers, group builds against coalesced ones from
 the chart builder's EMF fields, the slowest and biggest build, and the chart builder's GB-s.
+
+History and probes (AOTY-164): first `tools/load_test.py --baseline` (5 new current-year probes, no
+backlog, saved to `data/load_test/baseline.json`), then `tools/load_test.py --history 20 --since 2004
+--history-groups 1 --probe 5`. That posts 20 `loadtest-h2004-*` users asking for 2004 since release,
+creates a group of 25 more and visits it for 2004 since release (575 messages), waits `--probe-delay`
+(60 s), then times 5 new current-year users to their first chart. The fake registers history users in
+the year their name gives, and every fourth (`loadtest-hx…`) hits Last.fm's row cap like a heavy member.
+The report adds both queues' depths, each probe's times, and a verdict: the slowest probe within the
+baseline's slowest x 1.25 + 30 s. A history run also raises AOTY-163's history limits and puts them back.
 
 ## Sign-in (AOTY-47)
 
@@ -733,10 +775,12 @@ the set, and its description links here. `alarms` per env: prod `full`, staging 
 (sandbox's deploy role can't write alarms: any branch can use it). `basic` (the DLQs and the uptime
 check) is still a valid value, used by no env.
 
-**Prod has exactly ten** (AOTY-171, AOTY-155's option F1, user decision 2026-12-22), the account's free
-10 alarm units: `dlq-chart`, `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`,
-`chart-backlog`, `api-5xx`, `chart-failures`, `mb-hot-age`. An 11th costs about $0.10 a month, and a
-metric-math alarm bills one unit per inner metric. `tests/test_alarm_set.py` holds each env to the list.
+**Prod has eleven**: F1's ten (AOTY-171, AOTY-155's option F1, user decision 2026-12-22), the account's
+free 10 alarm units: `dlq-chart`, `dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`, `uptime-failing`, `uptime-silent`,
+`chart-backlog`, `api-5xx`, `chart-failures`, `mb-hot-age`; plus `dlq-sync-history` (AOTY-164, user
+decision 2026-12-22, option A), the one deliberate 11th, about $0.10 a month. A metric-math alarm bills one
+unit per inner metric, so folding it into `dlq-sync` would have cost the same. `tests/test_alarm_set.py`
+holds each env to the list.
 `alarms` is also the functions' metric tier (`AOTY_METRICS`): `full` writes `ChartFailures` and
 `UptimeFailures`, `basic` `UptimeFailures`, `none` nothing (`common/emf.py`).
 
@@ -748,9 +792,11 @@ What to do, per alarm:
 
 ### `dlq-messages`
 
-`dlq-sync`, `dlq-mb-hot`, `dlq-mb-cold`: a message failed 5 receives. For sync, the users row is
-`error` and the logs (`/aws/lambda/kamp-aoty-<env>-sync`, "sync failed for") say why. Read the
-message, fix the cause, then redrive or purge:
+`dlq-sync`, `dlq-sync-history`, `dlq-mb-hot`, `dlq-mb-cold`: a message failed 5 receives. For sync,
+the users row is `error` and the logs (`/aws/lambda/kamp-aoty-<env>-sync`, "sync failed for") say why.
+`dlq-sync-history` (AOTY-164, prod only, like every alarm since AOTY-171) is a past year's sync: that year's page says it couldn't
+build, while the user's current year is unaffected. Its DLQ is `kamp-aoty-<env>-sync-history-dlq.fifo`,
+and a redrive goes back to `sync-history.fifo`. Read the message, fix the cause, then redrive or purge:
 
 ```sh
 aws sqs receive-message --queue-url "$(aws sqs get-queue-url --queue-name kamp-aoty-prod-sync-dlq.fifo --query QueueUrl --output text)" --attribute-names All
@@ -847,14 +893,19 @@ These had alarms until F1 removed them: staging's six, `sync-`/`mb-`/`chart-`/`c
   and end in the DLQ (`dlq-sync`). AWS Health still sends `AWS_LAMBDA_RUNAWAY_TERMINATION_NOTIFICATION`.
   Never set `--recursive-loop Allow`.
 - **The sync queue's age**: the dashboard's "Sync queue" (the 4 h line); `pause_new_users` shortens it.
+  Since AOTY-164 past years wait in `sync-history.fifo`, so a history backlog doesn't lengthen it. The
+  history queue has no age alarm (AOTY-123's decision): watch the dashboard's "History sync queue" and
+  "Syncs by queue".
 
 ## Dashboard (AOTY-41)
 
 `kamp-aoty-<env>-dashboard` in CloudWatch (`modules/stack/dashboard.tf`), one per env, in six
 rows: the mb lane, the release index, charts, syncs and the queue, the API and guardrails, and
 Last.fm. Throughput's AOTY-12 baseline (1.5–2.3 albums/s) is in its title, and the chart backlog's
-alarm threshold is drawn as a line. Two Logs Insights tables break down sync and sync-request
-outcomes.
+alarm threshold is drawn as a line. Logs Insights tables break down sync and sync-request outcomes,
+and (AOTY-164) syncs by queue, with their wait (`queue_wait_s`, from SQS's `SentTimestamp`) and Last.fm
+calls. The "History sync queue" graph (SQS's own metrics) shows the past-years queue's depth and oldest
+message.
 
 - **No kamp-aoty metric widget (AOTY-170, AOTY-171):** metric widgets are AWS's own (SQS, Lambda, API
   Gateway; mb queue depth is SQS's `ApproximateNumberOfMessagesVisible`). Every kamp-aoty value (albums/s,

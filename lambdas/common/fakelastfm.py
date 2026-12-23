@@ -13,18 +13,25 @@ Lambdas count their own client's calls into that once per run (AOTY-41), which w
 these twice.
 
 What it answers, deterministically per user:
-  user.getinfo             loadtest-* users exist, in their own casing; anyone else is error 6
-  user.getweeklyalbumchart a few of ALBUMS per week
+  user.getinfo             loadtest-* users exist, in their own casing; anyone else is error 6.
+                           History users (AOTY-164) loadtest-h<YYYY>-... and loadtest-hx<YYYY>-... are
+                           registered on Jan 1 of YYYY, so a since-release request syncs YYYY..now
+  user.getweeklyalbumchart a few of ALBUMS per range. A heavy user's (loadtest-hx...) range over
+                           HEAVY_SPAN_S comes back at the row cap, so sync splits each year into 8
+                           ranges, 15 calls (AOTY-115's heaviest member: 371 calls over 22 years). The
+                           capped answers are thrown away, so the albums kept are still ALBUMS
   user.getrecenttracks     one page of scrobbles from the same albums, without covers
   album.getinfo            ten tracks and no image
 The albums are made up, so the mb lane looks each one up once (cached as misses) and the charts
 rank nothing: the load test measures the queue, not the charts.
 """
 
+import calendar
 import hashlib
 import io
 import json
 import os
+import re
 import time
 import urllib.parse
 
@@ -32,6 +39,20 @@ from common import emf
 
 LATENCY_S = 0.8
 ALBUMS = [(f"Load Test Artist {i % 7}", f"Load Test Album {i:02d}") for i in range(30)]
+HISTORY_RE = re.compile(r"^loadtest-h(x?)(\d{4})-")  # AOTY-164: x = heavy, then the registration year
+HEAVY_SPAN_S = 60 * 86400  # a heavy user's longer ranges are capped
+CAP_ROWS = 1000  # what Last.fm's capped answer holds (sync splits at 950)
+
+
+def registered(user):
+  """Epoch seconds of a history user's registration (Jan 1 of the year in the name), else None."""
+  m = HISTORY_RE.match(user)
+  return calendar.timegm((int(m.group(2)), 1, 1, 0, 0, 0)) if m else None
+
+
+def heavy(user):
+  m = HISTORY_RE.match(user)
+  return bool(m and m.group(1))
 
 
 def enabled():
@@ -54,9 +75,15 @@ def answer(params):
   if method == "user.getinfo":
     if not user.startswith("loadtest-"):
       return {"error": 6, "message": "User not found"}
-    return {"user": {"name": user}}
+    reg = registered(user)
+    return {"user": {"name": user, **({"registered": {"unixtime": str(reg)}} if reg else {})}}
   if method == "user.getweeklyalbumchart":
     frm = int(params.get("from") or 0)
+    to = int(params.get("to") or frm)
+    if heavy(user) and to - frm > HEAVY_SPAN_S:
+      rows = [{"artist": {"#text": ALBUMS[i % len(ALBUMS)][0]}, "name": ALBUMS[i % len(ALBUMS)][1], "mbid": "",
+               "playcount": "1"} for i in range(CAP_ROWS)]  # fmt: skip
+      return {"weeklyalbumchart": {"album": rows}}
     rows = [{"artist": {"#text": ALBUMS[i][0]}, "name": ALBUMS[i][1], "mbid": "",
              "playcount": str(1 + _seed(user, frm, i) % 9)} for i in _picks(user, frm, 4)]  # fmt: skip
     return {"weeklyalbumchart": {"album": rows}}

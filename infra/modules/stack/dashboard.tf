@@ -152,6 +152,18 @@ locals {
       }
     },
     {
+      # Past years' syncs (AOTY-164). No age alarm (AOTY-123's decision): a long history backlog is
+      # expected, and it no longer holds up the sync queue above.
+      type = "metric", width = 8, height = 6
+      properties = {
+        title = "History sync queue", region = local.region, stat = "Maximum", period = 300, view = "timeSeries"
+        metrics = [
+          ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.main["sync-history"].name, { label = "waiting" }],
+          ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.main["sync-history"].name, { label = "oldest (s)", yAxis = "right" }],
+        ]
+      }
+    },
+    {
       type = "metric", width = 8, height = 6
       properties = {
         title = "Sync worker", region = local.region, period = 300, view = "timeSeries"
@@ -187,6 +199,17 @@ locals {
         region = local.region
         view   = "table"
         query  = "SOURCE '${aws_cloudwatch_log_group.fn["sync"].name}' | filter source = \"sync\" | stats count(*) as syncs, sum(first_sync) as first, avg(seconds) as avg_s, sum(LastfmCalls) as lastfm by outcome | sort syncs desc"
+      }
+    },
+    {
+      # Each queue's syncs and how long they waited (AOTY-164): the sync line's plain fields queue and
+      # queue_wait_s. A line from before AOTY-164 has no queue field and counts as sync.
+      type = "log", width = 12, height = 6
+      properties = {
+        title  = "Syncs by queue (wait in seconds)"
+        region = local.region
+        view   = "table"
+        query  = "SOURCE '${aws_cloudwatch_log_group.fn["sync"].name}' | filter source = \"sync\" | fields coalesce(queue, \"sync\") as q | stats count(*) as syncs, avg(queue_wait_s) as avg_wait_s, max(queue_wait_s) as max_wait_s, avg(seconds) as avg_s, sum(LastfmCalls) as lastfm by q"
       }
     },
     {

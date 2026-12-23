@@ -1,7 +1,12 @@
 """Sync worker Lambda (AOTY-18): Last.fm weekly album charts -> per-user store in S3.
 
 Triggered by the sync FIFO queue (message group = username, so one sync per user at a time),
-batch size 1, with ReportBatchItemFailures. A message body is
+batch size 1, with ReportBatchItemFailures, and by the history queue the same way (AOTY-164,
+common/syncq: past years). A record's continuation and visibility changes go back to the queue it
+came from (eventSourceARN). A history record paces Last.fm at HISTORY_MIN_INTERVAL and never uses the
+users row's queue_ticket, which is the main queue's. A user can have one sync on each queue at once:
+they write different years' fields, and the account's (display_name, registered_year) with the same
+values. A message body is
 
   {"username": "alice", "year": 2026?, "full": false?, "continuation": n?}   (year: config.default_year when absent; continuations always carry it)
 
@@ -43,7 +48,7 @@ import os
 import time
 
 import sync_core as core
-from common import chartq, emf, lastfm
+from common import chartq, emf, lastfm, syncq
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
 from common.config import current_year, default_year, hot_years
@@ -67,6 +72,9 @@ RETRIES = 4
 RETRY_BASE_S = 60  # a failed sync is retried after 60 s, then 120, 240, 480
 RETRY_MAX_S = 900
 DISPLAY_NAME_MAX_AGE = 30 * core.DAY
+# A history record's Last.fm pace (AOTY-164): with 2 workers on each queue, about 3 requests a second
+# in all (6 at most) instead of 8, and current-year syncs keep their 0.5 s.
+HISTORY_MIN_INTERVAL = 1.0
 
 
 class Deps:
@@ -105,8 +113,16 @@ def handler(event, context, deps=None):
 
   failures = []
   for rec in event["Records"]:
-    msg, info, result = {}, {}, "failed"
+    msg, result = {}, "failed"
+    # Which queue this came from (AOTY-164): its continuation and visibility changes go back there.
+    queue_url = syncq.url_for_arn(deps.env, rec.get("eventSourceARN"))
+    history = syncq.name_of(deps.env, queue_url) == "history"
+    info = {"queue": "history" if history else "sync", "history": history}
+    sent_ms = (rec.get("attributes") or {}).get("SentTimestamp")
     started, calls_before = deps.clock(), _lastfm_calls(deps)
+    if sent_ms:
+      info["queue_wait_s"] = max(0, round(started - int(sent_ms) / 1000))
+    pace = _set_pace(deps, HISTORY_MIN_INTERVAL) if history else None
     try:
       msg = json.loads(rec["body"])
       result = sync_user(msg, context, deps, info)
@@ -118,25 +134,37 @@ def handler(event, context, deps=None):
       if not last:
         # Without this, a failed message waits out the queue's whole visibility timeout
         # (6 x the function timeout, 90 min) and blocks the user's FIFO group meanwhile.
-        _set_visibility(deps, rec, retry_delay(receives))
+        _set_visibility(deps, rec, retry_delay(receives), queue_url)
       failures.append({"itemIdentifier": rec["messageId"]})
       continue
     finally:
+      if pace is not None:
+        _set_pace(deps, pace)  # the container also serves the main queue's records
       _emit(deps, result, info, deps.clock() - started, _lastfm_calls(deps) - calls_before)
-    if result == "partial" and not _continue(deps, msg, info):
+    if result == "partial" and not _continue(deps, msg, info, queue_url):
       # Out of time with weeks left, and no fresh message sent: checkpointed, so make this one
       # visible again right away. This receive counts toward the DLQ's maxReceiveCount.
-      _set_visibility(deps, rec, 0)
+      _set_visibility(deps, rec, 0, queue_url)
       failures.append({"itemIdentifier": rec["messageId"]})
   return {"batchItemFailures": failures}
 
 
-def _continue(deps, msg, info):
+def _set_pace(deps, seconds):
+  """Set the Last.fm client's minimum interval between calls and return the old one (None when the
+  client has no such setting: a test fake). A history record paces at HISTORY_MIN_INTERVAL (AOTY-164)."""
+  old = getattr(deps.lastfm, "min_interval", None)
+  if old is not None:
+    deps.lastfm.min_interval = seconds
+  return old
+
+
+def _continue(deps, msg, info, queue_url=None):
   """Carry on a checkpointed sync in a fresh message, so its receive count starts again (AOTY-46).
 
   Re-receiving the same message would count every continuation toward maxReceiveCount, and a
   long first sync would reach the DLQ without failing. The new message goes to the same FIFO
-  group, behind this one, which is deleted when the handler reports success. Not when the run
+  group in the queue this one came from (queue_url, AOTY-164), behind this one, which is deleted
+  when the handler reports success. Not when the run
   made no progress (re-receiving then bounds a stuck sync by the DLQ), past MAX_CONTINUATIONS,
   or when the send fails: then the caller re-receives this message as before.
   """
@@ -149,7 +177,7 @@ def _continue(deps, msg, info):
   username = str(msg.get("username") or "").strip().lower()
   try:
     deps.sqs.send_message(
-      QueueUrl=deps.env["SYNC_QUEUE_URL"],
+      QueueUrl=queue_url or deps.env["SYNC_QUEUE_URL"],
       MessageBody=json.dumps(
         {**msg, **({"year": info["year"]} if info.get("year") else {}), "continuation": n}
       ),
@@ -185,6 +213,10 @@ def _emit(deps, outcome, info, seconds, calls):
     unchanged=bool(info.get("unchanged")),  # AOTY-151: a settled year's poke that rebuilds only one chart
     weeks=info.get("weeks", 0),
     seconds=round(seconds, 1),
+    # AOTY-164: which queue the record came from, and how long it waited there (SentTimestamp; a
+    # continuation's wait is from its own send).
+    queue=info.get("queue", "sync"),
+    **({"queue_wait_s": info["queue_wait_s"]} if "queue_wait_s" in info else {}),
   )
 
 
@@ -227,9 +259,11 @@ def sync_user(msg, context, deps, info=None):
   if registered and year < registered and not store["weeks"]:
     core.empty_year(store, now)  # before the account existed: nothing to fetch, ever
   # The queue ticket the api handed out (AOTY-26) is used up when the sync starts, so the users
-  # still waiting move up a place. The FIFO group means no other worker has this user now. A
-  # request for several years has one ticket, used by its first message to start.
-  ticket = user.get("queue_ticket")
+  # still waiting move up a place. A request for several years has one ticket, used by its first
+  # message to start. The ticket is the main queue's place in line: a history sync (AOTY-164) never
+  # uses it, since it can run beside the user's main-queue sync (FIFO groups are per queue) and would
+  # otherwise move the line before that sync starts.
+  ticket = None if info.get("history") else user.get("queue_ticket")
   use_ticket = ("queue_ticket",) if ticket is not None else ()
 
   if core.settled(store, now):
@@ -726,10 +760,13 @@ def retry_delay(receives):
   return min(RETRY_BASE_S * 2 ** (max(receives, 1) - 1), RETRY_MAX_S)
 
 
-def _set_visibility(deps, rec, seconds):
+def _set_visibility(deps, rec, seconds, queue_url=None):
+  """queue_url: the queue the record came from (AOTY-164); a receipt handle is only good there."""
   try:
     deps.sqs.change_message_visibility(
-      QueueUrl=deps.env["SYNC_QUEUE_URL"], ReceiptHandle=rec["receiptHandle"], VisibilityTimeout=seconds
+      QueueUrl=queue_url or deps.env["SYNC_QUEUE_URL"],
+      ReceiptHandle=rec["receiptHandle"],
+      VisibilityTimeout=seconds,
     )
   except Exception:
     # The message still comes back, just after the queue's full visibility timeout.
