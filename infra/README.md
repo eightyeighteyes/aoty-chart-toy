@@ -389,21 +389,24 @@ The sync queues every undated album to `mb-hot`/`mb-cold` and starts the mb Lamb
 aws lambda invoke --function-name kamp-aoty-staging-mb --invocation-type Event --payload '{}' /dev/null
 ```
 
-Each run logs one EMF line (namespace `kamp-aoty`, dimension `Environment`): `MbRequests`,
-`MbThrottled`, `MbRetryAfterSeconds`, `AlbumsResolved`/`Missed`/`Failed`/`AlreadyResolved`,
-`YearWasted`, `AlbumsPerSecond`, `HotQueueDepth`, `ColdQueueDepth`, `RunSeconds`, and for the
-release index `IndexHits`/`Untrusted`/`Misses`/`Errors`, `IndexAgeHours` (absent with no usable
-index), `Rechecks`, `TracksReused`, `LastfmCalls` (its track-count fallback).
+Each run logs one EMF line (namespace `kamp-aoty`, dimension `Environment`). **Metrics** (only the
+ones `mb-slow` and `mb-throttled` read, AOTY-170): `MbRequests`, `MbThrottled`,
+`AlbumsResolved`/`Missed`/`Failed`, `RunSeconds`. A run that received no messages (most of the
+5-minute starts) declares no metric at all. **Plain fields** (Logs Insights, the dashboard):
+`MbErrors`, `MbRetryAfterSeconds`, `MbDeadlineStops`, `AlbumsAlreadyResolved`, `YearWasted`,
+`AlbumsPerSecond`, `HotQueueDepth`, `ColdQueueDepth`, for the release index
+`IndexHits`/`Untrusted`/`Misses`/`Errors`, `IndexAgeHours` (absent with no usable index), `Rechecks`,
+`TracksReused`, `LastfmCalls` (its track-count fallback), and the lowercase counters.
 
-The sync worker logs one EMF line per message (AOTY-41): metrics `SyncsDone`, `SyncFailures` and
-`LastfmCalls` (this sync's calls only), and plain fields `outcome` (`done`, `partial`,
-`not_found`, `private`, `invalid`, `failed`), `first_sync`, `weeks` and `seconds`. The api logs
-one per POST sync: metrics `SyncRequests` and `LastfmCalls`, field `outcome` (`queued`,
-`new_user`, or the refusal: `cooldown`, `in_progress`, `paused`, `busy`, `too_many_new`,
-`lastfm_unavailable`, `queue_unavailable`, `unknown_user`, `not_json`, `bad_name`,
-`origin_refused`, `unavailable`). Status polls aren't counted. The outcomes are fields, not
-metrics, because each metric name costs about $0.30/month per env: query them in Logs Insights
-(the dashboard's tables do).
+The sync worker logs one line per message (AOTY-41), all plain fields (no alarm reads them, so no
+metrics since AOTY-170): `SyncsDone`, `SyncFailures`, `LastfmCalls` (this sync's calls only),
+`outcome` (`done`, `partial`, `not_found`, `private`, `invalid`, `failed`), `first_sync`, `weeks`
+and `seconds`. The api logs one per POST sync, plain fields too: `SyncRequests`, `LastfmCalls`,
+`outcome` (`queued`, `new_user`, or the refusal: `cooldown`, `in_progress`, `paused`, `busy`,
+`too_many_new`, `lastfm_unavailable`, `queue_unavailable`, `unknown_user`, `not_json`, `bad_name`,
+`origin_refused`, `unavailable`). Status polls aren't counted. A metric name is billed about
+$0.30/month per env for every hour it's written, so only alarmed values are metrics: query the rest
+in Logs Insights (the dashboard's widgets do).
 
 ## Charts (AOTY-21)
 
@@ -432,8 +435,9 @@ delete the leftover chart.json files (harmless, so it's tidying): `tools/delete_
 name typed back). An orphan (no `<default year>/chart.json` beside it) is kept: run
 `tools/rebuild_charts.py --env <env>` first. `--og` waits for kamp-site to stop reading the og files.
 
-Each run logs one EMF line: `ChartsBuilt`, `ChartsSkipped`, `ChartFailures`, `ChartSeconds`,
-`CoverLookups`, `LastfmCalls`, and the field `og_failed`.
+Each run logs one EMF line. Its one metric is `ChartFailures` (the `chart-failures` alarm's,
+AOTY-170); `ChartsBuilt`, `ChartsSkipped`, `ChartSeconds`, `CoverLookups`, `LastfmCalls`, `og_failed`
+and the group and cache counters are plain fields.
 
 **Link previews (AOTY-85).** Every build also writes `og.html` beside the chart.json
 (`data/users/<u>/og.html`, `data/groups/<slug>/og.html`), with `text/html; charset=utf-8` and
@@ -866,6 +870,14 @@ Last.fm. Throughput is shown against the AOTY-12 baseline (1.5–2.3 albums/s), 
 thresholds are drawn as lines. Two Logs Insights tables break down sync and sync-request
 outcomes.
 
+- **Metric widgets show only alarmed names (AOTY-170):** albums/s, the 503 share, server errors and
+  guardrails, Last.fm failed calls, plus AWS's own (SQS, Lambda, API Gateway; mb queue depth is SQS's
+  `ApproximateNumberOfMessagesVisible`). Every other value (deadline stops, index age and use, the index
+  build, chart builds and seconds, syncs, sync requests, Last.fm calls) is a Logs Insights widget over
+  the same EMF field. An empty mb run writes no metric, so the albums/s and 503 lines have gaps, not
+  zeros, in quiet hours. `tests/test_metric_budget.py` fails if a metric an alarm or widget reads stops
+  being emitted, if a query reads a field nothing writes, or if a name no alarm reads is declared.
+
 - **Visits (AOTY-64):** a row counting page loads from the API access log, which ad blockers can't
   hide the way they hide GA. A user or group page load is one POST to its `…/sync`. The row has
   visits per day (answered user, answered group, and refused: throttled, paused or bad names)
@@ -875,10 +887,13 @@ outcomes.
   - It follows the dashboard's time range, so set 1 week for daily rows. Days are UTC.
 - **Free tier:** 3 dashboards of up to 50 metrics each. A precondition fails the plan past 50.
   Every metric entry counts, hidden ones feeding an expression too. Logs Insights widgets don't
-  count (they bill per GB scanned, only when viewed).
-- **Last.fm calls:** `LastfmCalls` is one metric that every function adds its own run's calls to.
-  It's lumpy: a sync's calls land in the minute it finishes. In sandbox it includes the
-  load-test fake, which also emits `FakeLastfmCalls` per call for `tools/load_test.py`.
+  count (they bill per GB scanned, only when viewed). Custom metrics: 10 free per account, then
+  ~$0.30 per metric-month, prorated by the hours a name gets data (AOTY-155: the mb lane's empty runs
+  were ~82% of ~$20/month before AOTY-170).
+- **Last.fm calls:** `LastfmCalls` is a plain field every function's line carries with its own run's
+  calls; one Logs Insights widget sums it across the mb, chart, sync and api log groups. It's lumpy: a
+  sync's calls land in the minute it finishes. In sandbox it includes the load-test fake, which also
+  emits the metric `FakeLastfmCalls` per call for `tools/load_test.py`.
 - **API Gateway** is per stage, not per route: per-route metrics need detailed metrics, which
   are billed, and the routes are only GET, POST and `$default`. Its 5xx include the api's
   deliberate busy/paused 503s; `ApiServerErrors-prod` (prod only, `api.tf`) leaves them out.

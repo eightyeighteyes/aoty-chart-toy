@@ -313,6 +313,12 @@ not daily totals from paging scrobbles (the story text was revised to match).
   backlog's runs follow each other within about 5 minutes (retry backoff or the next tick).
 - An empty run (most scheduled starts) leaves `RunSeconds` and `AlbumsPerSecond` out of its EMF.
   Otherwise its ~2 s of polling would drag down `mb-slow`'s albums per second in a light hour.
+- **The lane's metrics are only the six mb-slow and mb-throttled read** (`MbRequests`, `MbThrottled`,
+  `AlbumsResolved`/`Missed`/`Failed`, `RunSeconds`; AOTY-170), and **an empty run declares none**: its
+  zeros, every 5 minutes in every env, were ~82% of the CloudWatch bill. Every other value (`YearWasted`,
+  `IndexErrors`, `MbDeadlineStops`, queue depths, ...) is a plain field under the same name. The chart
+  line's one metric is `ChartFailures`; sync's, the api's sync and group lines and the index build's
+  declare none (see `infra/CLAUDE.md`, "Dashboard and metrics").
 - **Parity (`tools/mb_parity.py`, 2026-11-22 12:15 ET, laptop):** all 1,536 M0 cold-run candidates
   resolved with none failed. Years were the same for all 1,530 that M0's cache had. The other 6 were
   never looked up by M0; the new answers look right. Track counts and types were the same for all

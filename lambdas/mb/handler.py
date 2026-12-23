@@ -41,9 +41,10 @@ One run, until both queues are empty or time runs short:
      first such batch, then at most once a minute, and at the end of the run (ChartPoke), even one
      that raises. Since AOTY-169 the poke names the keys written ("keys"), which the builder evicts
      from the albums items it keeps across runs.
-With both queues empty, a run makes no MusicBrainz request. Each run logs one EMF line; a run
-that received no messages leaves out RunSeconds and AlbumsPerSecond, so the empty scheduled
-runs don't dilute throughput (the mb-slow alarm divides by RunSeconds).
+With both queues empty, a run makes no MusicBrainz request. Each run logs one EMF line. Its
+metrics are only the six mb-slow and mb-throttled read; a run that received no messages declares
+none (AOTY-170) and leaves out RunSeconds and AlbumsPerSecond, so the empty scheduled runs neither
+bill metric hours nor dilute throughput (mb-slow divides by RunSeconds).
 """
 
 import gzip
@@ -54,7 +55,7 @@ import time
 from collections import OrderedDict
 
 import mb_core as core
-from common import chartq, dynamo, lastfm, musicbrainz
+from common import chartq, dynamo, emf, lastfm, musicbrainz
 from common import releaseindex as ri
 from common.albumkey import join_key
 from common.config import current_year, default_year
@@ -71,7 +72,6 @@ DEADLINE_MARGIN_S = 20  # stop MusicBrainz work this long before the Lambda time
 MIN_BATCH_S = 30  # don't start a batch with less than this left
 BATCH_GET, BATCH_WRITE, DELETE_BATCH = 100, 25, 10  # DynamoDB / SQS limits
 RETRIES = 4
-NAMESPACE = "kamp-aoty"
 MANIFEST_TTL_S = 3600
 CHART_POKE_S = 60  # at most one chart-builder poke a minute (ChartPoke)
 # A poke names the keys written since the last one sent (AOTY-169). Past this many bytes of JSON (SQS
@@ -565,72 +565,75 @@ to_dynamo = dynamo.to_item
 
 
 def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None):
-  """One CloudWatch Embedded Metric Format line: the run's metrics, by Environment."""
+  """One CloudWatch Embedded Metric Format line per run, by Environment.
+
+  Metrics only where an alarm reads them (AOTY-170): mb-throttled's MbRequests and MbThrottled,
+  mb-slow's AlbumsResolved/Missed/Failed and RunSeconds. Everything else is a plain field under its
+  old name, which the dashboard's Logs Insights widgets read. An empty run (most scheduled starts,
+  every 5 minutes in every env) declares no metric at all: its zeros were ~82% of the CloudWatch bill,
+  and both alarms treat missing data as not breaching. It still prints its fields.
+  """
   mb = deps.mb.summary()
   elapsed = max(0.0, elapsed - totals.get("dump_s", 0.0))  # live lane time only (AOTY-125)
-  values = {
-    "MbRequests": (mb["requests"], "Count"),
-    "MbThrottled": (mb["throttled"], "Count"),
-    "MbErrors": (mb["errors"], "Count"),
-    "MbRetryAfterSeconds": (mb["retry_after_s"], "Seconds"),
-    "MbDeadlineStops": (mb["deadline_stops"], "Count"),
-    "AlbumsResolved": (totals["resolved"], "Count"),
-    "AlbumsMissed": (totals["missed"], "Count"),
-    "AlbumsFailed": (totals["failed"], "Count"),
-    "AlbumsAlreadyResolved": (totals["already_resolved"], "Count"),
-    "YearWasted": (totals["year_wasted"], "Count"),
-    "AlbumsPerSecond": (round(totals["resolved"] / elapsed, 3) if elapsed > 0 else 0, "Count/Second"),
-    "IndexHits": (totals["index_hits"], "Count"),
-    "IndexUntrusted": (totals["index_untrusted"], "Count"),
-    "IndexMisses": (totals["index_misses"], "Count"),
-    "IndexErrors": (totals["index_errors"], "Count"),
-    "Rechecks": (totals["rechecks"], "Count"),
-    "TracksReused": (totals["tracks_reused"], "Count"),
-    "HotQueueDepth": (depths.get("hot", 0), "Count"),
-    "ColdQueueDepth": (depths.get("cold", 0), "Count"),
-    "RunSeconds": (round(elapsed, 1), "Seconds"),
-    "LastfmCalls": (totals.get("lastfm_calls", 0), "Count"),  # one metric shared by every function
+  metrics = {}
+  if totals["messages"]:
+    metrics = {
+      "MbRequests": (mb["requests"], "Count"),
+      "MbThrottled": (mb["throttled"], "Count"),
+      "AlbumsResolved": (totals["resolved"], "Count"),
+      "AlbumsMissed": (totals["missed"], "Count"),
+      "AlbumsFailed": (totals["failed"], "Count"),
+      "RunSeconds": (round(elapsed, 1), "Seconds"),
+    }
+  fields = {
+    "MbErrors": mb["errors"],
+    "MbRetryAfterSeconds": mb["retry_after_s"],
+    "MbDeadlineStops": mb["deadline_stops"],
+    "AlbumsAlreadyResolved": totals["already_resolved"],
+    "YearWasted": totals["year_wasted"],
+    "IndexHits": totals["index_hits"],
+    "IndexUntrusted": totals["index_untrusted"],
+    "IndexMisses": totals["index_misses"],
+    "IndexErrors": totals["index_errors"],
+    "Rechecks": totals["rechecks"],
+    "TracksReused": totals["tracks_reused"],
+    "HotQueueDepth": depths.get("hot", 0),
+    "ColdQueueDepth": depths.get("cold", 0),
+    "LastfmCalls": totals.get("lastfm_calls", 0),  # every function's line has it (the dashboard sums them)
   }
-  if index_age is not None:  # absent rather than 0 when there's no usable index
-    values["IndexAgeHours"] = (index_age, "None")
   if not totals["messages"]:
-    # An empty run (most scheduled starts) did no lane work: absent rather than its few seconds
-    # of polling, which would drag down albums per second and trip mb-slow in a light hour.
-    del values["RunSeconds"], values["AlbumsPerSecond"]
-  line = {
-    "_aws": {
-      "Timestamp": int(deps.clock() * 1000),
-      "CloudWatchMetrics": [
-        {
-          "Namespace": NAMESPACE,
-          "Dimensions": [["Environment"]],
-          "Metrics": [{"Name": n, "Unit": u} for n, (_, u) in values.items()],
-        }
-      ],
-    },
-    "Environment": deps.env.get("AOTY_ENV", ""),
-    **{n: v for n, (v, _) in values.items()},
-    "messages": totals["messages"],
-    "invalid": totals["invalid"],
-    "batches": totals["batches"],
-    "out_of_time": out_of_time,
-    "work_left": work_left,
-    "chart_pokes": totals["chart_pokes"],
+    # An empty run did no lane work: its few seconds of polling would drag down albums per second.
+    fields |= {"MbRequests": mb["requests"], "MbThrottled": mb["throttled"], "AlbumsResolved": 0,
+               "AlbumsMissed": 0, "AlbumsFailed": 0}  # fmt: skip
+  else:
+    fields["AlbumsPerSecond"] = round(totals["resolved"] / elapsed, 3) if elapsed > 0 else 0
+  if index_age is not None:  # absent rather than 0 when there's no usable index
+    fields["IndexAgeHours"] = index_age
+  emf.emit(
+    deps.env.get("AOTY_ENV", ""),
+    metrics,
+    clock=deps.clock,
+    **fields,
+    messages=totals["messages"],
+    invalid=totals["invalid"],
+    batches=totals["batches"],
+    out_of_time=out_of_time,
+    work_left=work_left,
+    chart_pokes=totals["chart_pokes"],
     # Untrusted index answers stored after a live miss (AOTY-108): a plain field, not a metric.
-    "index_fallbacks": totals["index_fallbacks"],
+    index_fallbacks=totals["index_fallbacks"],
     # Past years answered from the index alone (AOTY-138): plain fields, not metrics. An index_old
     # answer is also counted in IndexUntrusted.
-    "index_final_misses": totals["index_final_misses"],
-    "index_old_trusted": totals["index_old_trusted"],
+    index_final_misses=totals["index_final_misses"],
+    index_old_trusted=totals["index_old_trusted"],
     # Past years' cold counts left to the release dump (AOTY-141): a plain field.
-    "tracks_deferred": totals["tracks_deferred"],
-    "tracks_only": totals["tracks_only"],  # a plain field, not a metric (AOTY-36)
+    tracks_deferred=totals["tracks_deferred"],
+    tracks_only=totals["tracks_only"],  # a plain field, not a metric (AOTY-36)
     # Counts written from the release dump, and dump messages dropped (AOTY-125): plain fields.
-    "dump_tracks": totals["dump_tracks"],
-    "dump_skipped": totals["dump_skipped"],
-    "slept_s": round(mb["slept_s"], 1),
-    "server_s": round(mb["server_s"], 1),
-  }
-  print(json.dumps(line, separators=(",", ":")))
+    dump_tracks=totals["dump_tracks"],
+    dump_skipped=totals["dump_skipped"],
+    slept_s=round(mb["slept_s"], 1),
+    server_s=round(mb["server_s"], 1),
+  )
   if not totals["messages"]:
     log.info("queues empty: no MusicBrainz requests")

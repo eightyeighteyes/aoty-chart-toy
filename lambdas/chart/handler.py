@@ -69,7 +69,7 @@ import chart_core as core
 import group_core
 import og
 
-from common import dynamo, lastfm
+from common import dynamo, emf, lastfm
 from common import groups as grp
 from common import yearfields as yf
 from common.albumkey import join_key, split_key
@@ -80,7 +80,6 @@ from common.username import USERNAME_RE
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 
-NAMESPACE = "kamp-aoty"
 BATCH_GET = 100  # DynamoDB BatchGetItem limit
 # The albums item attributes a build reads (chart_core, group_core, mbmatch.needs_tracks/is_single).
 # A new one read from an item must be added here, or it's always missing. year is a reserved word.
@@ -1481,35 +1480,25 @@ def _pending_users(deps):
 
 
 def _emit(deps, totals, elapsed, lastfm_calls=0):
-  values = {
-    "ChartsBuilt": (totals["built"], "Count"),
-    "ChartsSkipped": (totals["skipped"], "Count"),
-    "ChartFailures": (totals["failed"], "Count"),
-    "ChartSeconds": (round(elapsed, 2), "Seconds"),
-    "CoverLookups": (totals.get("covers", 0), "Count"),
-    "LastfmCalls": (lastfm_calls, "Count"),  # one metric shared by every function
-  }
-  line = {
-    "_aws": {
-      "Timestamp": int(deps.clock() * 1000),
-      "CloudWatchMetrics": [
-        {
-          "Namespace": NAMESPACE,
-          "Dimensions": [["Environment"]],
-          "Metrics": [{"Name": n, "Unit": u} for n, (_, u) in values.items()],
-        }
-      ],
-    },
-    "Environment": deps.env.get("AOTY_ENV", ""),
-    **{n: v for n, (v, _) in values.items()},
-    "pending_checked": totals["checked"],
-    "og_failed": totals.get("og_failed", 0),  # preview pages not written (AOTY-85); not a metric
-    "card_failed": totals.get("card_failed", 0),  # preview cards not drawn, by failure (AOTY-91)
+  """One EMF line per run. The one metric is ChartFailures, which the chart-failures alarm reads
+  (AOTY-170: a metric only where an alarm reads it); the rest are plain fields under their old
+  names, which the dashboard's Logs Insights widgets and tools/load_test.py read."""
+  emf.emit(
+    deps.env.get("AOTY_ENV", ""),
+    {"ChartFailures": (totals["failed"], "Count")},
+    clock=deps.clock,
+    ChartsBuilt=totals["built"],
+    ChartsSkipped=totals["skipped"],
+    ChartSeconds=round(elapsed, 2),
+    CoverLookups=totals.get("covers", 0),
+    LastfmCalls=lastfm_calls,  # every function's line has it (the dashboard sums them)
+    pending_checked=totals["checked"],
+    og_failed=totals.get("og_failed", 0),  # preview pages not written (AOTY-85)
+    card_failed=totals.get("card_failed", 0),  # preview cards not drawn, by failure (AOTY-91)
     # Group builds (AOTY-53): plain fields, not metrics (user decision 2026-11-27). A run's
     # coalesced builds are the ones AOTY-55's chart_read_at check (or chart_built_at) saved.
     **{k: totals.get(k, 0) for k in GROUP_FIELDS},
-  }
-  print(json.dumps(line, separators=(",", ":")))
+  )
 
 
 GROUP_FIELDS = (

@@ -453,7 +453,8 @@ def test_partial_without_progress_or_a_failed_send_re_receives(h, monkeypatch):
 
 
 def _emf_lines(capsys):
-  return [json.loads(x) for x in capsys.readouterr().out.splitlines() if '"_aws"' in x]
+  # The sync line declares no metric since AOTY-170 (no alarm reads it), so it has no "_aws".
+  return [json.loads(x) for x in capsys.readouterr().out.splitlines() if '"source":"sync"' in x]
 
 
 class CountingLastfm(FakeLastfm):
@@ -475,8 +476,7 @@ def test_each_record_emits_one_metric_line_with_this_syncs_calls_only(h, capsys)
   assert line["outcome"] == "done" and line["SyncsDone"] == 1 and line["SyncFailures"] == 0
   assert line["LastfmCalls"] == fm.calls - 100 > 0
   assert line["first_sync"] is True and line["weeks"] == 47
-  names = [m["Name"] for m in line["_aws"]["CloudWatchMetrics"][0]["Metrics"]]
-  assert names == ["SyncsDone", "SyncFailures", "LastfmCalls"]
+  assert "_aws" not in line  # plain fields for the dashboard's Logs Insights widgets (AOTY-170)
   assert "alice" not in json.dumps(line)
 
 

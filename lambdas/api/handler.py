@@ -187,7 +187,8 @@ def handler(event, context, deps=None):
     extra = {"queued": info.get("queued", 0)} if info["action"] == "group_sync" else {}
     emf.emit(
       os.environ.get("AOTY_ENV", ""),
-      {"LastfmCalls": (info.get("lastfm_calls", 0), "Count")},
+      {},  # no alarm reads these lines: plain fields only (AOTY-170)
+      LastfmCalls=info.get("lastfm_calls", 0),
       source="api",
       outcome=info.get("group") or str(out.get("statusCode")),
       action=info["action"],
@@ -197,11 +198,12 @@ def handler(event, context, deps=None):
     )
   elif info.get("action") in AUTH_ACTIONS:
     # AuthFailures (AOTY-53, alarmed in prod) counts only failures of ours (core.auth_failure);
-    # sign-ins and the visitor-made failures stay in the auth field, free.
+    # sign-ins and the visitor-made failures stay in the auth field, free. It's the line's only metric.
     failed = core.auth_failure(info.get("auth"), info.get("auth_code"))
     emf.emit(
       os.environ.get("AOTY_ENV", ""),
-      {"LastfmCalls": (info.get("lastfm_calls", 0), "Count"), "AuthFailures": (int(failed), "Count")},
+      {"AuthFailures": (int(failed), "Count")},
+      LastfmCalls=info.get("lastfm_calls", 0),
       source="api",
       auth=info.get("auth") or str(out.get("statusCode")),
       action=info["action"],
@@ -213,15 +215,18 @@ def handler(event, context, deps=None):
 
 def _emit(info, out, seconds):
   """One EMF line per POST sync: SyncRequests and LastfmCalls (this request's user.getInfo, if
-  any); the outcome is a plain field for the dashboard's Logs Insights table. Status polls
-  aren't counted: a queued crowd's polling would drown everything else. No username."""
+  any) and the outcome, all plain fields for the dashboard's Logs Insights widgets (no alarm reads
+  them, so no metric: AOTY-170). Status polls aren't counted: a queued crowd's polling would drown
+  everything else. No username."""
   try:
     body = json.loads(out.get("body") or "{}")
   except ValueError:
     body = {}
   emf.emit(
     os.environ.get("AOTY_ENV", ""),
-    {"SyncRequests": (1, "Count"), "LastfmCalls": (info.get("lastfm_calls", 0), "Count")},
+    {},
+    SyncRequests=1,
+    LastfmCalls=info.get("lastfm_calls", 0),
     source="api",
     outcome=core.sync_outcome(out.get("statusCode"), body, info.get("new", False)),
     status=out.get("statusCode"),

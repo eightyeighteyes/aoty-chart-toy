@@ -53,7 +53,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / "lambdas")]
 
 import dump  # noqa: E402
-from common import musicbrainz  # noqa: E402
+from common import emf, musicbrainz  # noqa: E402
 from common import releaseindex as ri  # noqa: E402
 from common.albumkey import norm  # noqa: E402
 from common.dynamo import from_item  # noqa: E402
@@ -68,7 +68,6 @@ SEND_BATCH = 10  # SQS SendMessageBatch limit
 MISS_RECHECK_AGE_S = 30 * 86400
 MAX_RECHECKS = 5000  # a guard against a bad rule requeueing the whole table
 SHARD_CACHE = 512
-NAMESPACE = "kamp-aoty"
 
 
 class Deps:
@@ -351,36 +350,24 @@ def send(sqs, queue_url, messages):
 
 
 def emit(deps, summary, elapsed):
-  """One CloudWatch Embedded Metric Format line, by Environment, as the Lambdas log."""
+  """One EMF-shaped line per run, by Environment, as the Lambdas log. No alarm reads the build's
+  values, so it declares no metric (AOTY-170): they're plain fields, which the dashboard's Logs
+  Insights widget reads from the index log group."""
   values = {
-    "IndexBuildSeconds": (round(elapsed, 1), "Seconds"),
-    "IndexBuildSkipped": (1 if summary.get("skipped") else 0, "Count"),
+    "IndexBuildSeconds": round(elapsed, 1),
+    "IndexBuildSkipped": 1 if summary.get("skipped") else 0,
   }
   age = ri.dump_age_hours(summary.get("dump", ""), deps.clock())
   if age is not None:  # absent, not 0, when the dump's age is unknown: 0 would read as "fresh"
-    values["IndexDumpAgeHours"] = (age, "None")
+    values["IndexDumpAgeHours"] = age
   if not summary.get("skipped"):
     values |= {
-      "IndexRecords": (summary.get("records", 0), "Count"),
-      "IndexTitles": (summary.get("titles", 0), "Count"),
-      "RechecksQueued": (sum(summary.get(f"rechecks_{r}", 0) for r in REASONS), "Count"),
+      "IndexRecords": summary.get("records", 0),
+      "IndexTitles": summary.get("titles", 0),
+      "RechecksQueued": sum(summary.get(f"rechecks_{r}", 0) for r in REASONS),
     }
-  line = {
-    "_aws": {
-      "Timestamp": int(deps.clock() * 1000),
-      "CloudWatchMetrics": [
-        {
-          "Namespace": NAMESPACE,
-          "Dimensions": [["Environment"]],
-          "Metrics": [{"Name": n, "Unit": u} for n, (_, u) in values.items()],
-        }
-      ],
-    },
-    "Environment": deps.env.get("AOTY_ENV", ""),
-    **{n: v for n, (v, _) in values.items()},
-    **{k: v for k, v in summary.items() if k not in values},
-  }
-  print(json.dumps(line, separators=(",", ":")), flush=True)
+  fields = values | {k: v for k, v in summary.items() if k not in values and k != "Environment"}
+  emf.emit(deps.env.get("AOTY_ENV", ""), {}, clock=deps.clock, flush=True, **fields)
 
 
 def main():

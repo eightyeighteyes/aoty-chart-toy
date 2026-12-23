@@ -562,7 +562,8 @@ def test_status_matches_the_core(h):
 
 
 def _emf(capsys):
-  return [json.loads(x) for x in capsys.readouterr().out.splitlines() if '"_aws"' in x]
+  # Every EMF line has Environment; since AOTY-170 only lines with an alarmed metric have "_aws".
+  return [json.loads(x) for x in capsys.readouterr().out.splitlines() if '"Environment"' in x]
 
 
 def test_each_sync_request_emits_one_line_with_its_outcome(h, capsys):
@@ -575,6 +576,7 @@ def test_each_sync_request_emits_one_line_with_its_outcome(h, capsys):
   lines = _emf(capsys)
   assert [x["outcome"] for x in lines] == ["new_user", "in_progress", "not_json", "bad_name"]
   assert all(x["SyncRequests"] == 1 for x in lines)
+  assert not any("_aws" in x for x in lines)  # no alarm reads them: plain fields (AOTY-170)
   assert "alice" not in json.dumps(lines)
 
 
@@ -850,8 +852,7 @@ def test_each_sign_in_request_emits_one_line_with_its_outcome(h, capsys):
   assert [x["auth"] for x in lines] == ["started", "signed_in", "anonymous"]
   assert [x["LastfmCalls"] for x in lines] == [0, 1, 0]
   assert all(
-    set(m["Name"] for m in x["_aws"]["CloudWatchMetrics"][0]["Metrics"]) == {"LastfmCalls", "AuthFailures"}
-    for x in lines
+    set(m["Name"] for m in x["_aws"]["CloudWatchMetrics"][0]["Metrics"]) == {"AuthFailures"} for x in lines
   )
   assert [x["AuthFailures"] for x in lines] == [0, 0, 0]
 
