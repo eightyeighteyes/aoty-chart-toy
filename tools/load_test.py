@@ -127,7 +127,7 @@ def group_summary(answers, builds, minutes):
   def col(name):
     return sum(row.get(name) or 0 for row in minutes.values())
 
-  built, coalesced = int(builds.get("groups_built") or 0), int(builds.get("groups_coalesced") or 0)
+  built, coalesced = int(builds.get("built") or 0), int(builds.get("coalesced") or 0)
   return {
     "creates": answers.get("create", {}),
     "adds": answers.get("add", {}),
@@ -532,8 +532,8 @@ def logs_query(log_group, query, started, ended, sleep=time.sleep):
 def group_builds(stack, started, ended):
   rows = logs_query(
     f"/aws/lambda/{stack['function_names']['chart']}",
-    "filter ispresent(ChartsBuilt) | stats sum(ChartsBuilt) as charts_built, sum(groups_built) as groups_built, "
-    "sum(groups_coalesced) as groups_coalesced, max(group_seconds_max) as slowest_s, max(group_members_max) as biggest",
+    "filter ispresent(ChartsBuilt) | stats sum(ChartsBuilt) as charts_built, sum(groups_built) as built, "
+    "sum(groups_coalesced) as coalesced,max(group_seconds_max) as slowest_s, max(group_members_max) as biggest",
     started, ended,
   )  # fmt: skip
   return rows[0] if rows else {}
