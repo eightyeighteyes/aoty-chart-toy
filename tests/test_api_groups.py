@@ -8,6 +8,8 @@ The race between real concurrent transactions is checked in sandbox (the PR's ma
 import importlib.util
 import json
 import re
+import threading
+import time
 from pathlib import Path
 
 import api_core
@@ -211,18 +213,19 @@ class FakeGroupsDDB(FakeDDB):
       rows = [it for (p, _), it in sorted(self.groups.items()) if p == v[":pk"]]
     return {"Items": [dynamo.to_item(r) for r in rows]}
 
-  def get_item(self, TableName, Key, **kw):
+  # FakeDDB's get_item and update_item take its lock and call these (AOTY-174: a visit's threads).
+  def _get_item(self, TableName, Key, **kw):
     if TableName == "groups":
       self._granted("GetItem")
       item = self.groups.get(self._k(Key))
       return {"Item": dynamo.to_item(item)} if item else {}
-    return super().get_item(TableName, Key, **kw)
+    return super()._get_item(TableName, Key, **kw)
 
-  def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
-                  ExpressionAttributeValues=None, ConditionExpression=None, **kw):  # fmt: skip
+  def _update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
+                   ExpressionAttributeValues=None, ConditionExpression=None, **kw):  # fmt: skip
     if TableName != "groups":
-      return super().update_item(TableName, Key, UpdateExpression, ExpressionAttributeNames,
-                                 ExpressionAttributeValues, ConditionExpression, **kw)  # fmt: skip
+      return super()._update_item(TableName, Key, UpdateExpression, ExpressionAttributeNames,
+                                  ExpressionAttributeValues, ConditionExpression, **kw)  # fmt: skip
     self._granted("UpdateItem")
     key, values = self._k(Key), dynamo.from_item(ExpressionAttributeValues or {})
     current = self.groups.get(key)
@@ -1160,6 +1163,129 @@ def test_a_visit_emits_one_line_with_the_count(h, capsys):
   lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
   assert [(x["action"], x["outcome"], x["queued"]) for x in lines] == [("group_sync", "synced", 1)]
   assert "SyncRequests" not in lines[0]
+  # AOTY-174: how many were deferred, the CPU the request used and the memory it had, plain fields, so
+  # cpu_s / seconds against memory_mb / 1769 tells "short of CPU" from "waiting on the network".
+  assert lines[0]["deferred"] == 0
+  assert isinstance(lines[0]["cpu_s"], float) and 0 <= lines[0]["cpu_s"] < 5
+  assert "memory_mb" in lines[0]
+
+
+def test_the_visit_line_reads_the_memory_from_the_context_else_the_environment(h, capsys, monkeypatch):
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice"])
+  known(d.ddb, "alice")
+  event = {"rawPath": f"{BASE}api/groups/g/sync", "requestContext": {"http": {"method": "POST"}},
+           "headers": {"content-type": "application/json"}, "body": "{}"}  # fmt: skip
+
+  class Context:
+    memory_limit_in_mb = "256"  # the Python runtime gives a string
+
+  h.handler(event, Context(), d)
+  monkeypatch.setenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "512")
+  h.handler(event, None, deps(h, ddb=d.ddb))
+  lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+  assert [x["memory_mb"] for x in lines] == [256, 512]
+
+
+# ---- a visit's members side by side (AOTY-174) -------------------------------------------------
+
+
+class SlowSQS(FakeSQS):
+  """Each sync send waits on hook() first, outside FakeSQS's lock, so threads really overlap."""
+
+  def __init__(self, hook, **kw):
+    super().__init__(**kw)
+    self.hook = hook
+
+  def send_message(self, **kw):
+    if kw.get("QueueUrl") != ENV["CHART_QUEUE_URL"]:
+      self.hook(kw)
+    super().send_message(**kw)
+
+
+def test_a_visit_syncs_members_side_by_side(h):
+  """Positive control: two members' sends must meet at a barrier. One member at a time (main before
+  AOTY-174), the first waits out the barrier's timeout and breaks it, so both sends raise and
+  _request_year's `except Exception` answers queue_unavailable: {"not_queued": 2}."""
+  barrier = threading.Barrier(2, timeout=2)
+  d = deps(h, sqs=SlowSQS(lambda kw: barrier.wait()))
+  d.ddb.seed("g", "alice", ["alice", "bob"])
+  known(d.ddb, "alice", "bob")
+  assert visit(h, d)[1]["members"] == {"queued": 2}
+  assert queued_names(d) == ["alice", "bob"]
+
+
+def test_a_full_since_release_visit_fits_the_budget(h, monkeypatch):
+  """Positive control: 50 members x 2 years (2025/all, NOW being 2026-11-23) at 20 ms a send is 2.0 s one
+  after another, past a 1.2 s budget (main defers ~20); four at a time it's ~0.5 s and nobody waits."""
+  monkeypatch.setattr(h, "GROUP_VISIT_BUDGET_S", 1.2)
+  d = deps(h, sqs=SlowSQS(lambda kw: time.sleep(0.02)))
+  names = [f"m{i:02d}" for i in range(grp.MAX_MEMBERS)]
+  d.ddb.seed("g", "m00", names)
+  known(d.ddb, *names)
+  started = time.monotonic()
+  status, body = _visit_window(h, d, 2025, True)
+  seconds = time.monotonic() - started
+  assert status == 200 and body["queued"] == grp.MAX_MEMBERS
+  assert body["members"] == {"queued": grp.MAX_MEMBERS}  # no deferred
+  assert len(d.sqs.sent) == 2 * grp.MAX_MEMBERS
+  assert seconds < 1.2
+
+
+def test_a_visit_runs_exactly_GROUP_VISIT_WORKERS_at_once(h):
+  """At most 4 members in flight (FIFO's 300 sends a second per queue), and all 4 really run at once: a
+  shrunk pool can't hide behind the budget's margin. Positive control: main runs one (max 1)."""
+  lock, inflight, peak = threading.Lock(), [0], [0]
+
+  def hook(kw):
+    with lock:
+      inflight[0] += 1
+      peak[0] = max(peak[0], inflight[0])
+    time.sleep(0.05)
+    with lock:
+      inflight[0] -= 1
+
+  d = deps(h, sqs=SlowSQS(hook))
+  names = [f"m{i:02d}" for i in range(12)]
+  d.ddb.seed("g", "m00", names)
+  known(d.ddb, *names)
+  assert visit(h, d)[1]["queued"] == 12
+  assert peak[0] == 4
+  assert h.GROUP_VISIT_WORKERS == 4
+
+
+def test_each_members_years_keep_their_queue_order(h):
+  """Regression guard: per member and queue, the years go in listening_years order (default year first,
+  then newest first), so each FIFO group syncs them in order, however the members interleave."""
+  history = "q/sync-history"
+  d = deps(h, sqs=SlowSQS(lambda kw: time.sleep(0.001)), env={"SYNC_HISTORY_QUEUE_URL": history})
+  names = [f"m{i:02d}" for i in range(8)]
+  d.ddb.seed("g", "m00", names)
+  known(d.ddb, *names)
+  d.ddb.rows["m03"]["registered_year"] = 2022
+  assert _visit_window(h, d, 2018, True)[1]["queued"] == 8
+  by = {}
+  for m in d.sqs.sent:
+    by.setdefault((m["MessageGroupId"], m["QueueUrl"]), []).append(json.loads(m["MessageBody"])["year"])
+  for name in names:
+    assert by[(name, ENV["SYNC_QUEUE_URL"])] == [2026]
+    floor = 2022 if name == "m03" else 2018
+    assert by[(name, history)] == list(range(2025, floor - 1, -1))
+
+
+def test_past_the_budget_the_rest_defer_and_skips_still_skip(h, monkeypatch):
+  """Guard, not a positive control (passes on main too): who is skipped doesn't change, skipped members
+  take no slot, and past the budget nobody else starts."""
+  monkeypatch.setattr(h, "GROUP_VISIT_BUDGET_S", -1)
+  d = deps(h)
+  d.ddb.seed("g", "alice", ["alice", "bob", "carol", "dave", "erin"])
+  known(d.ddb, "alice", "bob", "carol", "dave", "erin")
+  d.ddb.rows["bob"]["state"] = "not_found"
+  d.ddb.rows["carol"]["state"] = "private"
+  d.ddb.rows["dave"]["block_group_adds"] = True
+  status, body = visit(h, d)
+  assert body["members"] == {"blocked": 1, "deferred": 2, "not_found": 1, "private": 1}
+  assert d.sqs.sent == []
 
 
 def test_rename_leaves_the_build_read_stamp_behind(h):

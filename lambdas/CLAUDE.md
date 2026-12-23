@@ -565,17 +565,52 @@ window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), t
     rename test fails on the one-transaction code with "TransactWriteItems of 102 items (max 100)".
 - **Load test:** `--members 50` (its 50th add is the deployed cap's 409); `--history-members` (default 25,
   owner included, AOTY-164's group) for the history run, whose yardstick is `--baseline --users 70` at 50.
-  The history report adds the visit's `deferred` count, the group builds and the chart Lambda's peak memory.
+  The history report adds the visit's `deferred` count, the group builds and the chart Lambda's peak memory;
+  since AOTY-174 also the visit's seconds, a verdict (queued == the group's size, <= 20 s) and the visited
+  window's ready/waiting at the end. A client timeout is recorded (`timeout`), not fatal.
 - Criterion 3's thresholds and results: the PR (slowest group build extrapolated from staging's real logs,
-  peak chart memory under 80%, the visit's `deferred`, the probe verdict, the history queue drain).
+  peak chart memory under 80%, the visit's `deferred`, the probe verdict, the history queue drain). The
+  sandbox run's visit deferred 25 of 50: AOTY-174, below.
+
+## Group visits side by side (AOTY-174, 2026-12-23)
+
+- **A visit syncs `GROUP_VISIT_WORKERS` (4) members at once** (`_visit_members` in `api/handler.py`): a
+  `ThreadPoolExecutor`, submitted lazily in member order (the cover lookups' pattern, AOTY-153), with
+  `GROUP_VISIT_BUDGET_S` (20 s) checked before each submit. Members in flight finish; the rest are
+  `deferred`. Skipped members (`_skip_word`) are decided first, in the main thread, and take no slot.
+  Leaving the pool joins every thread before the response.
+- **Unchanged:** `request_sync`, `_request_year`, `_spend_history`, the guardrails, the claim and its
+  release (only when nothing queued and a send failed). Each member's years run in order on one thread,
+  so each FIFO group (`MessageGroupId` = the name, per queue) keeps its order; dedup ids are as before.
+- **Why 4:** a FIFO queue without high throughput takes 300 SendMessage calls a second (`queues.tf` sets
+  no `fifo_throughput_limit`); one worker sends ~30 a second (a conditional UpdateItem and a send per
+  year), so 4 stay near 120. Don't raise it without rechecking that.
+- **Not done:** SendMessageBatch (it removes ~20 of a member's ~48 calls, but the 23 conditional marks
+  can't batch, and it would rework `_request_year`'s mark → send → restore: a follow-up ticket only if a
+  measured run still defers); giving the claim back after a deferral (it would loosen AOTY-122's 3 windows
+  an hour).
+- **Is a visit short of CPU?** The visit's EMF line has plain fields `deferred`, `cpu_s`
+  (`time.process_time()` over the request, every thread) and `memory_mb` (the context's, else
+  `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`). Lambda's CPU is in proportion to memory (1769 MB = 1 vCPU; 256 MB
+  ~0.145, 512 MB ~0.29, 1024 MB ~0.58), so a process can't use more than `memory_mb / 1769` CPU-s a second.
+  **CPU-bound when `cpu_s / seconds >= 0.8 x memory_mb / 1769`** (~0.46 at 1024 MB); below it the visit
+  is waiting on DynamoDB and SQS, and more memory won't help.
+- **The api has 1024 MB** (was 256; user decision 2026-12-23, a cost change on every api route): at
+  256 MB's ~0.145 vCPU, botocore's own per-call work (serialize, sign, parse) may have been most of the
+  serial visit's ~16 ms a call, and threads only overlap network waits. If a measured visit still defers
+  and isn't CPU-bound by the rule above, the follow-up is SendMessageBatch, not more memory.
+- Tests: `tests/test_api_groups.py` (a barrier two members' sends must meet; 50 members x 2 years at 20 ms
+  a send within a 1.2 s budget; exactly 4 in flight; years in queue order). The fakes lock only their data
+  (`FakeDDB.lock`, `FakeSQS.lock`): a test's delay hook goes outside, or it serializes the threads.
 
 ## Group visit sync (AOTY-55, also AOTY-60, 2026-11-24)
 
 - **A group page's visit syncs its members:** `POST api/groups/<id>/sync`, once per window shown (a page load, or a year
   or window changed in place, AOTY-130). It's
   **public and on in prod** (it's syncs, not edits), so it branches out in `_group_dispatch` before the
-  session check. Each member goes through `request_sync` (`lean=True`: no status re-read, so 50
-  members fit the api's 30 s). This is also how members who never visit stay fresh (AOTY-60).
+  session check. Each member goes through `request_sync` (`lean=True`: no status re-read), four members at
+  a time since AOTY-174, inside a 20 s budget of the api's 30 s. This is also how members who never visit
+  stay fresh (AOTY-60).
 - **Group cooldown** `group_sync_cooldown_seconds` (SSM, 1 h): the meta's `sync_requested_at`,
   claimed with a conditional update. It's given back only when nobody was queued because every send
   failed, and only if it's still this visit's claim. A partial failure keeps it.
@@ -642,7 +677,9 @@ window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), t
   and the chart builder rebuilds only the member's existing charts, **never making a user chart they didn't
   ask for**. Dedup tag `g<year>[a]`. A visit stops starting members after `GROUP_VISIT_BUDGET_S` (20 s,
   `deferred`): a 25-member visit to 2004/all is 575 messages, about 11-23 s of DynamoDB and SQS calls; a
-  50-member one (AOTY-161) is 1,150, ~22-46 s, so some members wait for the window's next claim.
+  50-member one (AOTY-161) is 1,150, and one at a time it deferred 25 in sandbox. Since AOTY-174 members run
+  four at a time ("Group visits side by side", below), so all 50 should fit; the rest still wait for the
+  window's next claim.
 - **The claim bound** (user decision 2026-12-18): a group claims at most **3 windows an hour, at least 20
   minutes apart** (`common/groups.WINDOWS_PER_HOUR`, `CLAIM_SPACING_S`), each window with its own
   cooldown (`sync_requested_at[_<X>][a]`, 2026 listened keeping the old name). On the meta: `claims` (a
