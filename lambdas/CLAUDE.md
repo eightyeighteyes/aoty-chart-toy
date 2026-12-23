@@ -429,7 +429,8 @@ Notes:
 - **The load test's owners are signed in with cookies minted locally** from sandbox's
   `session_key` (admin credentials, after `sb.guard`). No deployed code gained a fake sign-in.
   `--users 0 --groups 10 --members 50` (25 before AOTY-161); the report's coalescing comes from the
-  chart line's fields.
+  chart line's fields. A Logs Insights alias must not equal the field it sums: Insights drops the
+  column (AOTY-175 read 0 / 0 for builds and coalesced).
 - New members from a group already went through the new-user checks (`check_new_user`,
   `max_queue_for_new`), and coalescing was AOTY-55's: this story only measures it.
 - Preview: create a group named `too many…` or `paused group…`; add `adds-max1` or `paused-adds1`.
