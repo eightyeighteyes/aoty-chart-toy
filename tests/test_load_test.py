@@ -204,6 +204,22 @@ def test_the_flags(lt):
       lt.parse_args(bad)
 
 
+def test_a_control_baseline_has_plain_users_ahead_of_its_probes(lt):
+  """The history run's backlog also queues one current-year sync per history user and group member,
+  and the probes wait behind them. The yardstick needs the same plain syncs ahead, with no history."""
+  c = lt.parse_args(["--baseline", "--users", "45"])
+  assert (c.baseline, c.users, c.probe) == (True, 45, 5)
+  assert lt.parse_args(["--baseline"]).users == 0  # the old probes-alone yardstick still works
+  assert (
+    lt.control_users(lt.parse_args(["--history", "20", "--since", "2004", "--history-groups", "1"])) == 45
+  )
+  assert lt.control_users(lt.parse_args(["--history", "10", "--since", "2004"])) == 10
+  args = SimpleNamespace(history=0, since=None, history_groups=0, probe=2, baseline=True, users=45)
+  probes = {"p1": {"charted_s": 90, "started_s": 60, "finished_s": 80}}
+  text = lt.history_report(args, [], probes, None, {})
+  assert "45 plain users" in text
+
+
 def test_tally_counts_answers_by_status_from_an_empty_dict(lt):
   """The first history POST crashed the live run: `answers.setdefault(k, {})[code] = answers[k].get(...)`
   reads answers[k] before setdefault makes it. Every kind starts empty in a real run."""

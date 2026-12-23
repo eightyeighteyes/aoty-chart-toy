@@ -30,8 +30,12 @@ the ones coalesced (AOTY-55), the slowest and biggest group build, and the chart
 
 History and probes (AOTY-164): does a past-years backlog slow a new current-year user down?
 
-  .venv/bin/python tools/load_test.py --baseline                 # 5 probes, no backlog: the yardstick
+  .venv/bin/python tools/load_test.py --baseline --users 45      # 5 probes behind 45 plain users: the yardstick
   .venv/bin/python tools/load_test.py --history 20 --since 2004 --history-groups 1 --probe 5
+
+The yardstick's --users matches the history run's current-year syncs (20 + 25 per group = 45), because
+each history user and group member also queues one, and the probes wait behind them. Without them the
+yardstick is the probes alone (--baseline), which a history run can't be fairly measured against.
 
   --history N --since YEAR  N new users loadtest-h<YEAR>-NNNN (every fourth heavy, loadtest-hx...: its
                             years hit Last.fm's row cap and split) each ask for YEAR since release, which
@@ -220,6 +224,12 @@ def probe_verdict(baseline, run):
               f"(baseline max {baseline['max_s']} s x {VERDICT_FACTOR} + {VERDICT_SLACK_S} s)")  # fmt: skip
 
 
+def control_users(args):
+  """How many plain current-year users a control baseline needs to match a history run's sync queue:
+  each history user and each history-group member also queues one current-year sync."""
+  return args.history + 25 * args.history_groups
+
+
 def history_report(args, depths, probes, baseline, answers):
   """The report's history section (AOTY-164). depths: [(time, main depth, history depth)]; probes:
   {name: probe_times}; baseline: probe_summary of a --baseline run, or None; answers: {"history": {code:
@@ -237,7 +247,8 @@ def history_report(args, depths, probes, baseline, answers):
   lines = [
     "## History and probes",
     "",
-    (f"Baseline: {args.probe} probes, no backlog." if args.baseline else
+    ((f"Baseline: {args.probe} probes behind {args.users} plain users, no history." if args.users else
+      f"Baseline: {args.probe} probes, no backlog.") if args.baseline else
      f"{args.history} history users and {args.history_groups} groups of 25 since {args.since}; "
      f"{args.probe} probes."),  # fmt: skip
     "",
@@ -515,7 +526,7 @@ def run(args):
         code, body = http("POST", f"{root}groups/{slug}/sync", window)
         tally(answers, "group_visits", code)
         print(f"  {slug}: visit {code} {body}")
-    if probes and (history or hplan):
+    if probes and (history or hplan or (args.baseline and names)):
       print(f"waiting {args.probe_delay:.0f} s for the backlog to build")
       time.sleep(args.probe_delay)
     for name in probes:
@@ -563,7 +574,7 @@ def run(args):
     baseline = None if args.baseline or not BASELINE.exists() else json.loads(BASELINE.read_text())
     text += "\n" + history_report(args, hdepths, times, baseline, answers)
     if args.baseline:
-      BASELINE.write_text(json.dumps({**probe_summary(list(times.values())), "run": out.name}, indent=2) + "\n")
+      BASELINE.write_text(json.dumps({**probe_summary(list(times.values())), "users": len(names), "run": out.name}, indent=2) + "\n")
       print(f"wrote {BASELINE}")
   (out / "report.md").write_text(text)
   print(f"wrote {out / 'report.md'}")
@@ -588,8 +599,8 @@ def parse_args(argv=None):
   if not 0 <= args.history <= 500 or not 0 <= args.history_groups <= 9 or not 0 <= args.probe <= 25:
     ap.error("--history is 0-500, --history-groups 0-9 and --probe 0-25")
   if args.baseline:
-    if args.history or args.history_groups or args.groups or args.users:
-      ap.error("--baseline runs probes alone")
+    if args.history or args.history_groups or args.groups:
+      ap.error("--baseline runs probes, behind --users plain users if given, and no history")
     args.probe = args.probe or 5
   if args.history or args.history_groups:
     if args.since is None or not FIRST_LASTFM_YEAR <= args.since < time.gmtime().tm_year:
