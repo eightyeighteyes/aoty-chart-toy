@@ -1451,8 +1451,8 @@ def test_the_stranded_window_of_2026_12_22_queues_its_members(h):
   """The incident: the group claimed 1989 (listened), and five minutes later its visitor picked
   1989 since release. Most members' other years had never synced, so the spacing refused the visit and
   nothing was queued: "14 of 22 still loading" for good."""
-  # 37 history years each, with no registered_year known: past AOTY-163's hourly default, not the point here
-  d = deps(h, max_history_years_per_hour=40)
+  # no registered_year known: AOTY-163's hourly limit counts 2002..2025 (24 years), inside the default 30
+  d = deps(h, max_history_years_per_hour=30)
   names = [f"m{i:02d}" for i in range(6)]
   d.ddb.seed("g", names[0], names)
   known(d.ddb, *names)

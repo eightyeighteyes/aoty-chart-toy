@@ -1205,6 +1205,19 @@ def test_settled_years_and_years_before_registration_cost_nothing(h):
   assert d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"]["years"] == {"2022", "2025"}
 
 
+def test_an_unknown_registration_counts_history_from_the_first_scrobble_year(h):
+  """A row without registered_year (an older member) counts from 2002, when Last.fm started, not from
+  the window's year (AOTY-163, user decision option A): 1989/all spends 24 years, not 37, so it fits."""
+  d = deps(h, max_history_years_per_hour=30)
+  a_known_user(d.ddb)
+  del d.ddb.rows["alice"]["registered_year"]
+  code, _ = sync(h, d, body={"year": 1989, "all": True})
+  assert code == 202
+  spent = d.ddb.guard[f"hist#{core.name_tag('alice')}#{NOW // 3600}"]["years"]
+  assert spent == {str(y) for y in range(2002, 2026)}
+  assert sorted(queued_years(d)) == list(range(1989, 2027))  # sync still settles the years before 2002
+
+
 def test_a_racing_history_write_is_retried(h):
   d = deps(h, max_history_years_per_hour=3)
   a_known_user(d.ddb)
