@@ -422,6 +422,14 @@ def session_cookie(stack, username):
   return f"{session.SESSION_COOKIE}={token}"
 
 
+def tally(answers, kind, code):
+  """Count one answer: answers[kind][code] += 1, creating the kind on its first answer. (Not
+  `answers.setdefault(k, {})[c] = answers[k].get(c, 0) + 1`: its right side is read first, before
+  setdefault has made the kind, and the first history POST crashed the live run.)"""
+  by_code = answers.setdefault(kind, {})
+  by_code[code] = by_code.get(code, 0) + 1
+
+
 def run_groups(stack, args, answers, plan=None):
   """Create the synthetic groups (group_plan's, or plan) and add their members, counting answers by
   status."""
@@ -431,11 +439,11 @@ def run_groups(stack, args, answers, plan=None):
   for slug, owner, members in plan:
     cookie = session_cookie(stack, owner)
     code, _ = http("POST", f"{api}groups", json.dumps({"name": slug.replace("-", " "), "slug": slug}).encode(), cookie)
-    answers.setdefault("create", {})[code] = answers["create"].get(code, 0) + 1
+    tally(answers, "create", code)
     time.sleep(1 / args.rate)
     for m in members:
       code, _ = http("POST", f"{api}groups/{slug}/members", json.dumps({"username": m}).encode(), cookie)
-      answers.setdefault("add", {})[code] = answers["add"].get(code, 0) + 1
+      tally(answers, "add", code)
       time.sleep(1 / args.rate)
     print(f"  {slug}: adds so far {answers['add']}")
 
@@ -499,13 +507,13 @@ def run(args):
       print(f"POSTing {len(history)} history users, {args.since} since release")
     for name in history:
       code, _ = http("POST", f"{api}{name}/sync", window)
-      answers.setdefault("history", {})[code] = answers["history"].get(code, 0) + 1
+      tally(answers, "history", code)
       time.sleep(1 / args.rate)
     if hplan:
       run_groups(stack, args, answers, hplan)
       for slug, _, _ in hplan:
         code, body = http("POST", f"{root}groups/{slug}/sync", window)
-        answers.setdefault("group_visits", {})[code] = answers["group_visits"].get(code, 0) + 1
+        tally(answers, "group_visits", code)
         print(f"  {slug}: visit {code} {body}")
     if probes and (history or hplan):
       print(f"waiting {args.probe_delay:.0f} s for the backlog to build")
