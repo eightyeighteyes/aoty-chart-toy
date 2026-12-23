@@ -922,6 +922,15 @@ def test_a_rename_onto_a_slug_with_leftovers_sweeps_them_first(h):
   assert d.ddb.members("full-house") == ["m00", "zed"]
 
 
+def test_control_without_the_sweep_a_rename_inherits_the_leftovers(h, monkeypatch):
+  """Positive control for the test above: with _sweep doing nothing, the moved group gains the leftovers."""
+  d, names = _renamed_with_leftovers(h)
+  d.ddb.seed("small", "m00", ["m00", "zed"])
+  monkeypatch.setattr(groups_store, "_sweep", lambda deps, slug: "clean")
+  assert call(h, d, "PATCH", "groups/small", {"name": "Full House"}, user="m00")[0] == 200
+  assert d.ddb.members("full-house") == sorted({*names, "zed"})
+
+
 def test_rename_to_the_same_slug_changes_only_the_name(h):
   d = deps(h)
   d.ddb.seed("best-group", "alice", ["alice"], name="Best Group")
