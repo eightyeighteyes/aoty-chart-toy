@@ -75,6 +75,7 @@ import logging
 import os
 import random
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import api_core as core
@@ -192,14 +193,20 @@ def handler(event, context, deps=None):
   """Dispatch; a POST sync's outcome is counted once here, whichever return it took (AOTY-41).
   Sign-in requests get one line too, with the outcome as a plain field (no new metric names)."""
   info = {}
-  started = time.time()
+  started, cpu_started = time.time(), time.process_time()
   out = _dispatch(event or {}, context, deps, info)
   if info.get("action") == "sync":
     _emit(info, out, time.time() - started)
   elif info.get("action") in core.GROUP_WRITES or info.get("action") == "group_sync":
     # One line per group write (AOTY-48) or visit sync (AOTY-55): outcome as a plain field, no new
-    # metric names (AOTY-53). A visit sync's member count queued is a plain field too.
-    extra = {"queued": info.get("queued", 0)} if info["action"] == "group_sync" else {}
+    # metric names (AOTY-53). A visit sync's member count queued is a plain field too. AOTY-174: so are
+    # the members deferred, the CPU seconds the request used (every thread) and the memory it had: with
+    # Lambda's CPU in proportion to memory (1769 MB = 1 vCPU), cpu_s / seconds >= 0.8 x memory_mb / 1769
+    # means the visit was short of CPU, not waiting on DynamoDB and SQS.
+    extra = {}
+    if info["action"] == "group_sync":
+      extra = {"queued": info.get("queued", 0), "deferred": info.get("deferred", 0),
+               "cpu_s": round(time.process_time() - cpu_started, 3), "memory_mb": _memory_mb(context)}  # fmt: skip
     emf.emit(
       os.environ.get("AOTY_ENV", ""),
       {},  # no alarm reads these lines: plain fields only (AOTY-170)
@@ -227,6 +234,20 @@ def handler(event, context, deps=None):
       seconds=round(time.time() - started, 3),
     )
   return out
+
+
+def _memory_mb(context):
+  """The function's memory in MB (AOTY-174): the context's (a string in the Python runtime), else the
+  runtime's environment variable; None outside Lambda."""
+  for value in (
+    getattr(context, "memory_limit_in_mb", None),
+    os.environ.get("AWS_LAMBDA_FUNCTION_MEMORY_SIZE"),
+  ):
+    try:
+      return int(value)
+    except (TypeError, ValueError):
+      continue
+  return None
 
 
 def _emit(info, out, seconds):
@@ -458,6 +479,9 @@ def request_sync(deps, name, row, display, now, info=None, lean=False, years=Non
   "queued" | the reason it wasn't}, "status": the window's (`_window_status`, as GET status's)}. A
   request has one queue ticket, taken by its first year that queues. Several years need chart: its
   "year" is the window's X.
+
+  A group visit calls it from GROUP_VISIT_WORKERS threads at once (AOTY-174), one member each, so it
+  touches no shared mutable state except the deps caches and the guard table's atomic counters.
   """
   info = {} if info is None else info
   years = years or [default_year(now)]
@@ -1008,11 +1032,16 @@ def group_get(deps, slug, year=None, all_=False):
   return _response(200, out)
 
 
-# Of the api's 30 s: members left over wait for the next claim (AOTY-122). It's checked before each member,
-# so the worst case is 20 s plus one member in flight (23 sends since release from 2004, about 1 s). A full
-# 50-member visit to 2004/all is 1,150 messages, ~22-46 s at AOTY-122's rate, so some members are deferred
-# (AOTY-161; the load test reports how many).
+# Of the api's 30 s: members left over wait for the next claim (AOTY-122). It's checked before each member
+# starts, so the worst case is 20 s plus the members in flight (at most GROUP_VISIT_WORKERS, 23 sends each
+# since release from 2004, ~1-3 s). One at a time, a 50-member visit to 2004/all (1,150 messages, ~0.8 s a
+# member in sandbox) deferred 25 (AOTY-161); four at a time it's about 10 s (AOTY-174).
 GROUP_VISIT_BUDGET_S = 20
+# Members synced at once by a visit (AOTY-174). Each member's years still go in order on one thread, so
+# its FIFO group's order holds. 4 because a FIFO queue without high throughput takes 300 SendMessage calls
+# a second (queues.tf sets no fifo_throughput_limit) and one worker sends ~30 a second: 4 stay near 120.
+# botocore's connection pool (10) is larger. Raising it needs the SQS rate rechecked first.
+GROUP_VISIT_WORKERS = 4
 
 
 def group_sync(deps, slug, info, year=None, all_=False):
@@ -1031,6 +1060,9 @@ def group_sync(deps, slug, info, year=None, all_=False):
   carry the group's window with origin "group", so sync's track check covers a since-release year
   and the chart builder rebuilds only the member's existing charts, never making one they didn't ask
   for. A visit that runs past GROUP_VISIT_BUDGET_S leaves the remaining members ("deferred").
+
+  AOTY-174: members run GROUP_VISIT_WORKERS at a time (_visit_members), each member's years in order on
+  its own thread, so each FIFO group keeps its order. Skipped members are decided first and take no slot.
   """
   started = time.monotonic()
   now, settings = int(deps.clock()), deps.settings()
@@ -1078,33 +1110,58 @@ def group_sync(deps, slug, info, year=None, all_=False):
       },
     )
   rows = rows if rows is not None else _get_users(deps, members, full=True)
-  words = []
+  words, todo = [], []
   for name in members:
     row = rows.get(name) or {"username": name}
     skip = _skip_word(row, year, all_, now)
     if skip:
       words.append(skip)
-      continue
-    if time.monotonic() - started > GROUP_VISIT_BUDGET_S:
-      words.append("deferred")
-      continue
-    years = core.listening_years(year, all_, now, row.get("registered_year"))
-    chart = {"year": year, "all": all_, "origin": "group"}
-    try:
-      words.append(
-        core.sync_word(*request_sync(deps, name, row, None, now, lean=True, years=years, chart=chart))
-      )
-    except Exception:  # one member's failure mustn't keep the rest from syncing
-      log.exception("group %s visit: sync request failed for %s", slug, _tag(name))
-      words.append("unavailable")
+    else:
+      todo.append((name, row))
+  words += _visit_members(deps, slug, todo, year, all_, now, started)
   counts = core.tally(words)
   queued = counts.get("queued", 0)
   if not queued and counts.get("not_queued"):
     groups_store.release_sync(deps, slug, now, previous)
   info["group"] = "synced"
   info["queued"] = queued
+  info["deferred"] = counts.get("deferred", 0)
   log.info("group %s visit: %s", slug, counts)
   return _response(200, {"queued": queued, "members": counts, "creating": creating})
+
+
+def _visit_members(deps, slug, todo, year, all_, now, started):
+  """Each (name, row) of todo through _visit_member, GROUP_VISIT_WORKERS at a time (AOTY-174): submitted
+  lazily in member order, as the chart builder's cover lookups (AOTY-153), with the budget checked before
+  each submit. Members in flight finish; the rest are "deferred". Leaving the pool joins every thread, so
+  nothing runs after the response (when Lambda freezes). Words come back in finishing order (tally sorts)."""
+  words, pending, inflight = [], iter(todo), set()
+  with ThreadPoolExecutor(max_workers=GROUP_VISIT_WORKERS) as pool:
+    while True:
+      while len(inflight) < GROUP_VISIT_WORKERS:
+        nxt = next(pending, None)
+        if nxt is None:
+          break
+        if time.monotonic() - started > GROUP_VISIT_BUDGET_S:
+          words.append("deferred")
+          continue
+        inflight.add(pool.submit(_visit_member, deps, slug, *nxt, year, all_, now))
+      if not inflight:
+        break
+      done, inflight = wait(inflight, return_when=FIRST_COMPLETED)
+      words += [f.result() for f in done]
+  return words
+
+
+def _visit_member(deps, slug, name, row, year, all_, now):
+  """One member's lean sync for a group visit's window: its word. On a worker thread (AOTY-174)."""
+  years = core.listening_years(year, all_, now, row.get("registered_year"))
+  chart = {"year": year, "all": all_, "origin": "group"}
+  try:
+    return core.sync_word(*request_sync(deps, name, row, None, now, lean=True, years=years, chart=chart))
+  except Exception:  # one member's failure mustn't keep the rest from syncing
+    log.exception("group %s visit: sync request failed for %s", slug, _tag(name))
+    return "unavailable"
 
 
 # A claim lost to a racing visit, or whose rule has just passed: try again shortly.
