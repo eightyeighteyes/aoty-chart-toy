@@ -202,3 +202,12 @@ def test_the_flags(lt):
   ):
     with pytest.raises(SystemExit):
       lt.parse_args(bad)
+
+
+def test_tally_counts_answers_by_status_from_an_empty_dict(lt):
+  """The first history POST crashed the live run: `answers.setdefault(k, {})[code] = answers[k].get(...)`
+  reads answers[k] before setdefault makes it. Every kind starts empty in a real run."""
+  answers = {}
+  for kind, code in [("history", 200), ("history", 200), ("history", 429), ("group_visits", 200), ("create", 201)]:
+    lt.tally(answers, kind, code)
+  assert answers == {"history": {200: 2, 429: 1}, "group_visits": {200: 1}, "create": {201: 1}}
