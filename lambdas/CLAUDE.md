@@ -595,6 +595,10 @@ window, no history-queue age alarm (its DLQ has `dlq-sync-history`, AOTY-164), t
   ~0.145, 512 MB ~0.29, 1024 MB ~0.58), so a process can't use more than `memory_mb / 1769` CPU-s a second.
   **CPU-bound when `cpu_s / seconds >= 0.8 x memory_mb / 1769`** (~0.46 at 1024 MB); below it the visit
   is waiting on DynamoDB and SQS, and more memory won't help.
+- **The api has 1024 MB** (was 256; user decision 2026-12-23, a cost change on every api route): at
+  256 MB's ~0.145 vCPU, botocore's own per-call work (serialize, sign, parse) may have been most of the
+  serial visit's ~16 ms a call, and threads only overlap network waits. If a measured visit still defers
+  and isn't CPU-bound by the rule above, the follow-up is SendMessageBatch, not more memory.
 - Tests: `tests/test_api_groups.py` (a barrier two members' sends must meet; 50 members x 2 years at 20 ms
   a send within a 1.2 s budget; exactly 4 in flight; years in queue order). The fakes lock only their data
   (`FakeDDB.lock`, `FakeSQS.lock`): a test's delay hook goes outside, or it serializes the threads.

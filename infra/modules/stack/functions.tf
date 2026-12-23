@@ -7,7 +7,9 @@
 
 locals {
   functions = {
-    api = { timeout = 30, memory = 256, reserved = null }
+    # 1024 MB is ~0.58 vCPU (AOTY-174, user decision 2026-12-23): a group visit runs 4 members' DynamoDB
+    # and SQS calls on threads, and botocore's per-call work wants CPU that 256 MB's ~0.145 vCPU lacked.
+    api = { timeout = 30, memory = 1024, reserved = null }
     # One more than the event source mappings' maximum_concurrency together (AOTY-26; the history
     # queue's since AOTY-164): equal values let a stray direct invoke throttle a mapping, whose
     # throttled messages come back only after the 90-min visibility timeout and can reach the DLQ
