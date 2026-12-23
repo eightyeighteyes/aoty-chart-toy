@@ -40,8 +40,9 @@ module "stack" {
   environment                 = "staging"
   base_path                   = "/toys/aoty-staging/"
   cloudfront_distribution_arn = "arn:aws:cloudfront::424416271636:distribution/EU1A3HSUCEQS9" # kamp.fm
-  # DLQs and the uptime check only (AOTY-27): the full set is prod's, and alarms past 10 cost.
-  alarms = "basic"
+  # No alarms and so no metrics (AOTY-171, F1): prod's ten are the account's free 10. It was "basic"
+  # (DLQs and the uptime check) from AOTY-27.
+  alarms = "none"
   # The execute-api lock (AOTY-26): user routes need kamp.fm's origin secret. Turned on 2026-11-23
   # after the api logged origin_ok=True for requests through kamp.fm (infra/README.md).
   enforce_origin = true

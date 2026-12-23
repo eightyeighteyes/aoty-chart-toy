@@ -41,10 +41,10 @@ One run, until both queues are empty or time runs short:
      first such batch, then at most once a minute, and at the end of the run (ChartPoke), even one
      that raises. Since AOTY-169 the poke names the keys written ("keys"), which the builder evicts
      from the albums items it keeps across runs.
-With both queues empty, a run makes no MusicBrainz request. Each run logs one EMF line. Its
-metrics are only the six mb-slow and mb-throttled read; a run that received no messages declares
-none (AOTY-170) and leaves out RunSeconds and AlbumsPerSecond, so the empty scheduled runs neither
-bill metric hours nor dilute throughput (mb-slow divides by RunSeconds).
+With both queues empty, a run makes no MusicBrainz request. Each run logs one EMF-shaped line of
+plain fields and declares no metric (AOTY-171: no alarm reads the lane's values since mb-slow and
+mb-throttled went). A run that received no messages leaves out RunSeconds and AlbumsPerSecond, so
+the empty scheduled runs don't dilute the dashboard's throughput.
 """
 
 import gzip
@@ -497,7 +497,7 @@ def _write_dump_counts(deps, fast, handles, totals, wrote=None):
   whose release group is the one the dump answered for; anything else (counted since, re-dated,
   another release group, no item) just drops its messages. No MusicBrainz request either way. Read
   then Put is safe: the lane is the albums table's only writer and may run several times at once (AOTY-154): last write wins and needs_tracks stays true, so the album is asked again.
-  Its time is kept out of RunSeconds, which the mb-slow alarm divides live answers by.
+  Its time is kept out of RunSeconds, which the dashboard's albums/s divides live answers by.
   """
   t0 = deps.mono()
   items = _get_items(deps, list(fast))
@@ -566,27 +566,21 @@ to_dynamo = dynamo.to_item
 
 
 def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None):
-  """One CloudWatch Embedded Metric Format line per run, by Environment.
-
-  Metrics only where an alarm reads them (AOTY-170): mb-throttled's MbRequests and MbThrottled,
-  mb-slow's AlbumsResolved/Missed/Failed and RunSeconds. Everything else is a plain field under its
-  old name, which the dashboard's Logs Insights widgets read. An empty run (most scheduled starts,
-  every 5 minutes in every env) declares no metric at all: its zeros were ~82% of the CloudWatch bill,
-  and both alarms treat missing data as not breaching. It still prints its fields.
+  """One EMF-shaped log line per run, by Environment, with **no metric** (AOTY-171): mb-slow and
+  mb-throttled, the only alarms that read the lane's values, went with the F1 alarm set (mb-hot-age
+  covers what users feel). Every value is a plain field under its old name, which the dashboard's
+  Logs Insights widgets read (albums/s and the 503 share among them). An empty run (most scheduled
+  starts) leaves RunSeconds and AlbumsPerSecond out, so its few seconds of polling don't read as
+  slow lane work.
   """
   mb = deps.mb.summary()
   elapsed = max(0.0, elapsed - totals.get("dump_s", 0.0))  # live lane time only (AOTY-125)
-  metrics = {}
-  if totals["messages"]:
-    metrics = {
-      "MbRequests": (mb["requests"], "Count"),
-      "MbThrottled": (mb["throttled"], "Count"),
-      "AlbumsResolved": (totals["resolved"], "Count"),
-      "AlbumsMissed": (totals["missed"], "Count"),
-      "AlbumsFailed": (totals["failed"], "Count"),
-      "RunSeconds": (round(elapsed, 1), "Seconds"),
-    }
   fields = {
+    "MbRequests": mb["requests"],
+    "MbThrottled": mb["throttled"],
+    "AlbumsResolved": totals["resolved"],
+    "AlbumsMissed": totals["missed"],
+    "AlbumsFailed": totals["failed"],
     "MbErrors": mb["errors"],
     "MbRetryAfterSeconds": mb["retry_after_s"],
     "MbDeadlineStops": mb["deadline_stops"],
@@ -602,17 +596,15 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     "ColdQueueDepth": depths.get("cold", 0),
     "LastfmCalls": totals.get("lastfm_calls", 0),  # every function's line has it (the dashboard sums them)
   }
-  if not totals["messages"]:
+  if totals["messages"]:
     # An empty run did no lane work: its few seconds of polling would drag down albums per second.
-    fields |= {"MbRequests": mb["requests"], "MbThrottled": mb["throttled"], "AlbumsResolved": 0,
-               "AlbumsMissed": 0, "AlbumsFailed": 0}  # fmt: skip
-  else:
+    fields["RunSeconds"] = round(elapsed, 1)
     fields["AlbumsPerSecond"] = round(totals["resolved"] / elapsed, 3) if elapsed > 0 else 0
   if index_age is not None:  # absent rather than 0 when there's no usable index
     fields["IndexAgeHours"] = index_age
   emf.emit(
     deps.env.get("AOTY_ENV", ""),
-    metrics,
+    {},
     clock=deps.clock,
     **fields,
     messages=totals["messages"],
@@ -627,8 +619,8 @@ def _emit(deps, totals, depths, elapsed, out_of_time, work_left, index_age=None)
     # answer is also counted in IndexUntrusted.
     index_final_misses=totals["index_final_misses"],
     index_old_trusted=totals["index_old_trusted"],
-    # Every answer no live year search made (AOTY-163), a plain field: mb-slow's numerator counts them, so
-    # the live rate takes them out (infra/README.md, "mb-slow").
+    # Every answer no live year search made (AOTY-163), a plain field: the dashboard's albums/s counts
+    # them, so the live rate takes them out.
     index_only=totals["index_only"],
     # Past years' cold counts left to the release dump (AOTY-141): a plain field.
     tracks_deferred=totals["tracks_deferred"],

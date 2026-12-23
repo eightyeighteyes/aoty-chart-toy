@@ -9,7 +9,8 @@ What it checks: the queue grows while sync concurrency, Last.fm's request rate a
 
   1. Refuses anything that isn't sandbox (scripts/sandbox_reset.guard: names, account, region).
   2. Turns the fake on: LASTFM_FAKE=1 on sandbox's api, sync, chart and mb functions
-     (common/fakelastfm.py, which only answers in sandbox), and raises the per-IP and new-user
+     (common/fakelastfm.py, which only answers in sandbox) with AOTY_METRICS=full (sandbox writes no
+     metric otherwise, AOTY-171), and raises the per-IP and new-user
      queue limits in SSM, since every POST comes from this one machine.
   3. POSTs sync for loadtest-0001.. at --rate per second (under the POST route's throttle) and
      polls a few users' status, recording their place in line.
@@ -17,7 +18,8 @@ What it checks: the queue grows while sync concurrency, Last.fm's request rate a
   5. Reads CloudWatch per minute: sync ConcurrentExecutions (max), FakeLastfmCalls (the fake's EMF
      count, all functions), sync invocations and duration, chart throttles, the oldest message's
      age. Writes data/load_test/run-<ts>/report.md.
-  6. Always (in `finally`) removes LASTFM_FAKE and puts the SSM values back as they were.
+  6. Always (in `finally`) removes LASTFM_FAKE, sets AOTY_METRICS back to none and puts the SSM
+     values back as they were.
 
 With --groups (AOTY-53), after the users: synthetic owners loadtest-owner-NN each create one group
 loadtest-gNN and add --members members loadtest-gNN-mMM, at --rate requests per second. The owners
@@ -58,8 +60,11 @@ LOGS_WAIT_S = 120
 
 
 def with_fake(variables, on):
-  """A function's environment variables with LASTFM_FAKE set or removed."""
+  """A function's environment variables with LASTFM_FAKE set or removed, and the metric tier
+  (AOTY-171) full for the run, so the fake's FakeLastfmCalls is a metric; afterwards back to none,
+  sandbox's tier (its `alarms`), which Terraform sets anyway at the next apply."""
   out = {k: v for k, v in (variables or {}).items() if k != "LASTFM_FAKE"}
+  out["AOTY_METRICS"] = "full" if on else "none"
   if on:
     out["LASTFM_FAKE"] = "1"
   return out
@@ -188,7 +193,7 @@ def set_fake(stack, on):
     sb.run_aws(["lambda", "update-function-configuration", "--function-name", fn,
                 "--environment", json.dumps({"Variables": env})])
     sb.run_aws(["lambda", "wait", "function-updated", "--function-name", fn])
-    print(f"{fn}: LASTFM_FAKE {'on' if on else 'off'}")
+    print(f"{fn}: LASTFM_FAKE {'on' if on else 'off'}, AOTY_METRICS {env['AOTY_METRICS']}")
 
 
 def ssm_name(stack, name):

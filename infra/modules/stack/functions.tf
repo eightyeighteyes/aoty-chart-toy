@@ -32,7 +32,10 @@ locals {
   short_host = var.base_path == "/toys/aoty/" ? "aoty.kamp.fm" : ""
 
   function_env = {
-    AOTY_ENV       = var.environment
+    AOTY_ENV = var.environment
+    # The metric tier is the alarm tier (AOTY-171): common/emf.py declares only the metrics this env's
+    # alarms read (full: ChartFailures, UptimeFailures; basic: UptimeFailures; none: nothing).
+    AOTY_METRICS   = var.alarms
     BASE_PATH      = var.base_path
     SSM_PREFIX     = local.ssm_prefix
     USERS_TABLE    = aws_dynamodb_table.users.name

@@ -1,5 +1,6 @@
 # The hourly uptime check (AOTY-27): lambdas/uptime fetches kamp.fm<base>, the api's health and a
-# known user's chart.json, and emits UptimeChecks / UptimeFailures (alarms.tf). Scheduler rather
+# known user's chart.json, and emits UptimeFailures every run (alarms.tf; a metric only where the
+# env's tier alarms on it, AOTY-171, so staging's run only logs). Scheduler rather
 # than an EventBridge rule, as for the mb backstop (schedule.tf, scheduler_trust). The function
 # exists everywhere so CD can deploy one list; the schedule is off where there's no kamp.fm path
 # (sandbox). Cheaper than CloudWatch Synthetics: one short invocation an hour.
@@ -45,7 +46,7 @@ resource "aws_scheduler_schedule" "uptime" {
     role_arn = aws_iam_role.uptime_schedule[0].arn
     input    = "{}"
 
-    # A missed run shows as a missing UptimeChecks; three in a row is the "silent" alarm.
+    # A missed run shows as a missing UptimeFailures sample; three hours of none is the "silent" alarm.
     retry_policy {
       maximum_retry_attempts = 0
     }

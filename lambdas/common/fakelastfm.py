@@ -2,7 +2,8 @@
 
 lastfm.Client uses this module's urlopen instead of the network when enabled(): LASTFM_FAKE=1 *and*
 AOTY_ENV=sandbox, both checked here, so a stray variable in staging or prod does nothing. The
-load test sets LASTFM_FAKE on sandbox's functions for the run and removes it after.
+load test sets LASTFM_FAKE on sandbox's functions for the run and removes it after, and sets
+AOTY_METRICS to full for the run (sandbox's tier is none), so FakeLastfmCalls is a metric.
 
 Because it replaces only urlopen, the real client's pacing (0.5 s between calls) and retries
 still run. Each call sleeps LATENCY_S, about a real page's time (AOTY-11), so syncs take about
@@ -27,8 +28,9 @@ import os
 import time
 import urllib.parse
 
+from common import emf
+
 LATENCY_S = 0.8
-NAMESPACE = "kamp-aoty"
 ALBUMS = [(f"Load Test Artist {i % 7}", f"Load Test Album {i:02d}") for i in range(30)]
 
 
@@ -91,14 +93,10 @@ def urlopen(req, timeout=None, *, sleep=time.sleep):
 
 
 def _emit(method):
-  print(json.dumps({
-    "_aws": {
-      "Timestamp": int(time.time() * 1000),
-      "CloudWatchMetrics": [{"Namespace": NAMESPACE, "Dimensions": [["Environment"]],
-                             "Metrics": [{"Name": "FakeLastfmCalls", "Unit": "Count"}]}],
-    },
-    "Environment": os.environ.get("AOTY_ENV", ""),
-    "FakeLastfmCalls": 1,
-    "method": method,
-    "function": os.environ.get("AWS_LAMBDA_FUNCTION_NAME", ""),
-  }))  # fmt: skip
+  # A metric only in the full tier: the load test sets sandbox's AOTY_METRICS to full for its run.
+  emf.emit(
+    os.environ.get("AOTY_ENV", ""),
+    {"FakeLastfmCalls": (1, "Count")},
+    method=method,
+    function=os.environ.get("AWS_LAMBDA_FUNCTION_NAME", ""),
+  )

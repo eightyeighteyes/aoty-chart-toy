@@ -1,14 +1,14 @@
 """Uptime Lambda (AOTY-27): hourly, from EventBridge Scheduler, checks kamp.fm<base> is up.
 
-uptime_core has the checks. One EMF line per run (namespace kamp-aoty, dimension Environment):
-  UptimeChecks    1 per run, written even when the run crashes; the "silent" alarm fires on
-                  its absence (the schedule or the function stopped)
-  UptimeFailures  checks that failed (a crash counts as one)
+uptime_core has the checks. One EMF line per run (common/emf, dimension Environment), its one metric
+UptimeFailures: the checks that failed (a crash counts as one), written every run, 0 when all is well,
+even when the run crashes. uptime-failing alarms on its Sum; uptime-silent on its SampleCount (the runs),
+so a stopped schedule or function breaches (AOTY-171: UptimeChecks, the run count, is gone). Declared
+only where the env's tier alarms on it (AOTY_METRICS full or basic: prod).
 The chart check's user is the SSM String <SSM_PREFIX>uptime_user, set by hand so no username is
 in the repo; missing means that check is skipped. Logs never name the user.
 """
 
-import json
 import logging
 import os
 import time
@@ -17,12 +17,12 @@ import urllib.request
 
 import uptime_core as core
 
+from common import emf
 from common.config import default_year
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 
-NAMESPACE = "kamp-aoty"
 ORIGIN = "https://kamp.fm"
 TIMEOUT_S = 15
 USER_AGENT = "kamp-aoty-uptime/1 (+https://kamp.fm/toys/aoty/)"
@@ -96,14 +96,4 @@ def run(deps):
 
 
 def _emit(deps, failures):
-  print(json.dumps({
-    "_aws": {
-      "Timestamp": int(deps.clock() * 1000),
-      "CloudWatchMetrics": [{"Namespace": NAMESPACE, "Dimensions": [["Environment"]],
-                             "Metrics": [{"Name": "UptimeChecks", "Unit": "Count"},
-                                         {"Name": "UptimeFailures", "Unit": "Count"}]}],
-    },
-    "Environment": deps.env.get("AOTY_ENV", ""),
-    "UptimeChecks": 1,
-    "UptimeFailures": failures,
-  }))  # fmt: skip
+  emf.emit(deps.env.get("AOTY_ENV", ""), {"UptimeFailures": (failures, "Count")}, clock=deps.clock)

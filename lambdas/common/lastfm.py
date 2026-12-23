@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from common import covers
+from common import covers, emf
 
 API = "https://ws.audioscrobbler.com/2.0/"
 USER_AGENT = "kamp-aoty/0.1 (+https://kamp.fm/toys/aoty/)"
@@ -31,10 +31,9 @@ PRIVATE = 17
 # Answers about the user or album, not failures: they never count as LastfmErrors.
 EXPECTED_CODES = {NOT_FOUND, PRIVATE}
 # auth.getSession's answers about the token itself: invalid (4), not authorized (14), expired (15).
-# Anyone can send a callback a made-up token, so these must not count either, or they could trip
-# the lastfm-errors alarm at will. 13 (bad signature) still counts: that's our secret.
+# Anyone can send a callback a made-up token, so these must not count either, or they could fill
+# the failed-calls count at will. 13 (bad signature) still counts: that's our secret.
 TOKEN_CODES = {4, 14, 15}
-NAMESPACE = "kamp-aoty"
 
 
 class LastfmError(Exception):
@@ -236,25 +235,21 @@ def api_sig(params, secret):
 
 
 def _emit_error(method, code):
-  """One EMF line per failed call (after its retries), for the Last.fm error alarm (AOTY-27).
+  """One log line per failed call (after its retries), LastfmErrors 1 as a plain field: the
+  lastfm-errors alarm went with AOTY-171, and the dashboard's failed-calls widget queries the field.
 
-  Only inside a Lambda, so tests and laptop tools don't print metric lines. AOTY-41 adds a
-  LastfmCalls count beside it for a true error rate.
+  Only inside a Lambda, so tests and laptop tools don't print it.
   """
   if not os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
     return
-  print(json.dumps({
-    "_aws": {
-      "Timestamp": int(time.time() * 1000),
-      "CloudWatchMetrics": [{"Namespace": NAMESPACE, "Dimensions": [["Environment"]],
-                             "Metrics": [{"Name": "LastfmErrors", "Unit": "Count"}]}],
-    },
-    "Environment": os.environ.get("AOTY_ENV", ""),
-    "LastfmErrors": 1,
-    "method": method,
-    "code": str(code),
-    "function": os.environ["AWS_LAMBDA_FUNCTION_NAME"],
-  }))  # fmt: skip
+  emf.emit(
+    os.environ.get("AOTY_ENV", ""),
+    {},
+    LastfmErrors=1,
+    method=method,
+    code=str(code),
+    function=os.environ["AWS_LAMBDA_FUNCTION_NAME"],
+  )
 
 
 _api_key = {}

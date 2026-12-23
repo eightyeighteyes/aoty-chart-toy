@@ -209,12 +209,13 @@ def handler(event, context, deps=None):
       **extra,
     )
   elif info.get("action") in AUTH_ACTIONS:
-    # AuthFailures (AOTY-53, alarmed in prod) counts only failures of ours (core.auth_failure);
-    # sign-ins and the visitor-made failures stay in the auth field, free. It's the line's only metric.
+    # AuthFailures (AOTY-53) counts only failures of ours (core.auth_failure); sign-ins and the
+    # visitor-made failures stay in the auth field. A plain field since AOTY-171 (auth-failures went).
     failed = core.auth_failure(info.get("auth"), info.get("auth_code"))
     emf.emit(
       os.environ.get("AOTY_ENV", ""),
-      {"AuthFailures": (int(failed), "Count")},
+      {},
+      AuthFailures=int(failed),
       LastfmCalls=info.get("lastfm_calls", 0),
       source="api",
       auth=info.get("auth") or str(out.get("statusCode")),
