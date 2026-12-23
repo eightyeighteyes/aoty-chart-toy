@@ -418,9 +418,11 @@ window, no history-queue alarm, the windows are constants (an hour), not knobs.
   read (`attribute_not_exists` when empty), retried 3 times on a race, then refused. Years are spent
   even if a later guard (`pause_syncs`, busy) stops the queueing: a retry of them is free.
   - Group visits hit it per member (word `history_limit`); the claim is kept, as for any refusal.
-  - **A window past 30 unsynced years never fits.** With `registered_year` known it can't happen (2002 on
-    is at most 24 past years), but a member row that lacks it counts back to the window's year. Sync fills
-    `registered_year` on the member's next sync of any year.
+  - **An unknown registration counts from 2002** (`config.FIRST_SCROBBLE_YEAR`, user decision "option A"):
+    a row without `registered_year` (older members) used to count back to the window's year, so 1989/all
+    was 37 years and refused every hour until a sync filled it. Now it's 24 at most (2002 to last year),
+    inside 30, as with `registered_year` known. Only `history_cost` uses it; `pause_history` and the per-IP
+    check still treat any past year as history. The AOTY-158 replay runs at the default 30.
 - **Routing:** sync's `_queue_for_mb(…, chart)` sends a store outside the hot years (a since-release
   window's in-between years) all to mb-cold, top included. `_queue_tracks` is unchanged: its tracks_only
   re-sends of those stores' top 150 still go hot, at most once per `REQUEUE_AFTER` (follow-up).
